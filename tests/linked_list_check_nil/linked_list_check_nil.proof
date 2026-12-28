@@ -1,0 +1,29 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+predicate node(n: ^Node, a: Allocator):
+    owns n from a
+
+proc push:
+    requires list(first, a)
+    ensures list(return, a)
+
+proc list_destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc not_nil:
+    borrows node(n, a)
+
+proc bad_push:
+    requires list(first, a)
+    ensures list(return, a)
+
+proc bad_second:
+    requires list(first, a)
+
+proc bad_after_loop:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)

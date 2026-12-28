@@ -18,7 +18,14 @@ Verifier :: struct {
 	procedure:   ^Procedure,
 	steps:       [dynamic]Step, // the path repeats these answers, then it adds new ones
 	stopped:     bool, // the procedure can't be verified, the reason was reported
+	accesses:    [dynamic]Access, // of the procedure, in the order in which they were reached
 	using state: State,
+}
+
+// An expression which accesses memory through a pointer.
+Access :: struct {
+	expr:       ^ast.Expr,
+	can_happen: bool, // on some path the pointer wasn't proved to be `nil`
 }
 
 Flow_Kind :: enum {
@@ -57,6 +64,7 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 	v.solver = start_solver() or_return
 	defer stop_solver(v.solver)
 	v.steps = make([dynamic]Step)
+	v.accesses = make([dynamic]Access)
 
 	for procedure in p.procs {
 		if procedure.failed || procedure.lit.body == nil || procedure.proof != nil && procedure.proof.trusted {
@@ -65,6 +73,8 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 		v.procedure = procedure
 		v.stopped = false
 		clear(&v.steps)
+		clear(&v.accesses)
+		diagnostic_count := len(p.diagnostics)
 		reset_solver(v.solver)
 		for path_count := 1;; path_count += 1 {
 			v.state = {}
@@ -88,6 +98,16 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 				v.state = {}
 				stop_unsupported(v, procedure.lit.pos, "a procedure with more than %d paths", MAX_PATHS)
 				break
+			}
+		}
+
+		// Paths which ended with an error could have reached the access too.
+		if len(p.diagnostics) == diagnostic_count {
+			for access in v.accesses {
+				if !access.can_happen {
+					add_diagnostic(v, .Error, access.expr.pos, "`%s` always accesses memory through `nil`",
+					               expr_text(v, access.expr))
+				}
 			}
 		}
 	}
@@ -240,13 +260,37 @@ convert :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
 	return make_value(v, to)
 }
 
-// Finds the block for an access. The program would crash if the pointer was `nil`.
+// Finds the block for an access. The path ends when the pointer is `nil`.
 access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (block: ^Chunk, ok: bool) {
 	null := is_null(v, pointer)
-	if proves(v, null) {
+	not_null := make_not(v.solver, null)
+	if v.p.check_nil && !proves(v, not_null) {
+		find_block(v, pointer, type) // unfolding a predicate can prove it
+		if !proves(v, not_null) {
+			fail(v, expr.pos, "`%s` may access memory through `nil`", expr_text(v, expr))
+		}
+		if v.stopped {
+			return
+		}
+	}
+	is_null := proves(v, null)
+	if is_null && proves(v, FALSE) {
+		return // the path can't happen
+	}
+	found := false
+	for &a in v.accesses {
+		if a.expr == expr {
+			a.can_happen ||= !is_null
+			found = true
+		}
+	}
+	if !found {
+		append(&v.accesses, Access{expr, !is_null})
+	}
+	if is_null {
 		return
 	}
-	assume(v, make_not(v.solver, null))
+	assume(v, not_null)
 	index := find_block(v, pointer, type)
 	if index < 0 {
 		fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr), explain_missing(v, pointer))

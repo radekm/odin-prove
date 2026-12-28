@@ -214,6 +214,28 @@ not_supported_yet :: proc(p: ^Node) { // UNPROVED: `not_supported_yet` isn't ver
 	p.value = 1
 }
 
+always_nil :: proc(p: ^Node, a: Allocator) {
+	r: ^Node
+	r.next = r.next // ERROR: `r.next` always accesses memory through `nil`
+	free(p, a)
+	free(p, a)
+}
+
+nil_in_branch :: proc(p: ^Node, a: Allocator) {
+	if p == nil {
+		p.value = 1 // ERROR: `p.value` always accesses memory through `nil`
+	}
+}
+
+nil_on_some_paths :: proc(a: Allocator, flag: bool) {
+	n: ^Node
+	if flag {
+		n = new(Node, a)
+	}
+	n.value = 1
+	free(n, a)
+}
+
 recursive :: proc(p: ^Node, a: Allocator) {
 	if p == nil {
 		return

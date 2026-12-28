@@ -4,8 +4,8 @@ odin-prove verifies that every access of an Odin program goes to live memory and
 wrong allocator. Memory which is never freed is not an error. Bounds, `nil`, threads and results of procedures are not
 checked.
 
-**Only the first step is implemented:** contracts and code are read and checked for names, types and unsupported
-constructs. Bodies of procedures are not verified yet, so the exit code is never 0.
+**The tool isn't finished:** contracts and code are read and checked for names, types and unsupported constructs. Bodies
+of procedures are not verified yet, so the exit code is never 0.
 
 ```
 ./build.sh          # builds build/odin-prove
@@ -15,6 +15,9 @@ build/odin-prove <package directory> [odin check flags]
 
 It runs `odin` from `PATH`, which must support `-export-semantics` (dev-2026-12). Only files which `odin check` uses for
 the given flags are checked.
+
+The tests also need the solver [Z3](https://github.com/Z3Prover/z3) in `PATH` (version 5.5.0 was tried). The tool itself
+will start using it when it verifies bodies of procedures.
 
 Contracts and invariants are in files with the extension `.proof` in the directory of the package, see
 [proofs](proofs.md).

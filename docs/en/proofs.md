@@ -19,11 +19,38 @@ proc list_destroy:
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there.
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed.
-- `A and B`: both hold and the memory they own is different.
-- `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison.
+- `A and B`: both hold and no memory is owned by both, see [below](#and).
+- `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
 - `==`, `!=`: a pointer or a slice with `nil`, two pointers of the same type, or a string with `""`.
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
   precede that use. Allocators in a predicate must be its parameters.
+
+### `and`
+
+Memory has only one owner, so `owns p from a and owns q from a` also means that `p` and `q` are different blocks. Without
+it, `free(p, a)` followed by `free(q, a)` could free the same block twice. For the same reason
+`owns n from a and list(n.next, a)` means that `n` isn't in the rest of the list.
+
+This applies only to `owns`, `arena` and predicates which contain them. `in` and comparisons own nothing:
+
+- `p in a and q in a`: `p` and `q` can be equal.
+- `owns p from a and p != nil`: both parts are about `p`, only the first one owns it.
+- `owns p from a and owns p from a`: never holds.
+- `arena(a) and arena(b)`: `a` and `b` are different arenas.
+
+Several `requires` of a procedure mean the same as one with `and`. So do several `ensures` and several invariants of
+a loop.
+
+### `or`
+
+When `A` holds, `A or B` says nothing about `B`. So `n == nil or owns n from a` means that either `n` is `nil` and nothing
+is owned, or `n` isn't `nil` and it's owned.
+
+The verifier continues separately for each possibility, so it must be able to tell them apart. A comparison can be
+decided, ownership can't: nothing in a running program says which part of `owns p from a or owns q from a` holds, so
+neither pointer could be freed. That's why `owns`, `in`, `arena`, predicates and `and` can't be on the left side.
+
+There can be more possibilities, all but the last one must be comparisons: `p == nil or p == q or owns p from a`.
 
 ## Procedures
 

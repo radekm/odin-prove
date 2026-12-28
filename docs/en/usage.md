@@ -12,8 +12,13 @@ holds for all runs. In that case the pointer or the error returned by `new` must
 Allocators are assumed to make `new` return either a pointer or an error. It isn't true for the empty allocator
 `Allocator{}`, which returns `nil` without an error. It isn't assumed for types of size zero.
 
-**The tool isn't finished:** procedures which need something it can't verify yet (see [below](#what-isnt-verified-yet))
-are reported as unproved.
+The result also relies on the compiler, on Z3 and on contracts of procedures which aren't proved. When procedures of the
+package are called from another package, nobody checks their `requires` there.
+
+Procedures which need something that can't be verified yet (see [below](#what-isnt-verified-yet)) are reported as
+unproved.
+
+## Running
 
 ```
 ./build.sh          # builds build/odin-prove
@@ -35,8 +40,62 @@ fuzz/run.sh 1 10               # tests seeds from 1 to 10, other modes are descr
 fuzz/mutate.py                 # breaks rules of the verifier one by one and checks that something notices it
 ```
 
+## First proof
+
 Contracts and invariants are in files with the extension `.proof` in the directory of the package, see
-[proofs](proofs.md).
+[proofs](proofs.md). `list.odin` contains
+
+```
+package list
+
+import "base:runtime"
+
+Allocator :: runtime.Allocator
+
+Node :: struct {
+	next: ^Node,
+}
+
+list_destroy :: proc(first: ^Node, a: Allocator) {
+	n := first
+	for n != nil {
+		free(n, a)
+		n = n.next
+	}
+}
+```
+
+and `list.proof` next to it says that the procedure takes over the whole list and that `n` is the rest of it:
+
+```
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc list_destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+```
+
+`odin-prove` finds that the freed node is read:
+
+```
+list.odin(15:7) Error: `n.next` isn't proved to be in live memory
+	lost at 14:3: `free(n, a)`
+	owned here: `list(n.next, a)` (from 13:2)
+1 errors, 0 unproved
+0 of 1 procedures proved
+not proved: list_destroy
+```
+
+When `n.next` is stored to a variable before `free`, the procedure is proved:
+
+```
+0 errors, 0 unproved
+1 of 1 procedures proved
+```
+
+## Output
 
 There are two kinds of messages:
 
@@ -45,13 +104,14 @@ There are two kinds of messages:
   for the first call of each library procedure and for procedures which the verifier can't handle yet.
 
 When ownership is missing, the message says where it was lost and what is owned at that place. `?` is a value for which
-the program has no name:
+the program has no name.
 
-```
-list.odin(25:7) Error: `n.next` isn't proved to be in live memory
-	lost at 24:3: `free(n, a)`
-	owned here: `list(n.next, a)` (from 23:2)
-```
+The summary at the end says how many procedures of the package are proved. `trusted proc` isn't counted. It's followed
+by lists of procedures which the result relies on:
+
+- `not proved`: procedures with an error, with something unsupported, or all of them when some contract or
+  predicate has a wrong name or type.
+- `trusted`: each `trusted proc` of the package and called library procedures.
 
 Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the result relies on something unproved) and
 3 (the check could not run).
@@ -77,5 +137,7 @@ Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the resul
   the caller can't use the result.
 - Passing an owned slice whose elements contain pointers as a live parameter, or making it `in a`.
 - Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
+- Contracts which can hold only after more than 16 predicates are unfolded, see
+  [contradictory assumptions](proofs.md#contradictory-assumptions).
 - Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number. When a procedure has
   an error, only the first 50 paths are searched for other errors.

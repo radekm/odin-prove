@@ -9,7 +9,7 @@ the prover and it's kept only when a bug is found.
 Modes:
   general  all statements and assertions
   focused  live parameters and predicates, slow
-  tiny     short procedures which read, create and pass memory, it finds most bugs
+  tiny     short procedures which read, create, pass and walk through memory, it finds most bugs
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -317,6 +317,23 @@ def gen_tiny(i):
         for _,t in q.params:
             v=R.choice(vs); args.append((R.choice(vs) if len(args)==0 or R.random()<.3 else args[0].rstrip('^')) if t=='N' and q.params[0][1]=='V' else v+'^' if t=='V' else v if t=='N' else ch(f'{{{v}.name, "k"}}',f'{{{v}.name}}',f'{v}.names') if t=='X' else f'{v}.name')
         L(f'f{q.i}({", ".join(args+["k","a","b"])})')
+    def walk(vs):  # through a list, the pointer can be used after the loop too
+        p.n+=1; w=f'w{p.n}'; x=R.choice(vs)
+        inv=[f'live {w}'] if R.random()<(.85 if p.kind=='A' else .4) else [f'{w} in a'] if R.random()<.7 else []
+        if p.arena and R.random()<.5: inv.append('arena(a)')
+        p.loops.append(inv)
+        L(f'{w} := {x}'); L(f'for i{p.n} := 0; i{p.n} < 3; i{p.n} += 1 {{'); L(f'if {w} == nil {{ break }}')
+        for _ in range(R.randint(1,2)):
+            c=R.random()
+            if c<.3: L(f'{w}.value += 1')
+            elif c<.5: read(w,R.choice(['next','other','name']))
+            elif c<.6: L(ch(f'free({w}, a)',f'free({x}, a)','free_all(a)'))
+            elif c<.7: f=R.choice(F); L(f'{w}.{f} = {val(f,vs+[w])}')
+            elif c<.8 and p.kind=='C': call(vs+[w])
+        if R.random()<.85: L(f'{w} = {ch(w+".next",w+".next",w+".other",w+".other",R.choice(vs),"new(Node, a)")}')
+        L('}')
+        if p.arena and R.random()<.4: L('free_all(a)'); L(f'if {w} != nil {{ {w}.value += 1 }}')
+        return w
     if kind=='A':
         p.params=[('p0','N')]; vs=['p0']
         c=R.random()
@@ -332,6 +349,7 @@ def gen_tiny(i):
         if not vs:
             L('_ = strings.clone(p0, b)') if p.params[0][1]=='S' else loop('p0',['p0'],0); return p
         for v in vs: L(f'if {v} == nil {{ return }}')
+        if R.random()<.4: vs.append(walk(vs))
         c=R.random(); v=R.choice(vs)
         if c<.5: read(v,R.choice(F))
         elif c<.6: L(f'{v}.value = {R.randrange(3)}')
@@ -358,6 +376,7 @@ def gen_tiny(i):
         elif c<.82: L(f'{v}.value = 1'); call(vs); L(f'if {v}.value != 1 {{ free({v}, a) }}'); L(f'{v}.value += 1')
         elif c<.9: p.n+=1; L(f'x{p.n} := make_names(a)'); loop(f'x{p.n}',vs,1)
         else: f=R.choice(F); L(f'{v}.{f} = {val(f,vs)}')
+    if R.random()<.3: vs.append(walk(vs))
     for _ in range(R.randint(1,4)): step()
     read(R.choice(vs),R.choice(F))
     return p

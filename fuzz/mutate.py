@@ -14,6 +14,8 @@ M={
 'nocheck':('verify','			check_live(v, &visited, live.value, live.type, arg.pos, purpose) or_return','			_ = check_live'),
 'keeps':('heap','			search(p, visited, known, param, inner[:], field.type) or_return','			_ = search(p, visited, known, param, inner[:], field.type)'),
 'sharedany':('heap','chunk.allocator == allocator || chunk.allocator == v.static\n','chunk.allocator == allocator || chunk.allocator == v.static || chunk.allocator == v.live\n'),
+'liveowned':('heap','		if !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only','		if allocator != v.live && !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only'),
+'liveshared':('heap','		if proves_no_memory(v, value) || find_shared(v, pointer, allocator) >= 0 {\n			return true\n		}\n		index','		if proves_no_memory(v, value) || find_shared(v, pointer, allocator if allocator != v.live else OPAQUE) >= 0 {\n			return true\n		}\n		index'),
 'loopelem':('verify','	if !proves(v, is_null(v, pointer)) { // otherwise','	if shared := find_shared(v, pointer); shared < 0 {\n		add_shared(v, element, definition[2:], v.static, slice_expr.pos)\n	} else if !proves(v, is_null(v, pointer)) { // otherwise'),
 'block1':('heap','		return check_live(v, visited, contents, contents_type, pos, purpose)\n','		return true\n'),
 'literal':('verify','					check_live(v, &visited, element, definition[2:], literal.elems[i].pos, purpose) or_return','					_, _ = element, i'),

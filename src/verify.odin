@@ -125,7 +125,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 		if param.name != "" {
 			append(&v.locals, Local{param.entity, v.params[i]})
 		}
-		if _, kind := resolve_type(v.p, param.type); kind == .Allocator {
+		if _, kind := resolve_type(v.p, param.type); kind == .Allocator && !requires_arena(procedure, i) {
 			append(&v.allocators, v.params[i].term)
 		}
 	}
@@ -169,11 +169,22 @@ named_results :: proc(v: ^Verifier) -> []Value {
 	return results
 }
 
+// Whether contracts may require `arena` of the parameter. If not, the procedure can only use the allocator.
+requires_arena :: proc(procedure: ^Procedure, param: int) -> bool {
+	contracts := procedure.proof.contracts if procedure.proof != nil else nil
+	for contract in contracts {
+		if contract.kind != .Ensures && owns_arena(contract.assertion, param, always = false) {
+			return true
+		}
+	}
+	return false
+}
+
 // The caller guarantees that memory of parameters is live, but it's verified only for memory given by contracts.
 check_params :: proc(v: ^Verifier, procedure: ^Procedure, pos: tokenizer.Pos) -> (ok: bool) {
 	is_mentioned :: proc(assertion: ^Assertion, param: int) -> bool {
 		#partial switch assertion.kind {
-		case .Owns:
+		case .Owns, .In:
 			value := assertion.values[0]
 			return value.root == .Param && value.index == param && len(value.steps) == 0
 		case .Predicate:
@@ -182,8 +193,6 @@ check_params :: proc(v: ^Verifier, procedure: ^Procedure, pos: tokenizer.Pos) ->
 					return true
 				}
 			}
-		case .In:
-			return true // the assertion itself will be refused
 		}
 		for part in assertion.parts {
 			if is_mentioned(part, param) {
@@ -208,7 +217,7 @@ check_params :: proc(v: ^Verifier, procedure: ^Procedure, pos: tokenizer.Pos) ->
 			if found {
 				continue
 			}
-			stop_unsupported(v, pos, "pointer `%s` of `%s` without `owns` or a predicate", param.name, procedure.name)
+			stop_unsupported(v, pos, "pointer `%s` of `%s` without `owns`, `in` or a predicate", param.name, procedure.name)
 			return false
 		}
 		stop_unsupported(v, pos, "parameter `%s` of `%s` with type `%s`", param.name, procedure.name, param.type)
@@ -260,12 +269,15 @@ convert :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
 	return make_value(v, to)
 }
 
-// Finds the block for an access. The path ends when the pointer is `nil`.
+// Finds memory for an access. The path ends when the pointer is `nil`. Contents of shared memory aren't tracked, so the
+// result is then a new `Shared` chunk with an unknown value.
 access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (block: ^Chunk, ok: bool) {
 	null := is_null(v, pointer)
 	not_null := make_not(v.solver, null)
 	if v.p.check_nil && !proves(v, not_null) {
-		find_block(v, pointer, type) // unfolding a predicate can prove it
+		if find_shared(v, pointer) < 0 {
+			find_block(v, pointer, type) // unfolding a predicate can prove it
+		}
 		if !proves(v, not_null) {
 			fail(v, expr.pos, "`%s` may access memory through `nil`", expr_text(v, expr))
 		}
@@ -291,12 +303,21 @@ access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (b
 		return
 	}
 	assume(v, not_null)
-	index := find_block(v, pointer, type)
-	if index < 0 {
-		fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr), explain_missing(v, pointer))
+	shared := find_shared(v, pointer)
+	if shared < 0 {
+		if index := find_block(v, pointer, type); index >= 0 {
+			return &v.chunks[index], true
+		}
+		shared = find_shared(v, pointer) // a predicate could have been unfolded
+	}
+	if shared < 0 {
+		fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr),
+		     explain_missing(v, .Block, pointer))
 		return
 	}
-	return &v.chunks[index], true
+	block = new_clone(v.shared[shared])
+	block.type, block.value = type, make_value(v, type)
+	return block, true
 }
 
 eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
@@ -327,20 +348,27 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		}
 		value = eval(v, e.expr) or_return
 		struct_type := v.procedure.types[e.expr]
+		block: ^Chunk
 		if pointed := pointed_type(v.p, struct_type); pointed != "" {
 			struct_type = pointed
-			block := access(v, value.term, struct_type, expr) or_return
+			block = access(v, value.term, struct_type, expr) or_return
 			value = block.value
 		}
 		value = field_value(v, value, struct_type, e.field.name)
 		if value.term == OPAQUE && len(value.fields) == 0 {
 			value = make_value(v, type) // types of fields of large structures aren't exported
 		}
+		if block != nil && block.kind == .Shared {
+			add_shared(v, value, type, block.allocator, expr.pos)
+		}
 		return value, true
 
 	case ^ast.Deref_Expr:
 		pointer := eval(v, e.expr) or_return
 		block := access(v, pointer.term, type, expr) or_return
+		if block.kind == .Shared {
+			add_shared(v, block.value, type, block.allocator, expr.pos)
+		}
 		return block.value, true
 
 	case ^ast.Unary_Expr:
@@ -454,18 +482,33 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			args[index] = convert(v, args[index], v.procedure.types[value], param_type)
 		}
 	}
-	for param, i in callee.params {
-		if _, kind := resolve_type(v.p, param.type); kind == .Allocator {
-			is_usable := false
-			for allocator in v.allocators {
-				is_usable ||= proves(v, make_equal(v.solver, allocator, args[i].term))
+	// The callee can use all allocators for which it doesn't require `arena`.
+	check_allocators :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call, args: []Value) -> (ok: bool) {
+		for param, i in call.callee.params {
+			if _, kind := resolve_type(v.p, param.type); kind != .Allocator || requires_arena(call.callee, i) {
+				continue
 			}
-			if !is_usable {
-				stop_unsupported(v, call.args[i].pos, "allocator `%s`, which isn't a parameter,",
-				                 expr_text(v, call.args[i]))
+			allocator := args[i].term
+			if is_usable(v, allocator) || find_arena(v, allocator) >= 0 {
+				continue
+			}
+			is_known := false
+			for lost in v.lost {
+				is_known ||= lost.kind == .Arena && proves(v, make_equal(v.solver, lost.allocator, allocator))
+			}
+			for _, j in v.procedure.params {
+				is_known ||= v.params[j].term == allocator && requires_arena(v.procedure, j)
+			}
+			if is_known {
+				arena := describe_chunk(v, {kind = .Arena, allocator = allocator})
+				fail(v, expr.pos, "`%s` uses `%s`, but `%s` isn't owned here%s", expr_text(v, expr),
+				     expr_text(v, call.args[i]), arena, explain_missing(v, .Arena, allocator))
 				return
 			}
+			stop_unsupported(v, call.args[i].pos, "allocator `%s`, which isn't a parameter,", expr_text(v, call.args[i]))
+			return
 		}
+		return true
 	}
 	results = make([]Value, len(callee.results))
 	for result, i in callee.results {
@@ -474,6 +517,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 
 	switch callee.builtin {
 	case .New:
+		check_allocators(v, expr, call, args) or_return
 		type := pointed_type(v.p, v.procedure.types[expr])
 		pointer := make_symbol(v.solver, .Int)
 		results[0] = {term = pointer}
@@ -490,6 +534,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 
 	case .Free:
+		check_allocators(v, expr, call, args) or_return
 		pointer, allocator := args[0].term, args[1].term
 		if pointer == OPAQUE {
 			stop_unsupported(v, expr.pos, "`%s`", expr_text(v, expr))
@@ -502,7 +547,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		index := find_block(v, pointer, "")
 		if index < 0 {
 			fail(v, expr.pos, "`%s` needs `%s`, which isn't proved%s", expr_text(v, expr), wanted,
-			     explain_missing(v, pointer))
+			     explain_missing(v, .Block, pointer))
 			return
 		}
 		if !proves(v, make_equal(v.solver, v.chunks[index].allocator, allocator)) {
@@ -513,8 +558,18 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		lose_chunk(v, index, fmt.aprintf("`%s`", expr_text(v, expr)))
 
 	case .Free_All:
-		stop_unsupported(v, expr.pos, "`free_all`")
-		return
+		allocator := args[0].term
+		index := find_arena(v, allocator)
+		if index < 0 {
+			fail(v, expr.pos, "`%s` needs `%s`, which isn't proved%s", expr_text(v, expr),
+			     describe_chunk(v, {kind = .Arena, allocator = allocator}), explain_missing(v, .Arena, allocator))
+			return
+		}
+		arena := v.chunks[index]
+		ordered_remove(&v.chunks, index) // otherwise its memory would seem live
+		append(&v.given, allocator)
+		invalidate(v, fmt.aprintf("`%s`", expr_text(v, expr)))
+		append(&v.chunks, arena)
 
 	case .None:
 		scope := Scope{params = args}
@@ -526,6 +581,8 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 				consume(v, &scope, contract.assertion) or_return
 			}
 		}
+		check_allocators(v, expr, call, args) or_return
+		invalidate(v, fmt.aprintf("`%s`", expr_text(v, expr)))
 		scope = {params = args, results = results}
 		for contract in callee.proof.contracts {
 			if contract.kind != .Requires {
@@ -586,6 +643,12 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 		target = &find_local(v, place.entity).value
 	} else {
 		block := access(v, place.pointer, place.type, place.expr) or_return
+		if block.kind == .Shared {
+			allocator := describe_term(v, block.allocator)
+			purpose := fmt.aprintf("`%s` is in memory from `%s`, so it can contain only pointers `in %s`",
+			                       expr_text(v, place.expr), allocator, allocator)
+			return check_shared(v, value, v.procedure.types[place.expr], block.allocator, place.expr.pos, purpose)
+		}
 		target = &block.value
 	}
 	target^ = replace(target^, place.fields, value)
@@ -708,6 +771,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.For_Stmt) -> (flow: Flow, ok: bool) {
 
 	v.pos = stmt.pos
 	consume_invariants(v, invariants, "before the loop") or_return
+	invalidate(v, "invariants own `arena`, so an iteration can reset it")
 
 	// The body can use only memory from the invariants, because other iterations could have lost the rest.
 	hidden := len(v.hidden)

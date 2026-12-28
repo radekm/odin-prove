@@ -1,8 +1,8 @@
 proc insert:
-    requires root in a // UNPROVED: `insert` isn't verified, `root in a`
+    requires root in a
     ensures return in a
     loop 1:
         invariant n in a
 
 proc build_and_free:
-    borrows arena(a) // UNPROVED: `build_and_free` isn't verified, `arena(a)`
+    borrows arena(a)

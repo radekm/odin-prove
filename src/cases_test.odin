@@ -1,0 +1,54 @@
+package odin_prove
+
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:testing"
+
+// Each directory in `tests` is a package. In its `.odin` and `.proof` files `// ERROR: text` and `// UNPROVED: text` mark
+// lines of all expected diagnostics, `text` must be a part of the message.
+@(test)
+test_cases :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	packages, err := os.read_all_directory_by_path(#directory + "/../tests", context.allocator)
+	testing.expect(t, err == nil && len(packages) > 0, "no test cases found")
+
+	for pkg in packages {
+		p, ok := check(pkg.fullpath, {})
+		if !testing.expectf(t, ok, "%s: check did not run", pkg.name) {
+			continue
+		}
+		found := make([]bool, len(p.diagnostics))
+		entries, entries_err := os.read_all_directory_by_path(pkg.fullpath, context.allocator)
+		testing.expect(t, entries_err == nil)
+		for entry in entries {
+			src, read_err := os.read_entire_file(entry.fullpath, context.allocator)
+			testing.expect(t, read_err == nil)
+			for line, i in strings.split_lines(string(src)) {
+				markers := [Diagnostic_Kind]string{.Error = "// ERROR: ", .Unproved = "// UNPROVED: "}
+				for marker, kind in markers {
+					start := strings.index(line, marker)
+					if start < 0 {
+						continue
+					}
+					expected := line[start + len(marker):]
+					if end := strings.index(expected, " // "); end >= 0 {
+						expected = expected[:end]
+					}
+					is_found := false
+					for d, j in p.diagnostics {
+						is_here := d.pos.line == i + 1 && filepath.base(d.pos.file) == entry.name
+						if is_here && d.kind == kind && strings.contains(d.text, expected) {
+							found[j], is_found = true, true
+						}
+					}
+					testing.expectf(t, is_found, "%s/%s(%d): missing %v: %s", pkg.name, entry.name, i + 1, kind, expected)
+				}
+			}
+		}
+		for d, i in p.diagnostics {
+			testing.expectf(t, found[i], "%s/%s(%d:%d): unexpected %v: %s", pkg.name, filepath.base(d.pos.file), d.pos.line,
+			                d.pos.column, d.kind, d.text)
+		}
+	}
+}

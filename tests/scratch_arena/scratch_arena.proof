@@ -1,0 +1,6 @@
+proc process:
+    borrows arena(scratch)
+    ensures last in out
+    loop 1:
+        invariant arena(scratch)
+        invariant last in out

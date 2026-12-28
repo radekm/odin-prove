@@ -1,0 +1,11 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc push:
+    requires list(first, a)
+    ensures list(return, a)
+
+proc list_destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)

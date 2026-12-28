@@ -1,0 +1,72 @@
+package binding
+
+import "base:runtime"
+
+Allocator :: runtime.Allocator
+
+Node :: struct {
+	next:  ^Node,
+	other: Other,
+}
+Other :: struct {
+	value: int,
+}
+
+outer :: proc(first: ^Node, a: Allocator) -> (last: ^Node) {
+	Node :: distinct int
+	inner :: proc(n: ^Other, a: Allocator) {
+		free(n, a)
+	}
+	_ = Node(1) // ERROR: call isn't supported yet
+	inner(nil, a)
+	return first
+}
+
+loops :: proc(first: ^Other, xs: []^Other, a: Allocator) -> int {
+	first := first
+	named: for i := 0; i < 3; i += 1 {
+		for x in xs {
+			first = x
+			continue named
+		}
+	}
+	{
+		hidden := first
+		_ = hidden
+	}
+	for first != nil {
+		break
+	}
+	return 1
+}
+
+ambiguous_field :: proc(n: ^Node) -> ^Node {
+	return n.next // ERROR: field of type `^Node` isn't supported yet
+}
+
+Big :: struct {
+	a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q: ^Other,
+}
+many_fields :: proc(big: ^Big) -> ^Other {
+	return big.q
+}
+
+two_results :: proc() -> (int, int) {
+	return 1, 2
+}
+
+trusted_one :: proc(o: ^Other, a: Allocator) {
+	when ODIN_DEBUG {
+	}
+}
+
+main :: proc() {
+}
+
+@(init)
+at_start :: proc "contextless" () {
+}
+
+foreign {
+	external :: proc(p: rawptr) ---
+}

@@ -1,0 +1,1 @@
+requires p == nil // ERROR: expected `predicate`, `proc` or `trusted proc`, found `requires`

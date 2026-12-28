@@ -1,0 +1,2 @@
+proc g:
+    requires p < nil // ERROR: expected `in`, `==` or `!=`, found `<`

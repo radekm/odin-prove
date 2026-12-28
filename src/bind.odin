@@ -1,0 +1,940 @@
+package odin_prove
+
+import "core:fmt"
+import "core:odin/ast"
+import "core:odin/tokenizer"
+import tool_format "core:odin/tool-format"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+
+Variable :: struct {
+	name:   string,
+	type:   string,
+	entity: int, // -1 when it isn't exported
+}
+
+Loop :: struct {
+	stmt:  ^ast.Stmt,
+	label: string,
+	proof: ^Loop_Proof, // nil when there are no invariants
+}
+
+// Procedures built into the verifier.
+Builtin :: enum {
+	None,
+	New,
+	Free,
+	Free_All,
+}
+
+Procedure :: struct {
+	name:    string,
+	entity:  int,
+	file:    ^ast.File,
+	lit:     ^ast.Proc_Lit,
+	params:  []Variable,
+	results: []Variable, // unnamed ones have an empty name
+	builtin: Builtin,
+	proof:   ^Proc_Proof, // nil when there is none
+
+	// Set by `bind_proc`, only for the checked package.
+	loops:   [dynamic]Loop, // in the order of the source code
+	types:   map[^ast.Expr]string, // of all expressions which are values
+	calls:   map[^ast.Call_Expr]Call,
+	failed:  bool, // an error was reported, so the body can't be verified
+}
+
+Call :: struct {
+	callee: ^Procedure,
+	args:   []^ast.Expr, // in the order of parameters, nil for `loc := #caller_location`
+}
+
+// Names which can be used in an assertion.
+Names :: struct {
+	proofs:      ^Proofs, // of the package
+	params:      []Variable,
+	results:     []Variable,
+	has_results: bool, // otherwise they aren't known yet
+	locals:      []Variable, // later ones hide earlier ones, `entity` is -1 when it has no value outside of the loop's body
+	predicate:   ^Predicate, // the one whose body it is, or nil
+	is_guarded:  bool, // memory owned by `predicate` precedes
+}
+
+// Binds names in the assertion and checks types.
+bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok: bool) {
+	bind_path :: proc(p: ^Program, names: ^Names, path: ^Path) -> (ok: bool) {
+		if path.root != .Unbound {
+			return true
+		}
+		type := ""
+		switch path.name {
+		case `""`:
+			path.root, type = .Empty_String, "untyped string"
+		case "nil":
+			path.root, type = .Nil, "untyped nil"
+		case "return":
+			if !names.has_results {
+				report(p, .Error, path.pos, "`return` can be used only in `ensures`")
+				return
+			}
+			if len(names.results) != 1 {
+				report(p, .Error, path.pos, "`return` needs exactly one result, there are %d", len(names.results))
+				return
+			}
+			path.root, type = .Result, names.results[0].type
+		case:
+			#reverse for local in names.locals {
+				if local.name == path.name {
+					if local.entity < 0 {
+						report(p, .Error, path.pos, "`%s` has a value only in the body of the loop", path.name)
+						return
+					}
+					path.root, path.index, type = .Local, local.entity, local.type
+					break
+				}
+			}
+			if path.root == .Unbound {
+				for param, i in names.params {
+					if param.name == path.name {
+						path.root, path.index, type = .Param, i, param.type
+					}
+				}
+			}
+			if path.root == .Unbound {
+				for result, i in names.results {
+					if result.name == path.name {
+						if !names.has_results {
+							report(p, .Error, path.pos, "`%s` is a result, `requires` and `borrows` can't use it", path.name)
+							return
+						}
+						path.root, path.index, type = .Result, i, result.type
+					}
+				}
+			}
+			if path.root == .Unbound {
+				report(p, .Error, path.pos, "`%s` isn't a parameter, a result or a visible local variable", path.name)
+				return
+			}
+		}
+
+		path.types = make([]string, len(path.steps) + 1)
+		path.types[0] = type
+		for step, i in path.steps {
+			next := ""
+			found := false
+			if step == "^" {
+				definition, kind := resolve_type(p, type)
+				if kind == .Pointer {
+					next, found = definition[1:], true
+				}
+			} else {
+				next, found = field_type(p, type, step)
+			}
+			if !found {
+				definition, kind := resolve_type(p, type)
+				if kind == .Pointer && step != "^" {
+					_, kind = resolve_type(p, definition[1:])
+				}
+				reason := "which doesn't have it"
+				if kind == .Unknown {
+					reason = "whose definition isn't known, is ambiguous or isn't supported yet"
+				}
+				report(p, .Error, path.pos, "cannot use `%s` on type `%s`, %s", step, type, reason)
+				return
+			}
+			if next == "" {
+				report(p, .Error, path.pos, "the type of `%s` isn't known, because its structure has too many fields", step)
+				return
+			}
+			type = next
+			path.types[i + 1] = type
+		}
+		return true
+	}
+	path_type :: proc(path: Path) -> string {
+		return path.types[len(path.types) - 1]
+	}
+	path_kind :: proc(p: ^Program, path: Path) -> Type_Kind {
+		_, kind := resolve_type(p, path_type(path))
+		return kind
+	}
+
+	for &value in assertion.values {
+		bind_path(p, names, &value) or_return
+	}
+
+	values := assertion.values
+	allocator: ^Path
+	switch assertion.kind {
+	case .Or:
+		for part in assertion.parts {
+			was_guarded := names.is_guarded
+			bind_assertion(p, names, part) or_return
+			names.is_guarded = was_guarded
+		}
+
+	case .And:
+		for part in assertion.parts {
+			bind_assertion(p, names, part) or_return
+		}
+
+	case .Owns, .In:
+		#partial switch path_kind(p, values[0]) {
+		case .Pointer, .Slice, .String:
+		case .Nil:
+			if assertion.kind == .Owns {
+				report(p, .Error, values[0].pos, "`nil` can't be owned")
+				return
+			}
+		case:
+			report(p, .Error, values[0].pos, "expected a pointer, a slice or a string, found type `%s`", path_type(values[0]))
+			return
+		}
+		allocator = &values[1]
+		names.is_guarded ||= assertion.kind == .Owns
+
+	case .Equal, .Not_Equal:
+		a, b := path_kind(p, values[0]), path_kind(p, values[1])
+		is_nil_comparison := a == .Nil && (b == .Pointer || b == .Slice) || b == .Nil && (a == .Pointer || a == .Slice)
+		is_pointer_comparison := a == .Pointer && b == .Pointer &&
+		                         is_same_type(p, path_type(values[0]), path_type(values[1]))
+		is_empty_comparison := a == .String && b == .String &&
+		                       (values[0].root == .Empty_String || values[1].root == .Empty_String)
+		if !is_nil_comparison && !is_pointer_comparison && !is_empty_comparison {
+			report(p, .Error, assertion.pos,
+			       "only pointers and slices with `nil`, pointers of the same type and strings with `\"\"` can be compared, " +
+			       "found types `%s` and `%s`", path_type(values[0]), path_type(values[1]))
+			return
+		}
+
+	case .Arena:
+		if len(values) != 1 {
+			report(p, .Error, assertion.pos, "`arena` needs one argument, there are %d", len(values))
+			return
+		}
+		allocator = &values[0]
+
+	case .Predicate:
+		predicate := names.proofs.predicates[assertion.predicate_name]
+		if predicate == nil {
+			report(p, .Error, assertion.pos, "predicate `%s` doesn't exist", assertion.predicate_name)
+			return
+		}
+		assertion.predicate = predicate
+		if len(values) != len(predicate.params) {
+			report(p, .Error, assertion.pos, "predicate `%s` needs %d arguments, there are %d", predicate.name,
+			       len(predicate.params), len(values))
+			return
+		}
+		// Every cycle of predicates contains such a use, so their unfolding always ends.
+		if names.predicate != nil && predicate.index >= names.predicate.index && !names.is_guarded {
+			report(p, .Error, assertion.pos,
+			       "`owns` must precede the use of predicate `%s`, which is recursive or declared later", predicate.name)
+			return
+		}
+		for &value, i in values {
+			param := predicate.params[i]
+			_, param_kind := resolve_type(p, param.type)
+			value_kind := path_kind(p, value)
+			is_literal := value_kind == .Nil && (param_kind == .Pointer || param_kind == .Slice) ||
+			              value.root == .Empty_String && param_kind == .String
+			if !is_literal && !is_same_type(p, path_type(value), param.type) {
+				report(p, .Error, value.pos, "parameter `%s` of predicate `%s` has type `%s`, found `%s`", param.name,
+				       predicate.name, param.type, path_type(value))
+				return
+			}
+			if param_kind == .Allocator && names.predicate != nil && (value.root != .Param || len(value.steps) > 0) {
+				report(p, .Error, value.pos, "allocators in a predicate must be its parameters")
+				return
+			}
+		}
+	}
+
+	if allocator != nil {
+		if path_kind(p, allocator^) != .Allocator {
+			report(p, .Error, allocator.pos, "expected an allocator, found type `%s`", path_type(allocator^))
+			return
+		}
+		if names.predicate != nil && (allocator.root != .Param || len(allocator.steps) > 0) {
+			report(p, .Error, allocator.pos, "allocators in a predicate must be its parameters")
+			return
+		}
+	}
+	return true
+}
+
+// Binds predicates, contracts and types of parameters. Returns false when there was an error.
+bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
+	ok = true
+	predicates: [dynamic]^Predicate
+	for _, predicate in proofs.predicates {
+		append(&predicates, predicate)
+	}
+	slice.sort_by(predicates[:], proc(a, b: ^Predicate) -> bool {return a.index < b.index})
+	for predicate in predicates {
+		has_types := true
+		for param, i in predicate.params {
+			if _, kind := resolve_type(p, param.type); kind == .Unknown {
+				report(p, .Error, predicate.pos, "type `%s` of parameter `%s` isn't known, is ambiguous or isn't supported yet",
+				       param.type, param.name)
+				has_types = false
+			}
+			for other in predicate.params[:i] {
+				if other.name == param.name {
+					report(p, .Error, predicate.pos, "parameter `%s` is declared twice", param.name)
+					has_types = false
+				}
+			}
+		}
+		names := Names{proofs = proofs, params = predicate.params, predicate = predicate}
+		if !has_types || !bind_assertion(p, &names, predicate.body) {
+			ok = false
+		}
+	}
+	return
+}
+
+bind_contracts :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) -> (ok: bool) {
+	ok = true
+	for contract in procedure.proof.contracts {
+		names := Names {
+			proofs      = proofs,
+			params      = procedure.params,
+			results     = procedure.results,
+			has_results = contract.kind == .Ensures,
+		}
+		if !bind_assertion(p, &names, contract.assertion) {
+			ok = false
+		}
+	}
+	return
+}
+
+// `lit` must be the value of the declaration of `entity`. Reports nothing.
+make_procedure :: proc(
+	p: ^Program, name: string, entity: int, file: ^ast.File, lit: ^ast.Proc_Lit,
+) -> (procedure: ^Procedure, ok: bool) {
+	make_variables :: proc(
+		p: ^Program, file: ^ast.File, fields: ^ast.Field_List, types: []string,
+	) -> (variables: []Variable, ok: bool) {
+		list: [dynamic]Variable
+		if fields != nil {
+			for field in fields.list {
+				for field_name in field.names {
+					// Values of polymorphic parameters are written as `$T`.
+					name := field_name
+					if poly, is_poly := name.derived_expr.(^ast.Poly_Type); is_poly {
+						name = poly.type
+					}
+					text := ""
+					if ident, is_ident := name.derived_expr.(^ast.Ident); is_ident && ident.name != "_" {
+						text = ident.name
+					}
+					entity := find_entity(p, file, name.pos.offset, is_definition = true)
+					append(&list, Variable{name = text, entity = entity})
+				}
+				if len(field.names) == 0 {
+					append(&list, Variable{entity = -1})
+				}
+			}
+		}
+		if len(list) != len(types) {
+			return nil, false
+		}
+		for &variable, i in list {
+			variable.type = types[i]
+		}
+		return list[:], true
+	}
+
+	e := &p.semantics.entities[entity]
+	if e.type < 0 {
+		return nil, false
+	}
+	procedure = new_clone(Procedure{name = name, entity = entity, file = file, lit = lit})
+	param_types, result_types := proc_types(p.semantics.types[e.type])
+	procedure.params = make_variables(p, file, lit.type.params, param_types) or_return
+	procedure.results = make_variables(p, file, lit.type.results, result_types) or_return
+	if e.pkg == "runtime" {
+		switch e.name {
+		case "new":
+			procedure.builtin = .New
+		case "mem_free":
+			procedure.builtin = .Free
+		case "mem_free_all":
+			procedure.builtin = .Free_All
+		}
+	}
+	return procedure, true
+}
+
+// Returns -1 when the identifier isn't exported or refers to several entities.
+find_entity :: proc(p: ^Program, file: ^ast.File, offset: int, is_definition := false) -> int {
+	exported := p.exported[file.fullpath]
+	if exported == nil {
+		return -1
+	}
+	idents := tool_format.find_idents(exported.definitions if is_definition else exported.uses, offset)
+	return int(idents[0].entity) if len(idents) == 1 else -1
+}
+
+// Returns the procedure called through an identifier, nil when it can't be called. Reports why.
+find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Procedure {
+	callee, found := p.callees[entity_index]
+	entity := &p.semantics.entities[entity_index]
+	if !found {
+		for attribute in entity.attributes {
+			if strings.has_prefix(attribute.name, "deferred_") {
+				report(p, .Error, pos, "calling `%s` with attribute `%s` isn't supported yet", entity.name, attribute.name)
+				return nil
+			}
+		}
+
+		path := p.semantics.files[entity.file] if entity.file >= 0 else ""
+		file := load_file(p, path) if path != "" else nil
+		Finder :: struct {
+			offset: int,
+			lit:    ^ast.Proc_Lit,
+		}
+		finder := Finder{offset = entity.offset}
+		visitor := ast.Visitor {
+			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+				finder := (^Finder)(v.data)
+				if node == nil || finder.lit != nil {
+					return nil
+				}
+				if decl, is_decl := node.derived.(^ast.Value_Decl); is_decl && len(decl.names) == 1 && len(decl.values) == 1 {
+					if decl.names[0].pos.offset == finder.offset {
+						finder.lit, _ = decl.values[0].derived_expr.(^ast.Proc_Lit)
+					}
+				}
+				return v
+			},
+			data = &finder,
+		}
+		if file != nil {
+			for decl in file.decls {
+				ast.walk(&visitor, decl)
+			}
+		}
+		if finder.lit != nil {
+			callee, _ = make_procedure(p, entity.name, entity_index, file, finder.lit)
+		}
+		if callee == nil {
+			report(p, .Error, pos, "the declaration of `%s` isn't supported yet", entity.name)
+			return nil
+		}
+
+		if callee.builtin == .None {
+			directory := filepath.dir(path)
+			if strings.has_prefix(directory, p.odin_root) {
+				if proofs := p.library_proofs[strings.trim_left(directory[len(p.odin_root):], "/\\")]; proofs != nil {
+					callee.proof = proofs.procs[entity.name]
+					if callee.proof != nil && !bind_contracts(p, callee, proofs) {
+						return nil
+					}
+				}
+			}
+			if callee.proof != nil {
+				callee.name = strings.concatenate({entity.pkg, ".", entity.name})
+				report(p, .Unproved, pos, "the contract of `%s` is trusted", callee.name)
+			}
+		}
+		p.callees[entity_index] = callee
+	}
+
+	if callee.builtin == .None && callee.proof == nil {
+		if entity.file >= 0 && p.semantics.files[entity.file] in p.exported {
+			report(p, .Error, pos, "`%s` has no contract, `proc %s:` is missing", callee.name, callee.name)
+		} else {
+			report(p, .Error, pos, "`%s.%s` has no contract, other packages can't have their own yet", entity.pkg, entity.name)
+		}
+		return nil
+	}
+	return callee
+}
+
+// Binds the body: finds types and callees of its expressions, binds invariants and refuses unsupported code.
+bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
+	Binder :: struct {
+		p:         ^Program,
+		procedure: ^Procedure,
+		proofs:    ^Proofs,
+		locals:    [dynamic]Variable,
+	}
+
+	reject :: proc(b: ^Binder, node: ^ast.Node, what: string) {
+		b.procedure.failed = true
+		text := b.procedure.file.src[node.pos.offset:min(node.end.offset, len(b.procedure.file.src))]
+		first_line := text
+		if i := strings.index_any(text, "\r\n"); i >= 0 {
+			first_line = strings.concatenate({strings.trim_space(text[:i]), " ..."})
+		}
+		report(b.p, .Error, node.pos, "%s: `%s`", what, first_line)
+	}
+
+	// Returns an empty type after an error.
+	bind_expr :: proc(b: ^Binder, expr: ^ast.Expr) -> string {
+		type := bind_expr_type(b, expr)
+		b.procedure.types[expr] = type
+		return type
+	}
+
+	bind_expr_type :: proc(b: ^Binder, expr: ^ast.Expr) -> string {
+		UNSUPPORTED :: "expression isn't supported yet"
+		p := b.p
+		file := b.procedure.file
+		#partial switch e in expr.derived_expr {
+		case ^ast.Proc_Lit:
+			b.procedure.failed = true // already reported by `check`
+			return ""
+
+		case ^ast.Paren_Expr:
+			return bind_expr(b, e.expr)
+
+		case ^ast.Ident:
+			index := find_entity(p, file, e.pos.offset)
+			if index < 0 {
+				reject(b, e, "identifier isn't understood")
+				return ""
+			}
+			entity := &p.semantics.entities[index]
+			type := p.semantics.types[entity.type] if entity.type >= 0 else ""
+			#partial switch entity.kind {
+			case .Constant, .Nil:
+				return type
+			case .Parameter, .Variable:
+				lit := b.procedure.lit
+				is_local := entity.file >= 0 && p.semantics.files[entity.file] == file.fullpath &&
+				            lit.pos.offset <= entity.offset && entity.offset < lit.end.offset
+				if !is_local {
+					reject(b, e, "global variable isn't supported yet")
+					return ""
+				}
+				return type
+			}
+			reject(b, e, UNSUPPORTED)
+			return ""
+
+		case ^ast.Basic_Lit:
+			#partial switch e.tok.kind {
+			case .Integer:
+				return "untyped integer"
+			case .Float:
+				return "untyped float"
+			case .Rune:
+				return "untyped rune"
+			case .String:
+				return "untyped string"
+			}
+			reject(b, e, UNSUPPORTED)
+			return ""
+
+		case ^ast.Selector_Expr:
+			index := find_entity(p, file, e.field.pos.offset)
+			if index < 0 || e.op.kind != .Period {
+				reject(b, e, UNSUPPORTED)
+				return ""
+			}
+			entity := &p.semantics.entities[index]
+			type := p.semantics.types[entity.type] if entity.type >= 0 else ""
+			if ident, is_ident := e.expr.derived_expr.(^ast.Ident); is_ident {
+				if base := find_entity(p, file, ident.pos.offset); base >= 0 && p.semantics.entities[base].kind == .Import {
+					if entity.kind != .Constant {
+						reject(b, e, UNSUPPORTED)
+						return ""
+					}
+					return type
+				}
+			}
+			value_type := bind_expr(b, e.expr)
+			if value_type == "" {
+				return ""
+			}
+			if _, has_field := field_type(p, value_type, e.field.name); !has_field || entity.kind != .Field {
+				reject(b, e, fmt.aprintf("field of type `%s` isn't supported yet", value_type))
+				return ""
+			}
+			return type
+
+		case ^ast.Deref_Expr:
+			type := bind_expr(b, e.expr)
+			if type == "" {
+				return ""
+			}
+			definition, kind := resolve_type(p, type)
+			if kind != .Pointer {
+				reject(b, e, UNSUPPORTED)
+				return ""
+			}
+			return definition[1:]
+
+		case ^ast.Unary_Expr:
+			#partial switch e.op.kind {
+			case .Add, .Sub, .Not, .Xor:
+				type := bind_expr(b, e.expr)
+				if type == "" {
+					return ""
+				}
+				if _, kind := resolve_type(p, type); kind == .Number || kind == .Boolean {
+					return type
+				}
+			}
+			reject(b, e, UNSUPPORTED)
+			return ""
+
+		case ^ast.Binary_Expr:
+			is_comparison := false
+			#partial switch e.op.kind {
+			case .Cmp_Eq, .Not_Eq, .Lt, .Gt, .Lt_Eq, .Gt_Eq:
+				is_comparison = true
+			case .Add, .Sub, .Mul, .Quo, .Mod, .Mod_Mod, .And, .Or, .Xor, .And_Not, .Shl, .Shr, .Cmp_And, .Cmp_Or:
+			case:
+				reject(b, e, UNSUPPORTED)
+				return ""
+			}
+			left, right := bind_expr(b, e.left), bind_expr(b, e.right)
+			if left == "" || right == "" {
+				return ""
+			}
+			_, left_kind := resolve_type(p, left)
+			_, right_kind := resolve_type(p, right)
+			for kind in ([]Type_Kind{left_kind, right_kind}) {
+				is_supported := kind == .Number || kind == .Boolean
+				if is_comparison {
+					is_supported ||= kind == .Nil || kind == .Enum || kind == .Pointer || kind == .Slice || kind == .String
+				}
+				if !is_supported {
+					reject(b, e, fmt.aprintf("operation on types `%s` and `%s` isn't supported yet", left, right))
+					return ""
+				}
+			}
+			if is_comparison {
+				return "bool"
+			}
+			return right if strings.has_prefix(left, "untyped ") else left
+
+		case ^ast.Call_Expr:
+			callee_expr := ast.unparen_expr(e.expr)
+			ident, _ := callee_expr.derived_expr.(^ast.Ident)
+			if selector, is_selector := callee_expr.derived_expr.(^ast.Selector_Expr); is_selector {
+				if base, is_ident := selector.expr.derived_expr.(^ast.Ident); is_ident {
+					index := find_entity(p, file, base.pos.offset)
+					if index >= 0 && p.semantics.entities[index].kind == .Import {
+						ident = selector.field
+					}
+				}
+			}
+			index := find_entity(p, file, ident.pos.offset) if ident != nil else -1
+			if index < 0 || p.semantics.entities[index].kind != .Procedure || e.ellipsis.kind == .Ellipsis {
+				reject(b, e, "call isn't supported yet")
+				return ""
+			}
+			callee := find_callee(p, index, e.pos)
+			if callee == nil {
+				b.procedure.failed = true
+				return ""
+			}
+
+			args := make([]^ast.Expr, len(callee.params))
+			for arg, i in e.args {
+				param_index, value := i, arg
+				if named, is_named := arg.derived_expr.(^ast.Field_Value); is_named {
+					value = named.value
+					param_index = -1
+					name, _ := named.field.derived_expr.(^ast.Ident)
+					for param, j in callee.params {
+						if name != nil && param.name == name.name {
+							param_index = j
+						}
+					}
+				}
+				if param_index < 0 || param_index >= len(args) || args[param_index] != nil {
+					reject(b, arg, "argument isn't supported yet")
+					return ""
+				}
+				args[param_index] = value
+			}
+
+			result := callee.results[0].type if len(callee.results) > 0 else "()"
+			ok := true
+			for param, i in callee.params {
+				arg := args[i]
+				if arg == nil {
+					if param.type != "Source_Code_Location" {
+						reject(b, e, fmt.aprintf("argument `%s` must be passed explicitly", param.name))
+						ok = false
+					}
+					continue
+				}
+				if callee.builtin == .New && i == 0 {
+					type_expr := arg
+					if selector, is_selector := type_expr.derived_expr.(^ast.Selector_Expr); is_selector {
+						type_expr = selector.field
+					}
+					type_name, is_ident := type_expr.derived_expr.(^ast.Ident)
+					if !is_ident {
+						reject(b, arg, "allocating a type without a name isn't supported yet")
+						ok = false
+						continue
+					}
+					result = strings.concatenate({"^", type_name.name})
+					continue
+				}
+				if strings.contains(param.type, "$") || strings.has_prefix(param.type, "..") {
+					reject(b, e, "call with a generic or variadic parameter isn't supported yet")
+					return ""
+				}
+				_, param_kind := resolve_type(p, param.type)
+				if literal, is_literal := arg.derived_expr.(^ast.Comp_Lit); is_literal && literal.type == nil && param_kind == .Slice {
+					b.procedure.types[arg] = param.type
+					for elem in literal.elems {
+						ok &&= bind_expr(b, elem) != ""
+					}
+					continue
+				}
+				ok &&= bind_expr(b, arg) != ""
+			}
+			b.procedure.calls[e] = Call{callee, args}
+			return result if ok else ""
+		}
+		reject(b, expr, UNSUPPORTED)
+		return ""
+	}
+
+	// `iterated` are variables of a range loop.
+	bind_loop :: proc(b: ^Binder, stmt: ^ast.Stmt, iterated: []^ast.Expr) {
+		for loop in b.procedure.loops {
+			if loop.stmt != stmt || loop.proof == nil {
+				continue
+			}
+			visible := slice.clone_to_dynamic(b.locals[:])
+			for expr in iterated {
+				if ident, is_ident := expr.derived_expr.(^ast.Ident); is_ident {
+					append(&visible, Variable{name = ident.name, entity = -1})
+				}
+			}
+			names := Names {
+				proofs      = b.proofs,
+				params      = b.procedure.params,
+				results     = b.procedure.results,
+				has_results = true,
+				locals      = visible[:],
+			}
+			for invariant in loop.proof.invariants {
+				if !bind_assertion(b.p, &names, invariant) {
+					b.procedure.failed = true
+				}
+			}
+		}
+	}
+
+	add_locals :: proc(b: ^Binder, names: []^ast.Expr) {
+		for name in names {
+			ident := name.derived_expr.(^ast.Ident) or_continue
+			if ident.name == "_" {
+				continue
+			}
+			index := find_entity(b.p, b.procedure.file, ident.pos.offset, is_definition = true)
+			if index < 0 || b.p.semantics.entities[index].type < 0 {
+				reject(b, ident, "variable isn't understood")
+				continue
+			}
+			append(&b.locals, Variable{ident.name, b.p.semantics.types[b.p.semantics.entities[index].type], index})
+		}
+	}
+
+	bind_stmt :: proc(b: ^Binder, stmt: ^ast.Stmt) {
+		UNSUPPORTED :: "statement isn't supported yet"
+		if stmt == nil {
+			return
+		}
+		visible := len(b.locals)
+		#partial switch s in stmt.derived_stmt {
+		case ^ast.Empty_Stmt:
+			return
+
+		case ^ast.Block_Stmt:
+			if s.label != nil {
+				reject(b, s, "label of a block isn't supported yet")
+			}
+			for inner in s.stmts {
+				bind_stmt(b, inner)
+			}
+			resize(&b.locals, visible)
+			return
+
+		case ^ast.Expr_Stmt:
+			if _, is_call := s.expr.derived_expr.(^ast.Call_Expr); is_call {
+				bind_expr(b, s.expr)
+				return
+			}
+
+		case ^ast.Value_Decl:
+			if !s.is_mutable {
+				// Constants are evaluated by the compiler and nested procedures are verified separately.
+				return
+			}
+			if s.is_using || len(s.attributes) > 0 {
+				reject(b, s, UNSUPPORTED)
+			}
+			for value in s.values {
+				bind_expr(b, value)
+			}
+			add_locals(b, s.names)
+			return
+
+		case ^ast.Assign_Stmt:
+			for lhs in s.lhs {
+				if ident, is_ident := lhs.derived_expr.(^ast.Ident); is_ident && ident.name == "_" {
+					continue
+				}
+				type := bind_expr(b, lhs)
+				if s.op.kind != .Eq && type != "" {
+					if _, kind := resolve_type(b.p, type); kind != .Number && kind != .Boolean {
+						reject(b, s, UNSUPPORTED)
+					}
+				}
+			}
+			for rhs in s.rhs {
+				bind_expr(b, rhs)
+			}
+			return
+
+		case ^ast.If_Stmt:
+			if s.label != nil {
+				reject(b, s, "label of `if` isn't supported yet")
+			}
+			bind_stmt(b, s.init)
+			bind_expr(b, s.cond)
+			bind_stmt(b, s.body)
+			bind_stmt(b, s.else_stmt)
+			resize(&b.locals, visible)
+			return
+
+		case ^ast.For_Stmt:
+			bind_stmt(b, s.init)
+			bind_loop(b, s, nil)
+			if s.cond != nil {
+				bind_expr(b, s.cond)
+			}
+			bind_stmt(b, s.post)
+			bind_stmt(b, s.body)
+			resize(&b.locals, visible)
+			return
+
+		case ^ast.Range_Stmt:
+			bind_loop(b, s, s.vals)
+			type := bind_expr(b, s.expr)
+			_, kind := resolve_type(b.p, type)
+			is_supported := s.init == nil && !s.reverse && len(s.vals) <= 1 && kind == .Slice
+			for val in s.vals {
+				_, is_ident := val.derived_expr.(^ast.Ident)
+				is_supported &&= is_ident
+			}
+			if !is_supported && type != "" {
+				reject(b, s, "only `for x in slice` is supported yet")
+			}
+			if is_supported {
+				add_locals(b, s.vals)
+			}
+			bind_stmt(b, s.body)
+			resize(&b.locals, visible)
+			return
+
+		case ^ast.Return_Stmt:
+			for result in s.results {
+				bind_expr(b, result)
+			}
+			return
+
+		case ^ast.Branch_Stmt:
+			if s.tok.kind == .Break || s.tok.kind == .Continue {
+				return
+			}
+		}
+		reject(b, stmt, UNSUPPORTED)
+	}
+
+	lit := procedure.lit
+	visitor := ast.Visitor {
+		visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			if node == nil {
+				return nil
+			}
+			label: ^ast.Expr
+			#partial switch n in node.derived {
+			case ^ast.Proc_Lit:
+				return nil
+			case ^ast.For_Stmt:
+				label = n.label
+			case ^ast.Range_Stmt:
+				label = n.label
+			case ^ast.Unroll_Range_Stmt:
+				label = n.label
+			case:
+				return v
+			}
+			loop := Loop{stmt = (^ast.Stmt)(node)}
+			if label != nil {
+				if ident, is_ident := label.derived_expr.(^ast.Ident); is_ident {
+					loop.label = ident.name
+				}
+			}
+			append((^[dynamic]Loop)(v.data), loop)
+			return v
+		},
+		data = &procedure.loops,
+	}
+	ast.walk(&visitor, lit.body)
+	slice.stable_sort_by(procedure.loops[:], proc(a, b: Loop) -> bool {return a.stmt.pos.offset < b.stmt.pos.offset})
+
+	if procedure.proof != nil {
+		for &proof in procedure.proof.loops {
+			found: ^Loop
+			is_ambiguous := false
+			for &loop, i in procedure.loops {
+				if proof.number == i + 1 || proof.label != "" && proof.label == loop.label {
+					is_ambiguous ||= found != nil
+					found = &loop
+				}
+			}
+			name := proof.label if proof.label != "" else fmt.aprint(proof.number)
+			switch {
+			case found == nil:
+				report(p, .Error, proof.pos, "loop `%s` doesn't exist, `%s` has %d loops", name, procedure.name, len(procedure.loops))
+			case is_ambiguous:
+				report(p, .Error, proof.pos, "several loops of `%s` have label `%s`, use a number", procedure.name, name)
+			case found.proof != nil:
+				report(p, .Error, proof.pos, "loop `%s` already has invariants", name)
+			case:
+				found.proof = &proof
+				continue
+			}
+			procedure.failed = true
+		}
+	}
+
+	b := &Binder{p = p, procedure = procedure, proofs = proofs}
+	if type := p.semantics.types[p.semantics.entities[procedure.entity].type]; strings.contains(type, "$") {
+		b.procedure.failed = true
+		report(p, .Error, lit.pos, "generic procedures aren't supported yet")
+		return
+	}
+	for fields in ([]^ast.Field_List{lit.type.params, lit.type.results}) {
+		if fields == nil {
+			continue
+		}
+		for field in fields.list {
+			is_variadic := false
+			if field.type != nil {
+				_, is_variadic = field.type.derived_expr.(^ast.Ellipsis)
+			}
+			if is_variadic || field.flags & {.Ellipsis, .Using, .C_Vararg, .By_Ptr, .Subtype} != {} {
+				reject(b, field, "parameter isn't supported yet")
+			}
+		}
+	}
+	bind_stmt(b, lit.body)
+}

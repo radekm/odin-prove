@@ -1,0 +1,182 @@
+package odin_prove
+
+import "core:strings"
+
+// Types are handled as text, the way `-export-semantics` writes them: names have no packages.
+
+Type_Kind :: enum {
+	Unknown, // the definition isn't known, is ambiguous or isn't supported
+	Nil,
+	Boolean,
+	Number,
+	Enum,
+	String,
+	Pointer,
+	Slice,
+	Allocator,
+	Struct,
+}
+
+ALLOCATOR_DEFINITION :: "struct {procedure: Allocator_Proc, data: rawptr}"
+
+add_type :: proc(p: ^Program, entity_index: int) {
+	entity := &p.semantics.entities[entity_index]
+	if entity.kind != .Type || entity.type < 0 {
+		return
+	}
+	definition := p.semantics.types[entity.type]
+	old_index, found := p.type_entities[entity.name]
+	if !found {
+		p.types[entity.name] = definition
+		p.type_entities[entity.name] = entity_index
+		return
+	}
+	// Definitions with the same text are interchangeable, because names in them are unique too. It's also how an alias
+	// looks. When there are many fields, the text has only their number.
+	old := &p.semantics.entities[old_index]
+	is_same_declaration := old.file == entity.file && old.offset == entity.offset
+	if p.types[entity.name] != definition || strings.has_suffix(definition, "fields...}") && !is_same_declaration {
+		p.types[entity.name] = ""
+	}
+}
+
+// Replaces names by their definitions.
+resolve_type :: proc(p: ^Program, type: string) -> (definition: string, kind: Type_Kind) {
+	t := type
+	for _ in 0 ..< 16 {
+		t = strings.trim_prefix(t, "distinct ")
+		switch {
+		case t == ALLOCATOR_DEFINITION:
+			return t, .Allocator
+		case strings.has_prefix(t, "^"):
+			return t, .Pointer
+		case strings.has_prefix(t, "[]"):
+			return t, .Slice
+		case strings.has_prefix(t, "struct {"):
+			return t, .Struct
+		case strings.has_prefix(t, "enum "):
+			return t, .Enum
+		}
+		next, found := p.types[t]
+		if found && next != t {
+			t = next // empty when ambiguous
+			continue
+		}
+		switch t {
+		case "untyped nil":
+			return t, .Nil
+		case "bool", "b8", "b16", "b32", "b64", "untyped boolean":
+			return t, .Boolean
+		case "string", "untyped string":
+			return t, .String
+		case "int", "uint", "uintptr", "rune", "byte", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
+		     "f16", "f32", "f64", "untyped integer", "untyped float", "untyped rune":
+			return t, .Number
+		}
+		return "", .Unknown
+	}
+	return "", .Unknown
+}
+
+// The type of `value.name`, where `value` is a structure or a pointer to one. Fields found through `using` don't count.
+// `type` is empty when the export doesn't contain it.
+field_type :: proc(p: ^Program, value_type, name: string) -> (type: string, ok: bool) {
+	struct_type := value_type
+	definition, kind := resolve_type(p, struct_type)
+	if kind == .Pointer {
+		struct_type = definition[1:]
+		definition, kind = resolve_type(p, struct_type)
+	}
+	if kind != .Struct {
+		return "", false
+	}
+	if strings.has_suffix(definition, "fields...}") {
+		for {
+			next := p.types[struct_type]
+			if next == definition || next == "" {
+				break
+			}
+			struct_type = next
+		}
+		index := p.type_entities[struct_type] or_return
+		for field in p.semantics.entities[index].fields {
+			if field.name == name {
+				return "", true
+			}
+		}
+		return "", false
+	}
+	for field in split_list(definition[len("struct {"):len(definition) - 1]) {
+		colon := strings.index_byte(field, ':')
+		if colon >= 0 && field[:colon] == name {
+			return strings.trim_space(field[colon + 1:]), true
+		}
+	}
+	return "", false
+}
+
+is_same_type :: proc(p: ^Program, a, b: string) -> bool {
+	if a == b {
+		return true
+	}
+	a_definition, a_kind := resolve_type(p, a)
+	b_definition, b_kind := resolve_type(p, b)
+	return a_kind != .Unknown && a_kind == b_kind && a_definition == b_definition
+}
+
+// Parameters and results of a procedure type.
+proc_types :: proc(type: string) -> (params, results: []string) {
+	open := strings.index_byte(type, '(')
+	close := closing_bracket(type, open)
+	params = split_list(type[open + 1:close])
+	rest := strings.trim_space(type[close + 1:])
+	if !strings.has_prefix(rest, "->") {
+		return
+	}
+	rest = strings.trim_space(rest[2:])
+	if strings.has_prefix(rest, "(") && closing_bracket(rest, 0) == len(rest) - 1 {
+		return params, split_list(rest[1:len(rest) - 1])
+	}
+	results = make([]string, 1)
+	results[0] = rest
+	return
+}
+
+closing_bracket :: proc(s: string, open: int) -> int {
+	depth := 0
+	for i in open ..< len(s) {
+		switch s[i] {
+		case '(', '[', '{':
+			depth += 1
+		case ')', ']', '}':
+			depth -= 1
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(s)
+}
+
+// Splits on commas outside of brackets.
+split_list :: proc(s: string) -> []string {
+	parts: [dynamic]string
+	depth, start := 0, 0
+	for i in 0 ..< len(s) {
+		switch s[i] {
+		case '(', '[', '{':
+			depth += 1
+		case ')', ']', '}':
+			depth -= 1
+		case ',':
+			if depth == 0 {
+				append(&parts, strings.trim_space(s[start:i]))
+				start = i + 1
+			}
+		}
+	}
+	if last := strings.trim_space(s[start:]); last != "" {
+		append(&parts, last)
+	}
+	return parts[:]
+}

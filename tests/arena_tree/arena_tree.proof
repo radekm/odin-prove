@@ -1,0 +1,8 @@
+proc insert:
+    requires root in a
+    ensures return in a
+    loop 1:
+        invariant n in a
+
+proc build_and_free:
+    borrows arena(a)

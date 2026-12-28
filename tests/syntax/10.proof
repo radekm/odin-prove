@@ -1,0 +1,1 @@
+predicate arena(a: Allocator): a == nil // ERROR: predicate `arena` already exists

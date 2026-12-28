@@ -1,0 +1,3 @@
+proc f:
+    requires p != nil or p == nil or p
+proc g: // ERROR: expected `in`, `==` or `!=`, found `proc`

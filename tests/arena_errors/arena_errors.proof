@@ -1,0 +1,119 @@
+predicate pool(p: ^Tree, a: Allocator):
+    p in a and arena(a)
+
+predicate list(n: ^Tree, a: Allocator):
+    n == nil or (owns n from a and list(n.child, a))
+
+predicate maybe_arena(p: ^Tree, a: Allocator):
+    p == nil or arena(a)
+
+proc insert:
+    requires root in a
+    ensures return in a
+
+proc bad_use_after_free_all:
+    requires arena(a)
+
+proc bad_child_from_other_arena:
+    requires arena(a) and arena(b)
+
+proc bad_free_shared:
+    requires arena(a)
+
+proc bad_block_after_reset:
+    requires arena(a)
+
+proc bad_free_after_reset:
+    requires arena(a)
+
+proc bad_stored_block:
+    ensures return in a
+
+proc bad_foreign_content:
+    requires p in a and q in b
+
+proc bad_without_arena:
+
+proc bad_unknown_allocator:
+    requires owns h from a and p in h.allocator
+    requires q in a and arena(b)
+
+proc reset:
+    borrows arena(a)
+
+proc bad_reset_by_call:
+    borrows arena(a)
+
+proc reset_and_use:
+    borrows arena(b)
+
+proc bad_same_arena:
+    borrows arena(a)
+
+proc reset_both:
+    borrows arena(a) and arena(b)
+
+proc bad_same_arenas:
+    borrows arena(a)
+
+proc bad_reset_without_right:
+
+proc bad_reset_in_loop:
+    borrows arena(a)
+    loop 1:
+        invariant arena(a)
+
+proc bad_after_loop:
+    borrows arena(a)
+    loop 1:
+        invariant arena(a)
+
+proc bad_hidden_arena:
+    borrows arena(a)
+
+proc bad_invariant:
+    borrows arena(a)
+    loop 1:
+        invariant arena(a) and root in a
+
+proc bad_ending:
+    borrows arena(a)
+    ensures return in a
+
+proc bad_owned_and_shared:
+    ensures return in a and (return == nil or owns return from a)
+
+proc bad_argument:
+    borrows arena(a)
+
+proc reset_and_return:
+    borrows arena(a)
+
+proc insert_after_reset:
+    requires root in a
+    ensures return in a
+
+proc bad_place:
+    borrows arena(a)
+
+proc bad_pool:
+    requires pool(p, a) and q in a
+
+proc reset_pool:
+    requires pool(p, a)
+    ensures arena(a)
+
+proc bad_allocation_without_arena:
+    requires arena(a)
+
+proc give_up:
+    requires arena(a)
+
+proc give_up_sometimes:
+    requires maybe_arena(p, a)
+
+proc bad_list_of_blocks:
+    requires list(first, a)
+
+proc not_supported_yet:
+    ensures return in a

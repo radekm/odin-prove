@@ -18,7 +18,7 @@ proc list_destroy:
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`.
-- `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`.
+- `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání, viz [níže](#or).
 - `==`, `!=`: ukazatel nebo řez s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`.
@@ -55,6 +55,43 @@ vlevo nesmí být `owns`, `in`, `arena`, predikát ani `and`.
 
 Možností může být víc, všechny kromě poslední musí být porovnání: `p == nil or p == q or owns p from a`.
 
+## Arény
+
+```
+insert :: proc(root: ^Tree, a: Allocator) -> ^Tree {
+	added := new(Tree, a)
+	if root != nil {
+		root.child = added
+		added.parent = root
+	}
+	return added
+}
+```
+
+```
+proc insert:
+    requires root in a
+    ensures return in a
+```
+
+Procedura smí alokovat z každého alokátoru, který má jako parametr, a volající zaručuje, že se aréna během volání
+neresetuje. Ukazatele, které byly `in a` před voláním `insert`, proto zůstanou `in a`. Když kontrakt obsahuje
+`requires arena(a)` nebo `borrows arena(a)`, smí procedura arénu i resetovat, takže po volání nejde použít nic, co z ní
+pochází, kromě toho, co vrátí `ensures`.
+
+Po `free_all(a)` se ztratí vše z `a`: ukazatele `in a`, `owns p from a` i predikáty s parametrem `a`. Paměť z jiného
+alokátoru `b` zůstane živá, jen když je jisté, že `b` je jiná aréna. Různé hodnoty `Allocator` mohou používat stejnou
+arénu, takže jisté to je, jen když jde `b` používat nezávisle: je to jiný parametr, nebo procedura vlastní i `arena(b)`.
+Alokátor přečtený ze struktury nestačí.
+
+`owns p from a` se změní na `p in a`, když je to potřeba, například když se `p` uloží do paměti, která je `in a`. Zpátky
+to nejde a `p` už nejde uvolnit samostatně. Vše, na co `p` ukazuje, musí být také `in a`, takže se s ním převedou i
+bloky vlastněné jeho poli.
+
+Obsah paměti, která je `in a`, si ověřovač nepamatuje, protože ho mohou změnit jiné ukazatele. Dvě čtení `n.child` mohou
+dát různé hodnoty, takže kontrola na `nil` musí použít lokální proměnnou, když je zapnuté `-check-nil` nebo když
+výsledek potřebuje kontrakt. Alokátor do takové paměti uložit jde, ale po přečtení ho použít nejde.
+
 ## Procedury
 
 - `requires` musí platit při volání procedury, `ensures` při návratu a `borrows` v obou případech.
@@ -71,6 +108,10 @@ Cyklus se označí labelem, nebo pořadím v proceduře od 1. Vnořené procedur
 každým vyhodnocením podmínky. Smí používat lokální proměnné, které jsou tam vidět, ale ne proměnnou z `for x in xs`.
 
 Podmínka a tělo cyklu smí používat jen paměť, kterou vlastní invarianty. Ostatní vlastnictví se vrátí až za cyklem.
+
+Ukazatele, které jsou `in a`, jde v cyklu používat i bez invariantu, pokud invarianty nevlastní `arena(a)`. Jinak může
+některá iterace arénu resetovat, takže z ní zůstane živé jen to, co invarianty zmiňují. Bez `arena(a)` v invariantech
+smí cyklus z `a` jen alokovat.
 
 ## Gramatika
 

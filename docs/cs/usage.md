@@ -11,8 +11,8 @@ platí pro všechny běhy. V tom případě se po `new` musí před použitím u
 O alokátorech se předpokládá, že `new` vrátí buď ukazatel, nebo chybu. Neplatí to pro prázdný alokátor `Allocator{}`,
 který vrátí `nil` bez chyby. U typů s nulovou velikostí se to nepředpokládá.
 
-**Nástroj není hotový:** ověřit zatím umí jen paměť popsanou pomocí `owns` a predikátů. Procedury, které potřebují něco
-dalšího (viz [níže](#co-se-zatím-neověřuje)), vypíše jako nedokázané.
+**Nástroj není hotový:** ověřit zatím umí jen paměť popsanou pomocí `owns`, `in` a predikátů. Procedury, které potřebují
+něco dalšího (viz [níže](#co-se-zatím-neověřuje)), vypíše jako nedokázané.
 
 ```
 ./build.sh          # sestaví build/odin-prove
@@ -58,8 +58,9 @@ a 3 (kontrola nešla spustit).
 
 ## Co se zatím neověřuje
 
-- `in`, `arena` a `free_all`.
+- Ukládání řetězců, řezů a dalších hodnot kromě ukazatelů, čísel, `bool`, výčtů, alokátorů a struktur z nich do paměti,
+  která je `in a`. Ani blok, který je obsahuje, se nemůže stát `in a`.
 - `for x in slice` a parametry, které jsou řetězec, řez nebo struktura.
-- Parametr s ukazatelem, který není v `owns` ani v predikátu.
-- Alokátor, který není parametrem procedury.
+- Parametr s ukazatelem, který není v `owns`, `in` ani v predikátu.
+- Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
 - Procedury s více než 10 000 cestami. Každé `if`, o kterém nejde rozhodnout, může jejich počet zdvojnásobit.

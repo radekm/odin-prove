@@ -18,7 +18,7 @@ proc list_destroy:
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there.
-- `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed.
+- `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
 - `==`, `!=`: a pointer or a slice with `nil`, two pointers of the same type, or a string with `""`.
@@ -55,6 +55,43 @@ neither pointer could be freed. That's why `owns`, `in`, `arena`, predicates and
 
 There can be more possibilities, all but the last one must be comparisons: `p == nil or p == q or owns p from a`.
 
+## Arenas
+
+```
+insert :: proc(root: ^Tree, a: Allocator) -> ^Tree {
+	added := new(Tree, a)
+	if root != nil {
+		root.child = added
+		added.parent = root
+	}
+	return added
+}
+```
+
+```
+proc insert:
+    requires root in a
+    ensures return in a
+```
+
+A procedure can allocate from each allocator which it has as a parameter and the caller guarantees that the arena isn't
+reset during the call. Pointers which were `in a` before calling `insert` therefore stay `in a`. When the contract
+contains `requires arena(a)` or `borrows arena(a)`, the procedure can also reset the arena, so after the call nothing
+from it can be used, except for what `ensures` returns.
+
+After `free_all(a)` everything from `a` is lost: pointers `in a`, `owns p from a` and predicates with the parameter `a`.
+Memory from another allocator `b` stays live only when `b` is known to be a different arena. Different values of
+`Allocator` can use the same arena, so it's known only when `b` can be used independently: it's another parameter, or
+`arena(b)` is owned too. An allocator read from a structure isn't enough.
+
+`owns p from a` becomes `p in a` when it's needed, for example when `p` is stored to memory which is `in a`. It can't be
+reversed and `p` can't be freed separately anymore. Everything `p` points to must be `in a` too, so blocks owned by its
+fields are converted with it.
+
+The verifier doesn't remember contents of memory which is `in a`, because other pointers can change it. Two reads of
+`n.child` can give different values, so a check for `nil` must use a local variable when `-check-nil` is on or when
+a contract needs the result. An allocator can be stored to such memory, but it can't be used after it's read back.
+
 ## Procedures
 
 - `requires` must hold when the procedure is called, `ensures` when it returns and `borrows` in both cases.
@@ -73,6 +110,10 @@ the variable of `for x in xs`.
 
 The condition and the body of a loop can use only memory owned by the invariants. Everything else owned before the loop
 is available again after it.
+
+Pointers which are `in a` can be used in the loop without an invariant, unless the invariants own `arena(a)`. If they
+do, an iteration can reset the arena, so nothing from it stays live except for what the invariants mention. If they
+don't, the loop can only allocate from `a`.
 
 ## Grammar
 

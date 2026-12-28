@@ -1,0 +1,63 @@
+predicate pool(p: ^Tree, a: Allocator):
+    p in a and p != nil and arena(a)
+
+predicate node(p: ^Tree, a: Allocator):
+    p in a
+
+predicate maybe_pool(p: ^Tree, a: Allocator):
+    p == nil or (owns p from a and arena(a))
+
+proc make_cycle:
+    ensures return in a
+
+proc read:
+    requires p in a
+    ensures return in a
+
+proc read_after_calls:
+    requires p in a
+
+proc reset_in_loop:
+    borrows arena(a)
+    loop 1:
+        invariant arena(a) and kept in b
+
+proc use_in_loop:
+    borrows arena(a)
+    loop 1:
+        invariant n in a
+
+proc two_arenas:
+    requires arena(a) and arena(b)
+
+proc reset:
+    borrows arena(a)
+    ensures return in a
+
+proc call_reset:
+    requires arena(a)
+
+proc give_up_arena:
+    requires arena(a)
+    ensures return in a
+
+proc keep_result:
+    requires arena(a)
+
+proc owned_from_other:
+    requires owns p from a
+    requires arena(b)
+
+proc use_pool:
+    requires pool(p, a)
+    ensures arena(a)
+
+proc use_pools:
+    requires pool(p, a) and pool(q, b)
+
+proc shared_predicate:
+    borrows node(p, a)
+    requires node(q, a)
+
+proc maybe_reset:
+    requires maybe_pool(p, a)

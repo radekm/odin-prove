@@ -12,8 +12,8 @@ holds for all runs. In that case the pointer or the error returned by `new` must
 Allocators are assumed to make `new` return either a pointer or an error. It isn't true for the empty allocator
 `Allocator{}`, which returns `nil` without an error. It isn't assumed for types of size zero.
 
-**The tool isn't finished:** it can verify only memory described by `owns` and predicates. Procedures which need anything
-else (see [below](#what-isnt-verified-yet)) are reported as unproved.
+**The tool isn't finished:** it can verify only memory described by `owns`, `in` and predicates. Procedures which need
+anything else (see [below](#what-isnt-verified-yet)) are reported as unproved.
 
 ```
 ./build.sh          # builds build/odin-prove
@@ -60,8 +60,9 @@ Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the resul
 
 ## What isn't verified yet
 
-- `in`, `arena` and `free_all`.
+- Storing strings, slices and other values except for pointers, numbers, booleans, enumerations, allocators and
+  structures of them to memory which is `in a`. A block which contains them can't become `in a` either.
 - `for x in slice` and parameters which are strings, slices or structures.
-- Pointer parameters which are in no `owns` and in no predicate.
-- Allocators which aren't parameters of the procedure.
+- Pointer parameters which are in no `owns`, `in` or predicate.
+- Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
 - Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number.

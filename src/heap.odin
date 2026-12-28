@@ -2,6 +2,7 @@ package odin_prove
 
 import "core:fmt"
 import "core:odin/tokenizer"
+import "core:slice"
 import "core:strings"
 
 // A body is executed symbolically, one path at a time and always from the beginning. Conditions which can't be decided
@@ -19,17 +20,18 @@ Value :: struct {
 
 Chunk_Kind :: enum {
 	Block,
+	Arena,
 	Predicate,
+	Shared, // `pointer in allocator`, unlike the others it isn't owned
 }
 
-// Owned memory.
 Chunk :: struct {
 	kind:      Chunk_Kind,
 	pos:       tokenizer.Pos, // where it was obtained
+	pointer:   Term, // of a block or shared memory
+	allocator: Term, // not for predicates
 
 	// block
-	pointer:   Term,
-	allocator: Term,
 	type:      string, // of `value`
 	value:     Value,
 
@@ -54,11 +56,13 @@ State :: struct {
 	step:       int, // number of used `steps`
 	facts:      [dynamic]Term,
 	locals:     [dynamic]Local, // parameters and named results too, only visible ones
-	chunks:     [dynamic]Chunk,
+	chunks:     [dynamic]Chunk, // owned
 	hidden:     [dynamic]Chunk, // owned outside of the loops being executed
+	shared:     [dynamic]Chunk, // everything is live, loops don't hide it
 	lost:       [dynamic]Lost_Chunk, // only for messages
+	given:      [dynamic]Term, // allocators of arenas lost since the last `invalidate`
 	params:     []Value,
-	allocators: [dynamic]Term, // those which can be used
+	allocators: [dynamic]Term, // parameters which the caller doesn't reset during the call
 	pos:        tokenizer.Pos, // of the current statement
 	unfoldings: int, // since the last statement or contract
 }
@@ -199,6 +203,212 @@ lose_chunk :: proc(v: ^Verifier, index: int, reason: string) {
 	ordered_remove(&v.chunks, index)
 }
 
+// Whether the assertion owns `arena` of the parameter: in some cases, or with `always` in all of them.
+owns_arena :: proc(assertion: ^Assertion, param: int, always: bool) -> bool {
+	Visited :: struct {
+		predicate: ^Predicate,
+		param:     int,
+	}
+	search :: proc(visited: ^[dynamic]Visited, assertion: ^Assertion, param: int, always: bool) -> bool {
+		#partial switch assertion.kind {
+		case .And:
+			for part in assertion.parts {
+				if search(visited, part, param, always) {
+					return true
+				}
+			}
+		case .Or: // comparisons own nothing
+			return !always && search(visited, assertion.parts[len(assertion.parts) - 1], param, always)
+		case .Arena:
+			value := assertion.values[0]
+			return value.root == .Param && value.index == param && len(value.steps) == 0
+		case .Predicate:
+			for value, i in assertion.values {
+				inner := Visited{assertion.predicate, i}
+				is_param := value.root == .Param && value.index == param && len(value.steps) == 0
+				if !is_param || slice.contains(visited[:], inner) {
+					continue
+				}
+				append(visited, inner)
+				if search(visited, assertion.predicate.body, i, always) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	visited: [dynamic]Visited
+	return search(&visited, assertion, param, always)
+}
+
+// Allocators which can be used. An owned arena is different from arenas of all the others.
+usable_allocators :: proc(v: ^Verifier) -> []Term {
+	usable := slice.clone_to_dynamic(v.allocators[:])
+	for chunks in ([][]Chunk{v.chunks[:], v.hidden[:]}) {
+		for chunk in chunks {
+			#partial switch chunk.kind {
+			case .Arena:
+				append(&usable, chunk.allocator)
+			case .Predicate:
+				for arg, i in chunk.args {
+					if owns_arena(chunk.predicate.body, i, always = true) {
+						append(&usable, arg.term)
+					}
+				}
+			}
+		}
+	}
+	return usable[:]
+}
+
+is_usable :: proc(v: ^Verifier, allocator: Term) -> bool {
+	usable := usable_allocators(v)
+	if slice.contains(usable, allocator) {
+		return true
+	}
+	for other in usable {
+		if proves(v, make_equal(v.solver, other, allocator)) {
+			return true
+		}
+	}
+	return false
+}
+
+// Arenas in `given` could have been reset. Different values of `Allocator` can use the same arena, so only memory from
+// allocators which are still usable stays live. It must be called after the whole contract is consumed, because its
+// other parts can talk about memory from these arenas.
+invalidate :: proc(v: ^Verifier, reason: string) {
+	is_live :: proc(v: ^Verifier, allocator: Term, reason: string) -> (ok: bool, full_reason: string) {
+		if is_usable(v, allocator) {
+			return true, ""
+		}
+		for given in v.given {
+			if proves(v, make_equal(v.solver, given, allocator)) {
+				return false, reason
+			}
+		}
+		return false, fmt.aprintf("%s, `%s` may be the same arena as `%s`", reason, describe_term(v, allocator),
+		                          describe_term(v, v.given[0]))
+	}
+
+	if len(v.given) == 0 {
+		return
+	}
+	for chunks in ([]^[dynamic]Chunk{&v.chunks, &v.shared}) {
+		for i := 0; i < len(chunks); {
+			chunk := chunks[i]
+			ok, full_reason := true, ""
+			#partial switch chunk.kind {
+			case .Block, .Shared:
+				ok, full_reason = is_live(v, chunk.allocator, reason)
+			case .Predicate:
+				for param, j in chunk.predicate.params {
+					if _, kind := resolve_type(v.p, param.type); ok && kind == .Allocator {
+						ok, full_reason = is_live(v, chunk.args[j].term, reason)
+					}
+				}
+			}
+			if ok {
+				i += 1
+				continue
+			}
+			append(&v.lost, Lost_Chunk{chunk, v.pos, full_reason})
+			ordered_remove(chunks, i)
+		}
+	}
+	clear(&v.given)
+}
+
+// Returns an index to `shared` or -1. Without `allocator` it finds memory from all of them.
+find_shared :: proc(v: ^Verifier, pointer: Term, allocator := OPAQUE) -> int {
+	for chunk, i in v.shared {
+		if chunk.pointer == pointer && (allocator == OPAQUE || chunk.allocator == allocator) {
+			return i
+		}
+	}
+	for chunk, i in v.shared {
+		if !proves(v, make_equal(v.solver, chunk.pointer, pointer)) {
+			continue
+		}
+		if allocator == OPAQUE || proves(v, make_equal(v.solver, chunk.allocator, allocator)) {
+			return i
+		}
+	}
+	return -1
+}
+
+// Pointers in the value are `in allocator`.
+add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, pos: tokenizer.Pos) {
+	#partial switch _, kind := resolve_type(v.p, type); kind {
+	case .Pointer:
+		if value.term == OPAQUE {
+			return
+		}
+		for chunk in v.shared {
+			if chunk.pointer == value.term && chunk.allocator == allocator {
+				return
+			}
+		}
+		append(&v.shared, Chunk{kind = .Shared, pos = pos, pointer = value.term, allocator = allocator})
+	case .Struct:
+		for field, i in struct_fields(v.p, type) {
+			if i < len(value.fields) {
+				add_shared(v, value.fields[i], field.type, allocator, pos)
+			}
+		}
+	}
+}
+
+// Checks that all pointers in the value are `in allocator`. Owned blocks are moved there for good, together with everything
+// they point to. `purpose` is for messages.
+check_shared :: proc(
+	v: ^Verifier, value: Value, type: string, allocator: Term, pos: tokenizer.Pos, purpose: string,
+) -> (ok: bool) {
+	_, kind := resolve_type(v.p, type)
+	switch kind {
+	case .Nil, .Boolean, .Number, .Enum, .Allocator:
+		return true
+	case .Struct:
+		fields := struct_fields(v.p, type)
+		if len(fields) == len(value.fields) {
+			for field, i in fields {
+				check_shared(v, value.fields[i], field.type, allocator, pos, purpose) or_return
+			}
+			return true
+		}
+	case .Pointer:
+		if value.term == OPAQUE {
+			break
+		}
+		if proves(v, is_null(v, value.term)) || find_shared(v, value.term, allocator) >= 0 {
+			return true
+		}
+		index := find_block(v, value.term, pointed_type(v.p, type))
+		wanted := describe_chunk(v, {kind = .Shared, pointer = value.term, allocator = allocator})
+		if index < 0 {
+			// Unfolding could have helped.
+			if proves(v, is_null(v, value.term)) || find_shared(v, value.term, allocator) >= 0 {
+				return true
+			}
+			fail(v, pos, "%s, but `%s` isn't proved%s", purpose, wanted, explain_missing(v, .Shared, value.term))
+			return
+		}
+		block := v.chunks[index]
+		if !proves(v, make_equal(v.solver, block.allocator, allocator)) {
+			fail(v, pos, "%s, but `%s` isn't proved, only `%s` is", purpose, wanted, describe_chunk(v, block))
+			return
+		}
+		lose_chunk(v, index, fmt.aprintf("only `%s` is left", wanted))
+		add_shared(v, value, type, allocator, pos) // first, because blocks can point to each other
+		inner_purpose := fmt.aprintf("`%s` needs the same for all its pointers", wanted)
+		return check_shared(v, block.value, block.type, allocator, pos, inner_purpose)
+	case .String, .Slice, .Unknown:
+	}
+	text := type if type != "" else "unknown"
+	stop_unsupported(v, pos, "value of type `%s` in memory which is `in %s`", text, describe_term(v, allocator))
+	return
+}
+
 eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok: bool) {
 	switch path.root {
 	case .Unbound:
@@ -270,6 +480,25 @@ eval_owns :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (block:
 	return {kind = .Block, pos = v.pos, pointer = pointer.term, allocator = allocator.term, type = type}, true
 }
 
+eval_in :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (shared: Chunk, ok: bool) {
+	pointer := eval_path(v, scope, assertion.values[0]) or_return
+	allocator := eval_path(v, scope, assertion.values[1]) or_return
+	if pointer.term == OPAQUE || allocator.term == OPAQUE {
+		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
+		return
+	}
+	return {kind = .Shared, pos = v.pos, pointer = pointer.term, allocator = allocator.term}, true
+}
+
+eval_arena :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (arena: Chunk, ok: bool) {
+	allocator := eval_path(v, scope, assertion.values[0]) or_return
+	if allocator.term == OPAQUE {
+		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
+		return
+	}
+	return {kind = .Arena, pos = v.pos, allocator = allocator.term}, true
+}
+
 eval_predicate :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chunk: Chunk, ok: bool) {
 	chunk = {kind = .Predicate, pos = v.pos, predicate = assertion.predicate}
 	chunk.args = make([]Value, len(assertion.values))
@@ -307,14 +536,22 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		append(&scope.owned, block)
 	case .Predicate:
 		append(&v.chunks, eval_predicate(v, scope, assertion) or_return)
-	case .In, .Arena:
-		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
-		return
+	case .In:
+		shared := eval_in(v, scope, assertion) or_return
+		if shared.pointer != make_integer(v.solver, 0) {
+			append(&v.shared, shared)
+		}
+	case .Arena:
+		arena := eval_arena(v, scope, assertion) or_return
+		for other in usable_allocators(v) {
+			assume(v, make_not(v.solver, make_equal(v.solver, other, arena.allocator)))
+		}
+		append(&v.chunks, arena)
 	}
 	return true
 }
 
-// Checks that the assertion holds and removes memory which it owns.
+// Checks that the assertion holds and removes memory which it owns. If the path continues, `invalidate` must follow.
 consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool) {
 	switch assertion.kind {
 	case .And:
@@ -339,7 +576,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		index := find_block(v, wanted.pointer, wanted.type)
 		if index < 0 {
 			fail(v, v.pos, "%s, but `%s` isn't proved%s", scope.purpose, describe_chunk(v, wanted),
-			     explain_missing(v, wanted.pointer))
+			     explain_missing(v, .Block, wanted.pointer))
 			return
 		}
 		block := v.chunks[index]
@@ -361,27 +598,44 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 					continue candidates
 				}
 			}
+			for arg, j in chunk.args {
+				if owns_arena(chunk.predicate.body, j, always = false) {
+					append(&v.given, arg.term)
+				}
+			}
 			lose_chunk(v, i, scope.purpose)
 			return true
 		}
 		inner := Scope{params = wanted.args, purpose = scope.purpose}
 		return consume(v, &inner, wanted.predicate.body)
-	case .In, .Arena:
-		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
-		return
+	case .In:
+		wanted := eval_in(v, scope, assertion) or_return
+		path := assertion.values[0]
+		type := path.types[len(path.steps)]
+		check_shared(v, {term = wanted.pointer}, type, wanted.allocator, v.pos, scope.purpose) or_return
+	case .Arena:
+		wanted := eval_arena(v, scope, assertion) or_return
+		index := find_arena(v, wanted.allocator)
+		if index < 0 {
+			fail(v, v.pos, "%s, but `%s` isn't proved%s", scope.purpose, describe_chunk(v, wanted),
+			     explain_missing(v, .Arena, wanted.allocator))
+			return
+		}
+		append(&v.given, wanted.allocator)
+		lose_chunk(v, index, scope.purpose)
 	}
 	return true
 }
 
-// Pointers which the predicate may own, except for those read from its memory.
-owned_pointers :: proc(predicate: ^Predicate, args: []Value) -> []Term {
+// Pointers which the predicate may own or share, except for those read from its memory.
+predicate_pointers :: proc(predicate: ^Predicate, args: []Value) -> []Term {
 	collect :: proc(pointers: ^[dynamic]Term, assertion: ^Assertion, args: []Value, depth: int) {
 		#partial switch assertion.kind {
 		case .And, .Or:
 			for part in assertion.parts {
 				collect(pointers, part, args, depth)
 			}
-		case .Owns:
+		case .Owns, .In:
 			path := assertion.values[0]
 			if path.root == .Param && len(path.steps) == 0 && args[path.index].term != OPAQUE {
 				append(pointers, args[path.index].term)
@@ -403,6 +657,49 @@ owned_pointers :: proc(predicate: ^Predicate, args: []Value) -> []Term {
 	return pointers[:]
 }
 
+// Replaces the predicate by its body. Returns false also when it was unfolded too many times.
+unfold :: proc(v: ^Verifier, index: int) -> (ok: bool) {
+	if v.unfoldings == MAX_UNFOLDINGS {
+		return false
+	}
+	v.unfoldings += 1
+	chunk := v.chunks[index]
+	ordered_remove(&v.chunks, index)
+	scope := Scope{params = chunk.args}
+	first, first_shared := len(v.chunks), len(v.shared)
+	produce(v, &scope, chunk.predicate.body) or_return
+	for &added in v.chunks[first:] {
+		added.pos = chunk.pos
+	}
+	for &added in v.shared[first_shared:] {
+		added.pos = chunk.pos
+	}
+	return true
+}
+
+// Returns an index to `chunks`, -1 when the arena isn't owned. Unfolds predicates.
+find_arena :: proc(v: ^Verifier, allocator: Term) -> int {
+	search: for !v.stopped {
+		for chunk, i in v.chunks {
+			if chunk.kind == .Arena && proves(v, make_equal(v.solver, chunk.allocator, allocator)) {
+				return i
+			}
+		}
+		for chunk, i in v.chunks {
+			for arg, j in chunk.args {
+				if owns_arena(chunk.predicate.body, j, always = false) && proves(v, make_equal(v.solver, arg.term, allocator)) {
+					if !unfold(v, i) {
+						return -1
+					}
+					continue search
+				}
+			}
+		}
+		break
+	}
+	return -1
+}
+
 // Returns an index to `chunks`, -1 when the block isn't owned. Unfolds predicates. With an empty `type` it finds blocks
 // of all types.
 find_block :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
@@ -421,25 +718,18 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
 			if chunk.kind != .Predicate {
 				continue
 			}
-			for owned in owned_pointers(chunk.predicate, chunk.args) {
-				if !proves(v, make_equal(v.solver, owned, pointer)) {
+			for candidate in predicate_pointers(chunk.predicate, chunk.args) {
+				if !proves(v, make_equal(v.solver, candidate, pointer)) {
 					continue
 				}
-				if v.unfoldings == MAX_UNFOLDINGS {
+				if !unfold(v, i) {
 					return -1
-				}
-				v.unfoldings += 1
-				ordered_remove(&v.chunks, i)
-				scope := Scope{params = chunk.args}
-				first := len(v.chunks)
-				if !produce(v, &scope, chunk.predicate.body) {
-					return -1
-				}
-				for &added in v.chunks[first:] {
-					added.pos = chunk.pos
 				}
 				continue search
 			}
+		}
+		if find_shared(v, pointer) >= 0 {
+			break
 		}
 
 		// It may still be one of several known pointers, try them one by one.
@@ -448,10 +738,12 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
 				if is_type(v, chunk, type) && decide(v, make_equal(v.solver, chunk.pointer, pointer)) {
 					continue search
 				}
+			}
+			if chunk.kind != .Predicate {
 				continue
 			}
-			for owned in owned_pointers(chunk.predicate, chunk.args) {
-				if decide(v, make_equal(v.solver, owned, pointer)) {
+			for candidate in predicate_pointers(chunk.predicate, chunk.args) {
+				if decide(v, make_equal(v.solver, candidate, pointer)) {
 					continue search
 				}
 			}
@@ -461,15 +753,27 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
 	return -1
 }
 
-// Says what happened to the block and what is owned instead.
-explain_missing :: proc(v: ^Verifier, pointer: Term) -> string {
-	owns :: proc(v: ^Verifier, chunk: Chunk, pointer: Term) -> bool {
-		if chunk.kind == .Block {
-			return proves(v, make_equal(v.solver, chunk.pointer, pointer))
-		}
-		for owned in owned_pointers(chunk.predicate, chunk.args) {
-			if proves(v, make_equal(v.solver, owned, pointer)) {
-				return true
+// Says what happened to the memory and what is owned instead. `term` is a pointer, or an allocator of a missing arena.
+explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
+	mentions :: proc(v: ^Verifier, chunk: Chunk, kind: Chunk_Kind, term: Term) -> bool {
+		switch chunk.kind {
+		case .Block, .Shared:
+			return kind != .Arena && proves(v, make_equal(v.solver, chunk.pointer, term))
+		case .Arena:
+			return kind == .Arena && proves(v, make_equal(v.solver, chunk.allocator, term))
+		case .Predicate:
+			if kind == .Arena {
+				for arg, i in chunk.args {
+					if owns_arena(chunk.predicate.body, i, always = false) && proves(v, make_equal(v.solver, arg.term, term)) {
+						return true
+					}
+				}
+				return false
+			}
+			for candidate in predicate_pointers(chunk.predicate, chunk.args) {
+				if proves(v, make_equal(v.solver, candidate, term)) {
+					return true
+				}
 			}
 		}
 		return false
@@ -478,7 +782,7 @@ explain_missing :: proc(v: ^Verifier, pointer: Term) -> string {
 	b := strings.builder_make()
 	is_explained := false
 	#reverse for lost in v.lost {
-		if owns(v, lost.chunk, pointer) {
+		if mentions(v, lost.chunk, kind, term) {
 			fmt.sbprintf(&b, "\n\tlost at %d:%d: %s", lost.lost_pos.line, lost.lost_pos.column, lost.reason)
 			is_explained = true
 			break
@@ -486,7 +790,7 @@ explain_missing :: proc(v: ^Verifier, pointer: Term) -> string {
 	}
 	if !is_explained {
 		for chunk in v.hidden {
-			if owns(v, chunk, pointer) {
+			if mentions(v, chunk, kind, term) {
 				fmt.sbprintf(&b, "\n\t`%s` is owned outside of the loop, but no invariant mentions it",
 				             describe_chunk(v, chunk))
 				break
@@ -501,12 +805,26 @@ explain_missing :: proc(v: ^Verifier, pointer: Term) -> string {
 	if len(v.chunks) == 0 {
 		strings.write_string(&b, "nothing")
 	}
+	is_first := true
+	for chunk in v.shared {
+		if name := describe_term(v, chunk.pointer); name != "?" && name != "nil" {
+			strings.write_string(&b, "\n\tlive here: " if is_first else ", ")
+			fmt.sbprintf(&b, "`%s` (from %d:%d)", describe_chunk(v, chunk), chunk.pos.line, chunk.pos.column)
+			is_first = false
+		}
+	}
 	return strings.to_string(b)
 }
 
 describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
-	if chunk.kind == .Block {
+	switch chunk.kind {
+	case .Block:
 		return fmt.aprintf("owns %s from %s", describe_term(v, chunk.pointer), describe_term(v, chunk.allocator))
+	case .Shared:
+		return fmt.aprintf("%s in %s", describe_term(v, chunk.pointer), describe_term(v, chunk.allocator))
+	case .Arena:
+		return fmt.aprintf("arena(%s)", describe_term(v, chunk.allocator))
+	case .Predicate:
 	}
 	args := make([]string, len(chunk.args))
 	for arg, i in chunk.args {

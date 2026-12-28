@@ -3,8 +3,8 @@
 odin-prove ověřuje, že každý přístup programu v Odinu míří do živé paměti a že se nic neuvolní dvakrát ani špatným
 alokátorem. Neuvolněná paměť není chyba. Meze polí, `nil`, vlákna a výsledky procedur se nekontrolují.
 
-**Hotový je jen první krok:** nástroj přečte kontrakty a kód a zkontroluje jména, typy a nepodporované konstrukce. Těla
-procedur zatím neověřuje, takže návratový kód nikdy není 0.
+**Nástroj není hotový:** přečte kontrakty a kód a zkontroluje jména, typy a nepodporované konstrukce. Těla procedur
+zatím neověřuje, takže návratový kód nikdy není 0.
 
 ```
 ./build.sh          # sestaví build/odin-prove
@@ -14,6 +14,9 @@ build/odin-prove <adresář balíčku> [parametry pro odin check]
 
 Nástroj spouští `odin` z `PATH`, který musí umět `-export-semantics` (dev-2026-12). Kontrolují se jen soubory, které
 `odin check` s danými parametry použije.
+
+Testy potřebují v `PATH` také řešič [Z3](https://github.com/Z3Prover/z3) (vyzkoušená je verze 5.5.0). Samotný nástroj ho
+začne používat, až bude ověřovat těla procedur.
 
 Kontrakty a invarianty jsou v souborech s příponou `.proof` v adresáři balíčku, viz [důkazy](proofs.md).
 

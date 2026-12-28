@@ -6,7 +6,7 @@ import "core:strings"
 import "core:testing"
 
 // Each directory in `tests` is a package. In its `.odin` and `.proof` files `// ERROR: text` and `// UNPROVED: text` mark
-// lines of all expected diagnostics, `text` must be a part of the message.
+// lines of all expected diagnostics, `text` must be a part of the message. Packages with names ending in `_check_nil` are checked with `-check-nil`.
 @(test)
 test_cases :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
@@ -14,7 +14,7 @@ test_cases :: proc(t: ^testing.T) {
 	testing.expect(t, err == nil && len(packages) > 0, "no test cases found")
 
 	for pkg in packages {
-		p, ok := check(pkg.fullpath, {})
+		p, ok := check(pkg.fullpath, {}, check_nil = strings.has_suffix(pkg.name, "_check_nil"))
 		if !testing.expectf(t, ok, "%s: check did not run", pkg.name) {
 			continue
 		}

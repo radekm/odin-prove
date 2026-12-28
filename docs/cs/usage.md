@@ -4,7 +4,9 @@ odin-prove ověřuje, že každý přístup programu v Odinu míří do živé p
 alokátorem. Neuvolněná paměť není chyba. Meze polí, `nil`, vlákna a výsledky procedur se nekontrolují.
 
 Výsledek platí jen pro běhy, které nesáhnou na paměť přes `nil`. Ověřovač předpokládá, že tam program skončí, ale
-optimalizující překladač může takový přístup vynechat nebo místo něj použít nesmyslnou hodnotu a pokračovat.
+překladač může takový přístup vynechat nebo místo něj použít nesmyslnou hodnotu a pokračovat. Přístup, který vede přes
+`nil` vždy, je chyba. S parametrem `-check-nil` je chyba i každý přístup, u kterého `nil` nejde vyloučit, a výsledek pak
+platí pro všechny běhy. Výsledek `new` se v tom případě musí před použitím porovnat s `nil`.
 
 **Nástroj není hotový:** ověřit zatím umí jen paměť popsanou pomocí `owns` a predikátů. Procedury, které potřebují něco
 dalšího (viz [níže](#co-se-zatím-neověřuje)), vypíše jako nedokázané.
@@ -12,7 +14,7 @@ dalšího (viz [níže](#co-se-zatím-neověřuje)), vypíše jako nedokázané.
 ```
 ./build.sh          # sestaví build/odin-prove
 ./build.sh test     # spustí testy
-build/odin-prove <adresář balíčku> [parametry pro odin check]
+build/odin-prove <adresář balíčku> [-check-nil] [parametry pro odin check]
 ```
 
 Nástroj spouští `odin` z `PATH`, který musí umět `-export-semantics` (dev-2026-12). Kontrolují se jen soubory, které

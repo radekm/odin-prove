@@ -16,7 +16,9 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
-USAGE :: `Usage: odin-prove <package directory> [odin check flags]
+USAGE :: `Usage: odin-prove <package directory> [-check-nil] [odin check flags]
+
+	-check-nil  refuse accesses through pointers which may be nil
 
 Exit codes:
 	0  everything is proved
@@ -43,6 +45,7 @@ Diagnostic :: struct {
 }
 
 Program :: struct {
+	check_nil:      bool, // every accessed pointer must be proved not to be `nil`
 	semantics:      tool_format.Semantics,
 	exported:       map[string]^tool_format.Exported_File, // by full path, only files of the checked package
 	files:          map[string]^ast.File, // by full path, filled lazily
@@ -63,9 +66,12 @@ main :: proc() {
 	context.allocator = virtual.arena_allocator(&arena)
 
 	target := ""
+	check_nil := false
 	flags: [dynamic]string
 	for arg in os.args[1:] {
-		if strings.has_prefix(arg, "-") {
+		if arg == "-check-nil" {
+			check_nil = true
+		} else if strings.has_prefix(arg, "-") {
 			append(&flags, arg)
 		} else if target == "" {
 			target = arg
@@ -79,7 +85,7 @@ main :: proc() {
 		os.exit(3)
 	}
 
-	program, ok := check(target, flags[:])
+	program, ok := check(target, flags[:], check_nil)
 	if !ok {
 		os.exit(3)
 	}
@@ -102,7 +108,7 @@ report :: proc(p: ^Program, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: s
 }
 
 // Everything is allocated with `context.allocator` and never freed. Prints why when it fails.
-check :: proc(target: string, flags: []string) -> (p: ^Program, ok: bool) {
+check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Program, ok: bool) {
 	run_odin :: proc(command: []string) -> (stdout: string, ok: bool) {
 		state, out, err_out, err := os.process_exec({command = command}, context.allocator)
 		if err != nil {
@@ -118,6 +124,7 @@ check :: proc(target: string, flags: []string) -> (p: ^Program, ok: bool) {
 	}
 
 	p = new(Program)
+	p.check_nil = check_nil
 	p.odin_root = strings.trim_right(strings.trim_space(run_odin({"odin", "root"}) or_return), "/\\")
 
 	directory, path_err := os.get_absolute_path(target, context.allocator)

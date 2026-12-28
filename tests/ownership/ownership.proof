@@ -103,6 +103,14 @@ proc bad_comparison:
 proc unreadable:
     requires p.next == nil and owns p from a // ERROR: `p.next` can't be read here
 
+proc always_nil:
+    requires owns p from a
+
+proc nil_in_branch:
+    requires maybe(p, a)
+
+proc nil_on_some_paths:
+
 proc recursive:
     requires list(p, a)
 

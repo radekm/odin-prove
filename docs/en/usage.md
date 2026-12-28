@@ -5,7 +5,9 @@ wrong allocator. Memory which is never freed is not an error. Bounds, `nil`, thr
 checked.
 
 The result holds only for runs which don't access memory through `nil`. The verifier assumes that the program ends there,
-but an optimizing compiler can omit such an access or continue with a garbage value instead.
+but the compiler can omit such an access or continue with a garbage value instead. An access which always goes through
+`nil` is an error. With `-check-nil` every access where `nil` can't be ruled out is an error too, and the result then
+holds for all runs. In that case the result of `new` must be compared with `nil` before it's used.
 
 **The tool isn't finished:** it can verify only memory described by `owns` and predicates. Procedures which need anything
 else (see [below](#what-isnt-verified-yet)) are reported as unproved.
@@ -13,7 +15,7 @@ else (see [below](#what-isnt-verified-yet)) are reported as unproved.
 ```
 ./build.sh          # builds build/odin-prove
 ./build.sh test     # runs the tests
-build/odin-prove <package directory> [odin check flags]
+build/odin-prove <package directory> [-check-nil] [odin check flags]
 ```
 
 It runs `odin` from `PATH`, which must support `-export-semantics` (dev-2026-12). Only files which `odin check` uses for

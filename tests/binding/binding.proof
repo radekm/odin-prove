@@ -18,7 +18,7 @@ predicate ambiguous(n: ^Node, a: Allocator):
     n.next == nil // ERROR: cannot use `next` on type `^Node`, whose definition isn't known, is ambiguous
 
 predicate live_node(n: ^Other):
-    n == nil or live n // ERROR: `live` can be used only in invariants
+    n == nil or live n // ERROR: `live` can be used only in `ensures` and invariants
 
 predicate unknown_type(n: Missing): // ERROR: type `Missing` of parameter `n` isn't known
     n == nil
@@ -27,9 +27,9 @@ proc outer:
     requires last == nil // ERROR: `last` is a result
     requires return == nil // ERROR: `return` can be used only in `ensures`
     ensures return in a and last in a
-    requires live first // ERROR: `live` can be used only in invariants
-    borrows live first // ERROR: `live` can be used only in invariants
-    ensures live return // ERROR: `live` can be used only in invariants
+    requires live first // ERROR: `live` can be used only in `ensures` and invariants
+    borrows live first // ERROR: `live` can be used only in `ensures` and invariants
+    ensures live return
 
 proc outer.inner:
     requires node(n, a)
@@ -68,6 +68,22 @@ proc many_fields:
 
 proc two_results:
     ensures return == nil // ERROR: `return` needs exactly one result, there are 2
+
+proc live_sources:
+    ensures live return from first // ERROR: `first` isn't a live parameter of `live_sources` or its field
+    ensures live return from a // ERROR: `a` isn't a live parameter
+    ensures live return from return // ERROR: `return` isn't a live parameter
+    ensures live return from second^ // ERROR: `second^` isn't a live parameter
+    ensures live return from second
+    requires first in a
+
+proc unknown_live_source:
+    ensures live return from third // ERROR: `third` isn't a parameter
+
+proc live_sources_in_loop:
+    loop 1:
+        invariant live n from n // ERROR: `n` isn't a live parameter
+        invariant live n from first
 
 proc unnamed_result:
     loop 1:

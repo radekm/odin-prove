@@ -19,8 +19,9 @@ proc list_destroy:
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`.
-- `live p`: `p` patří do paměti, kterou volající drží živou po celé volání. Smí být jen v invariantech, viz
-  [níže](#živé-parametry-v-cyklu).
+- `live p from x`: `p` je `nil`, prázdný řetězec, neměnná statická data, nebo ukazuje do paměti dosažitelné
+  z [živého parametru](#živé-parametry) `x`, kterou volající drží živou po celé volání. Bez `from` je z kteréhokoliv
+  živého parametru. Smí být jen v `ensures` a v invariantech, viz [níže](#vrácení-ukazatele-ze-živého-parametru).
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání, viz [níže](#or).
@@ -131,6 +132,59 @@ o všech ukazatelích ve své paměti říct, že jsou živé. Pro `Node` s poli
 
 Každé pole struktury předané hodnotou se posuzuje zvlášť: s `requires owns pair.first from a` je živé jen `pair.second`.
 
+### Vrácení ukazatele ze živého parametru
+
+```
+find :: proc(first: ^Node, name: string) -> ^Node {
+	for n := first; n != nil; n = n.next {
+		if n.name == name {
+			return n
+		}
+	}
+	return nil
+}
+```
+
+```
+proc find:
+    ensures live return from first
+    loop 1:
+        invariant live n from first
+```
+
+Za `from` musí být živý parametr nebo jeho pole, například `view.node`. Bez `from first` by výsledek mohl být
+i z `name`, takže by ho volající nemohl použít po ztrátě paměti, ve které je `name`.
+
+Jméno za `from` znamená vždy parametr, i když ho zakrývá lokální proměnná. Po `first := first` se invariant píše
+`live first from first`, kde jen první `first` je lokální proměnná.
+
+Co ví volající o výsledku, záleží na tom, kde je argument `first`:
+
+- Když platí `first in a`, je i výsledek `in a`.
+- Když je `first` ze živého parametru volajícího, je výsledek ze stejného parametru.
+- Když je `first` vlastněný, přímo nebo predikátem, je výsledek z této paměti vypůjčený.
+
+Přes vypůjčený ukazatel jde číst a ukládat čísla, `bool`, výčty a struktury z nich a jde ho předat jako živý parametr.
+Ukazatele, které se přes něj přečtou, jsou také vypůjčené. Nejde ho uvolnit ani přes něj uložit ukazatel, a to ani `nil`.
+
+Ověřovač neví, který uzel se našel, takže ukazatel nejde použít poté, co se s kteroukoliv částí paměti, která byla při
+volání dosažitelná z `first`, stane jedno z toho:
+
+- uvolní se, převede se do arény, nebo se resetuje aréna, ze které je,
+- převezme ji volání, i když ji má jen v `borrows`, nebo invarianty cyklu,
+- uloží se do ní ukazatel. Přes `found.next` by pak šlo číst paměť mimo původní seznam.
+
+```
+found := find(first, "x")
+if found != nil {
+	found.value = 1
+	free(first, a)
+	found.value = 2 // chyba, mohl se najít `first`
+}
+```
+
+V cyklu jde vypůjčený ukazatel používat i bez invariantu, pokud invarianty nevlastní paměť, ze které je vypůjčený.
+
 ### Rozporné předpoklady
 
 Z rozporu plyne cokoliv. S `requires p == nil and p != nil` by prošla i procedura, která uvolní `p` dvakrát, protože ji
@@ -212,7 +266,7 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 assertion = conjunct { "or" conjunct } .
 conjunct  = atom { "and" atom } .
 atom      = "owns" path "from" path
-          | "live" path
+          | "live" path [ "from" path ]
           | path "in" path
           | value ( "==" | "!=" ) value
           | NAME "(" [ value { "," value } ] ")"

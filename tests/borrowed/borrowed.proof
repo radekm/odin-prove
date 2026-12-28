@@ -1,0 +1,81 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.name in a and n.names in a and list(n.next, a))
+
+proc find:
+    ensures live return from first
+    loop 1:
+        invariant live n from first
+
+proc find_recursive:
+    ensures live return
+
+proc find_hidden:
+    ensures live return from first
+    loop 1:
+        invariant live first from first
+
+proc find_hidden_field:
+    ensures live return from view.node
+    loop 1:
+        invariant live view.node from view.node
+
+proc longer:
+    ensures live result and live name
+    loop 1:
+        invariant live n and live m
+
+proc name_of:
+    ensures live return from n
+
+proc names_of:
+    ensures live return from view.node
+
+proc look:
+
+proc use_owned:
+    requires arena(scratch) and list(first, a)
+
+proc destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc use_shared:
+    requires first in a
+    ensures return in a
+
+proc use_live:
+    ensures live return from first
+
+proc use_static:
+    requires owns n from a
+
+proc use_unfolded:
+    requires list(first, a)
+
+proc use_two:
+    requires list(first, a) and list(second, a)
+
+proc use_in_loop:
+    requires list(first, a)
+
+proc use_names:
+    requires list(first, a)
+
+proc find_in_loop:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a) and found == nil
+
+proc forward:
+    requires first in a
+    ensures return in a
+
+proc keyword:
+    ensures live return from from
+
+proc use_trusted:
+    requires list(first, a)
+
+trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
+    ensures live return from first

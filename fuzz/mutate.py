@@ -6,19 +6,35 @@ Usage: fuzz/mutate.py [name of a mutation...]
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken)
+# name: (file, original, broken), names starting with `loan` use the mode `borrowed`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if changes_memory if entity < 0 else slice.contains(assigned, entity) {','		if false && changes_memory && entity < 0 && slice.contains(assigned, entity) {'),
-'storelive':('verify','		if block.kind == .Shared && block.allocator == v.live {\n			if !is_plain(v.p, v.procedure.types[place.expr]) {','		if block.kind == .Shared && block.allocator == v.live {\n			if false {'),
-'nocheck':('verify','			check_live(v, &visited, live.value, live.type, arg.pos, purpose) or_return','			_ = check_live'),
+'storelive':('verify','			if !is_plain(v.p, v.procedure.types[place.expr]) {\n				is_loan','			if find_loan(v, block.allocator) < 0 {\n				return true\n			}\n			if !is_plain(v.p, v.procedure.types[place.expr]) {\n				is_loan'),
+'nocheck':('verify','			check_live(v, &visited, value, place.type, arg.pos, purpose) or_return','			_, _ = check_live, value'),
 'keeps':('heap','			search(p, visited, known, param, inner[:], field.type) or_return','			_ = search(p, visited, known, param, inner[:], field.type)'),
-'sharedany':('heap','chunk.allocator == allocator || chunk.allocator == v.static\n','chunk.allocator == allocator || chunk.allocator == v.static || chunk.allocator == v.live\n'),
+'sharedany':('heap','	if inner == outer || inner == v.static {','	if inner == outer || inner == v.static || inner == v.live {'),
 'liveowned':('heap','		if !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only','		if allocator != v.live && !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only'),
 'liveshared':('heap','		if proves_no_memory(v, value) || find_shared(v, pointer, allocator) >= 0 {\n			return true\n		}\n		index','		if proves_no_memory(v, value) || find_shared(v, pointer, allocator if allocator != v.live else OPAQUE) >= 0 {\n			return true\n		}\n		index'),
 'loopelem':('verify','	if !proves(v, is_null(v, pointer)) { // otherwise','	if shared := find_shared(v, pointer); shared < 0 {\n		add_shared(v, element, definition[2:], v.static, slice_expr.pos)\n	} else if !proves(v, is_null(v, pointer)) { // otherwise'),
 'block1':('heap','		return check_live(v, visited, contents, contents_type, pos, purpose)\n','		return true\n'),
-'literal':('verify','					check_live(v, &visited, element, definition[2:], literal.elems[i].pos, purpose) or_return','					_, _ = element, i'),
+'literal':('verify','					check_live(v, &visited, element, definition[2:], literal.elems[j].pos, purpose) or_return','					_, _ = element, j'),
+'loanlose':('heap','	end_loans(v, chunk, reason)\n}','	_ = chunk\n}'),
+'loanpointer':('verify','			end_loans(v, block^, fmt','			_ = (fmt'),
+'loanunfold':('heap','		unfolded = join_reach(unfolded, {chunks = {added.id}})\n',''),
+'loanunfoldin':('heap','		unfolded = join_reach(unfolded, reach_of(v, added.allocator))\n',''),
+'loanreset':('heap','			if ok, full_reason := is_live(v, allocator, reason); !ok {\n				end_loan','			if ok, full_reason := is_live(v, allocator, reason); !ok && len(v.loans) == 0 {\n				end_loan'),
+'loanresetowned':('heap','			if chunk.kind != .Shared {\n				end_loans','			if false {\n				end_loans'),
+'loannumbers':('verify','			forget_borrowed_numbers(v, reach_of(v, block.allocator))\n',''),
+'loannumberscall':('heap','		forget_borrowed_numbers(v, reach)\n',''),
+'loannumbersloop':('verify','		forget_borrowed_numbers(v, loan.reach) // other','		_ = loan // other'),
+'loanblock':('heap','		add_owned_reach(v, visited, v.chunks[index])\n',''),
+'loanpredicate':('heap','					add_owned_reach(v, visited, chunk)\n',''),
+'loanshared':('heap','		loan.reach = join_reach(loan.reach, reach)\n','		_, _ = loan, reach\n'),
+'loanstore':('verify','				is_loan := find_loan(v, block.allocator) >= 0\n','				is_loan := find_loan(v, block.allocator) >= 0\n				if is_loan {\n					return true\n				}\n'),
+'loansource':('heap','			if allocator == other || is_param && other == v.live {','			if allocator == other || is_param {'),
+'loanpart':('heap','		if !slice.contains(outer_reach.chunks, id) {\n			return false','		if false {\n			return false'),
+'loanfrom':('heap','		if !has_source || is_place_in(place, assertion.values[1]) {\n			reach','		if has_source && !is_place_in(place, assertion.values[1]) || !has_source && i == 0 {\n			reach'),
 }
 for name in sys.argv[1:] or M:
     f,a,b=M[name]
@@ -31,7 +47,7 @@ for name in sys.argv[1:] or M:
     c=sh('odin build src -o:speed -out:build/odin-prove')
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
-    o=sh('fuzz/run.sh 400 403').stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+('borrowed' if name.startswith('loan') else 'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

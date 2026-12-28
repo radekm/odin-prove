@@ -10,17 +10,18 @@ Modes:
   general  all statements and assertions
   focused  live parameters and predicates, slow
   tiny     short procedures which read, create, pass and walk through memory, it finds most bugs
+  borrowed like `tiny`, but procedures return pointers from live parameters and callers use them
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -293,6 +294,7 @@ def gen_tiny(i):
     F=['next','other','other','name','names']
     def pool(k): return [q for q in procs if q.kind==k]
     kind='A' if i<2*NP else 'B' if i<4*NP else 'C'; p.kind=kind
+    if mode=='borrowed' and (4*NP<=i<7*NP or i>=7*NP and R.random()<.1): return gen_returning(p)
     def val(f,vs,al='a'):
         v=R.choice(vs)
         if f in('next','other'): return ch('nil',f'new(Node, {al})',v,v,f'{v}.next',f'{v}.other',f'{v}.other')
@@ -376,9 +378,78 @@ def gen_tiny(i):
         elif c<.82: L(f'{v}.value = 1'); call(vs); L(f'if {v}.value != 1 {{ free({v}, a) }}'); L(f'{v}.value += 1')
         elif c<.9: p.n+=1; L(f'x{p.n} := make_names(a)'); loop(f'x{p.n}',vs,1)
         else: f=R.choice(F); L(f'{v}.{f} = {val(f,vs)}')
+    returning=pool('R'); borrowed=[]
+    def borrow():
+        q=R.choice(returning); p.calls.add(q.i); p.n+=1; b=f'b{p.n}'
+        args=[R.choice(borrowed) if borrowed and R.random()<.2 else R.choice(vs) if R.random()<.8 else R.choice(vs)+R.choice(['.next','.other']) for _ in q.params]
+        L(f'{b} := f{q.i}({", ".join(args+["k","a","b"])})')
+        if q.ret=='S': texts.append(b); return
+        if R.random()<.8: L(f'if {b} == nil {{ return }}'); borrowed.append(b)
+    texts=[]
+    def use():
+        if texts and R.random()<.4: L(f'_ = strings.clone({R.choice(texts)}, b)'); return
+        if not borrowed: return
+        b=R.choice(borrowed); v=R.choice(vs); c=R.random()
+        if c<.35: read(b,R.choice(F))
+        elif c<.5: L(f'{b}.value += 1')
+        elif c<.6: call([b,b,v])
+        elif c<.7:
+            L(f'{v}.value = 1'); L(ch(f'{b}.value = 2',f'for j{p.n} := 0; j{p.n} < 2; j{p.n} += 1 {{ if k == j{p.n} {{ break }}; {b}.value = 2 }}'))
+            if 'for ' in p.lines[-1]: p.loops.append([]); p.n+=1
+            L(f'if {v}.value != 1 {{ free({v}, a) }}'); L(f'{v}.value += 1')
+        elif c<.8: L(f'if {b} == {v} {{ {ch(f"free({v}, a)",f"free({b}, a)",f"{v}.next = nil")} }}')
+        elif c<.9: p.n+=1; L(f'c{p.n} := {b}.{ch("next","other")}'); L(f'if c{p.n} == nil {{ return }}'); borrowed.append(f'c{p.n}')
+        else: f=R.choice(F); L(f'{ch(b,v,v)}.{f} = {val(f,[b,v])}')
+    if mode=='borrowed' and returning:
+        for _ in range(R.randint(1,2)): borrow()
+        if borrowed and R.random()<.6:  # something may end the loan just before the pointer is used
+            b=borrowed[-1]; v=R.choice(vs); f=ch('next','other'); c=R.random()
+            if c<.35: L(ch(f'free({v}, a)',f'free({v}, a)','free_all(a)'))
+            elif c<.65:  # the new node is reachable only through the changed pointer
+                L('m := new(Node, a)'); L(f'if m == nil {{ return }}')
+                if R.random()<.5: L(f'if {v}.{f} != nil {{ return }}'); 
+                L(f'{v}.{f} = m'); L(f'm2 := {b}.{f}'); L('free(m, a)'); b='m2'
+            elif c<.8:  # parts of a predicate
+                L(f'm := {v}.{f}'); L('if m == nil { return }'); L(f'{v}.{f} = nil' if R.random()<.3 else f'm.value = 1'); L('free(m, a)')
+            else:
+                L(f'{v}.value = 1'); L(ch(f'{b}.value = 2',f'for j := 0; j < 2; j += 1 {{ if k == j {{ break }}; {b}.value = 2 }}'))
+                if 'for ' in p.lines[-1]: p.loops.append([])
+                L(f'if {v}.value != 1 {{ free({v}, a) }}'); L(f'{v}.value += 1')
+            L(f'if {b} != nil {{ {b}.value += 1 }}')
+            if R.random()<.5: return p
+        for _ in range(R.randint(1,4)):
+            if R.random()<.45: step()
+            else: use()
+        use(); use(); return p
     if R.random()<.3: vs.append(walk(vs))
     for _ in range(R.randint(1,4)): step()
     read(R.choice(vs),R.choice(F))
+    return p
+def gen_returning(p):  # a pointer or a string from live parameters
+    L=lambda x: p.lines.append(chr(9)+x)
+    p.kind='R'; p.ret=ch('N','N','N','S'); empty='nil' if p.ret=='N' else '""'
+    p.params=[('p0','N')]+([('p1','N')] if R.random()<.5 else [])
+    if R.random()<.15: p.req.append(ch('p0 in a','owns p0 from a'))
+    names=[n for n,_ in p.params]
+    if R.random()<.15: p.arena['a']='borrows'; L('free_all(a)')
+    if p.req and len(names)==1: p.req=[]
+    source=names[-1] if p.req else R.choice(names); p.ens.append(ch('live return',f'live return from {source}',f'live return from {source}'))
+    for v in names: L(f'if {v} == nil {{ return {empty} }}')
+    def result(vs):
+        v=R.choice(vs) if R.random()<.4 else source
+        if p.ret=='S': return ch(f'{v}.name',f'{v}.name','"l"')
+        q=[q for q in procs if q.kind=='R' and q.ret=='N']
+        if q and R.random()<.25:
+            q=R.choice(q); p.calls.add(q.i); return f'f{q.i}({", ".join([R.choice(vs) for _ in q.params]+["k","a","b"])})'
+        return ch(v,f'{v}.next',f'{v}.other',f'{v}.other','nil','new(Node, a)' if R.random()<.3 else v)
+    if R.random()<.5:
+        x=source if R.random()<.8 else R.choice(names)
+        p.loops.append([ch('live w','live w from '+source,'live w from '+source)])
+        L(f'w := {x}'); L('for i := 0; i < 3; i += 1 {'); L('if w == nil { break }'); L('w.value += 1')
+        if R.random()<.5: L(f'if k == i {{ return {result(["w"])} }}')
+        L(f'w = {ch("w.next","w.other",R.choice(names))}'); L('}'); L(f'if w == nil {{ return {empty} }}'); names.append('w')
+    if R.random()<.5: L(f'if k == {R.randrange(4)} {{ return {result(names)} }}')
+    L(f'return {result(names)}')
     return p
 def fix(p):  # loop variables can't be assigned
     ro=set(re.findall(r'(v\d+e) in',"\n".join(p.lines)))
@@ -398,7 +469,7 @@ nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):
     old=list(procs); new=[]
     for _ in range(NP):
-        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny}[mode](nxt); nxt+=1; fix(p); new.append(p)
+        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny}[mode](nxt); nxt+=1; fix(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:

@@ -165,8 +165,16 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		return kind
 	}
 
-	for &value in assertion.values {
-		bind_path(p, names, &value) or_return
+	for &value, i in assertion.values {
+		visible := names^
+		if assertion.kind == .Live && i == 1 {
+			for param in names.params {
+				if param.name == value.name {
+					visible.locals = nil // the source is always a parameter, even when a local variable hides it
+				}
+			}
+		}
+		bind_path(p, &visible, &value) or_return
 	}
 
 	values := assertion.values
@@ -185,8 +193,8 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 
 	case .Owns, .In, .Live:
-		if assertion.kind == .Live && !names.in_loop {
-			report(p, .Error, assertion.pos, "`live` can be used only in invariants")
+		if assertion.kind == .Live && !names.has_results {
+			report(p, .Error, assertion.pos, "`live` can be used only in `ensures` and invariants")
 			return
 		}
 		#partial switch path_kind(p, values[0]) {
@@ -337,6 +345,25 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 	return
 }
 
+// Checks that `from` in all `live p from x` is a live parameter. It must be called after all contracts are bound.
+check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion) -> (ok: bool) {
+	ok = true
+	for part in assertion.parts {
+		ok &= check_live_sources(p, procedure, part)
+	}
+	if assertion.kind == .Live && len(assertion.values) > 1 {
+		source := assertion.values[1]
+		for place in live_places(p, procedure) {
+			if is_place_in(place, source) {
+				return
+			}
+		}
+		report(p, .Error, source.pos, "`%s` isn't a live parameter of `%s` or its field", path_text(source), procedure.name)
+		return false
+	}
+	return
+}
+
 bind_contracts :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) -> (ok: bool) {
 	ok = true
 	for contract in procedure.proof.contracts {
@@ -349,6 +376,12 @@ bind_contracts :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) -> (
 		if !bind_assertion(p, &names, contract.assertion) {
 			ok = false
 		}
+	}
+	if !ok {
+		return
+	}
+	for contract in procedure.proof.contracts {
+		ok &= check_live_sources(p, procedure, contract.assertion)
 	}
 	return
 }
@@ -766,7 +799,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				locals      = visible[:],
 			}
 			for invariant in loop.proof.invariants {
-				if !bind_assertion(b.p, &names, invariant) {
+				if !bind_assertion(b.p, &names, invariant) || !check_live_sources(b.p, b.procedure, invariant) {
 					b.procedure.failed = true
 				}
 			}

@@ -130,8 +130,11 @@ a 3 (kontrola nešla spustit).
 - Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor a struktura. Paměť, která obsahuje
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
-- Procedury, které vracejí ukazatel do paměti živého parametru, například `return n.next`. `ensures` to neumí říct,
-  takže volající výsledek nemůže použít.
+- Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)`. `live` v `ensures`
+  funguje jen pro živé parametry.
+- Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam
+  vlastněný.
+- Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.
 - Předání vlastněného řezu, jehož prvky obsahují ukazatele, jako živého parametru a jeho převod na `in a`.
 - Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
 - Kontrakty, které mohou platit až po rozbalení více než 16 predikátů, viz

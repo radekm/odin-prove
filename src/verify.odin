@@ -147,6 +147,15 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 			append(&v.allocators, v.params[i].term)
 		}
 	}
+	v.places = live_places(v.p, procedure)
+	v.regions = make([]Term, len(v.places))
+	for &region in v.regions {
+		region = v.live
+		if len(v.places) > 1 {
+			region = make_symbol(v.solver, .Int)
+			append(&v.allocators, region)
+		}
+	}
 	if len(contracts) > 0 {
 		if v.step == len(v.steps) { // on the first path
 			pos := contracts[0].pos
@@ -186,8 +195,8 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 		}
 	}
 
-	for live in live_values(v, procedure, v.params) {
-		add_shared(v, live.value, live.type, v.live, lit.pos)
+	for place, i in v.places {
+		add_shared(v, live_value(v, procedure, v.params, place), place.type, v.regions[i], lit.pos)
 	}
 	scope := Scope{params = v.params}
 	for contract in contracts {
@@ -317,6 +326,15 @@ access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (b
 	}
 	assume(v, not_null)
 	shared := find_shared(v, pointer)
+	if shared >= 0 && find_loan(v, v.shared[shared].allocator) >= 0 {
+		// More is known about owned memory.
+		for &chunk in v.chunks {
+			is_candidate := chunk.kind == .Block && is_same_type(v.p, chunk.type, type)
+			if is_candidate && proves(v, make_equal(v.solver, chunk.pointer, pointer)) {
+				return &chunk, true
+			}
+		}
+	}
 	if shared < 0 {
 		if index := find_block(v, pointer, type); index >= 0 {
 			return &v.chunks[index], true
@@ -631,7 +649,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		ordered_remove(&v.chunks, index) // otherwise its memory would seem live
 		append(&v.given, allocator)
 		invalidate(v, fmt.aprintf("`%s`", expr_text(v, expr)))
-		append(&v.chunks, arena)
+		append(&v.chunks, arena) // with the same `id`
 
 	case .None:
 		is_possible :: proc(v: ^Verifier, state: State) -> bool {
@@ -653,29 +671,43 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 		check_allocators(v, expr, call, args) or_return
 		invalidate(v, fmt.aprintf("`%s`", expr_text(v, expr)))
-		visited: Live_Visited
-		for live in live_values(v, callee, args) {
-			arg := call.args[live.param]
+		places := live_places(v.p, callee)
+		first_loan := len(v.loans)
+		resize(&v.loans, first_loan + len(places))
+		for &loan in v.loans[first_loan:] {
+			loan.region = OPAQUE
+		}
+		for place, i in places {
+			arg := call.args[place.param]
 			if arg == nil {
 				continue // `#caller_location` is static
 			}
+			visited := Live_Visited{loan = first_loan + i}
 			purpose := fmt.aprintf("`%s` needs live memory in `%s` and everything reachable from it", callee.name,
-			                       live.name)
+			                       place.name)
 			if literal, is_literal := arg.derived_expr.(^ast.Comp_Lit); is_literal {
-				definition, _ := resolve_type(v.p, live.type)
-				for element, i in elements[live.param] {
-					check_live(v, &visited, element, definition[2:], literal.elems[i].pos, purpose) or_return
+				for contract in callee.proof.contracts {
+					if len(literal.elems) > 0 && returns_from(contract.assertion, place) {
+						stop_unsupported(v, arg.pos, "borrowing from slice literal `%s`", expr_text(v, arg)) // it's on the stack
+						return
+					}
+				}
+				definition, _ := resolve_type(v.p, place.type)
+				for element, j in elements[place.param] {
+					check_live(v, &visited, element, definition[2:], literal.elems[j].pos, purpose) or_return
 				}
 				continue
 			}
-			check_live(v, &visited, live.value, live.type, arg.pos, purpose) or_return
+			value := live_value(v, callee, args, place)
+			check_live(v, &visited, value, place.type, arg.pos, purpose) or_return
 		}
-		scope = {params = args, results = results}
+		scope = {params = args, results = results, callee = callee, loan = first_loan}
 		for contract in callee.proof.contracts {
 			if contract.kind != .Requires {
 				produce(v, &scope, contract.assertion) or_return
 			}
 		}
+		remove_range(&v.loans, first_loan, first_loan + len(places))
 		// If the procedure was verified, a contradiction would mean that it really doesn't return.
 		if callee.proof.trusted {
 			if !is_possible(v, v.state) {
@@ -735,18 +767,17 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 	if place.expr == nil {
 		return true
 	}
-	target: ^Value
-	if place.entity >= 0 {
-		target = &find_local(v, place.entity).value
-	} else {
+	if place.entity < 0 {
 		block := access(v, place.pointer, place.type, place.expr) or_return
-		if block.kind == .Shared && block.allocator == v.live {
+		if block.kind == .Shared && is_region(v, block.allocator) {
 			if !is_plain(v.p, v.procedure.types[place.expr]) {
+				is_loan := find_loan(v, block.allocator) >= 0
 				fail(v, place.expr.pos,
-				     "`%s` is in memory which the caller only keeps live, so just numbers, booleans and enumerations " +
-				     "can be stored there", expr_text(v, place.expr))
+				     "`%s` is in memory which %s, so just numbers, booleans and enumerations can be stored there",
+				     expr_text(v, place.expr), "is only borrowed" if is_loan else "the caller only keeps live")
 				return
 			}
+			forget_borrowed_numbers(v, reach_of(v, block.allocator))
 			return true
 		}
 		if block.kind == .Shared {
@@ -755,9 +786,14 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			                       expr_text(v, place.expr), allocator, allocator)
 			return check_shared(v, value, v.procedure.types[place.expr], block.allocator, place.expr.pos, purpose)
 		}
-		target = &block.value
+		block.value = replace(block.value, place.fields, value)
+		if !is_plain(v.p, v.procedure.types[place.expr]) {
+			end_loans(v, block^, fmt.aprintf("`%s` was changed", expr_text(v, place.expr)))
+		}
+		return true
 	}
-	target^ = replace(target^, place.fields, value)
+	local := find_local(v, place.entity)
+	local.value = replace(local.value, place.fields, value)
 	return true
 }
 
@@ -893,6 +929,9 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	hidden := len(v.hidden)
 	append(&v.hidden, ..v.chunks[:])
 	clear(&v.chunks)
+	for loan in v.loans {
+		forget_borrowed_numbers(v, loan.reach) // other iterations could have changed them
+	}
 
 	Finder :: struct {
 		v:              ^Verifier,

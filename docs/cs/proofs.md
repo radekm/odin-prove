@@ -14,14 +14,15 @@ proc list_destroy:
 
 ## Tvrzení
 
-- `owns p from a`: `p` není `nil`, vznikl v `a` a nikdo jiný ho nevlastní. Jde uvolnit pomocí `free(p, a)`.
+- `owns p from a`: `p` není `nil`, vznikl v `a` a nikdo jiný ho nevlastní. Jde uvolnit pomocí `free(p, a)`. Řetězec ani
+  řez není prázdný. O ukazatelích v prvcích vlastněného řezu se neví nic.
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`.
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání, viz [níže](#or).
-- `==`, `!=`: ukazatel nebo řez s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`.
+- `==`, `!=`: ukazatel nebo řez s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`. Prázdný řez nemusí být `nil`.
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
   tomu použití předcházet `owns`. Alokátory v predikátu musí být jeho parametry.
 
@@ -96,11 +97,37 @@ výsledek potřebuje kontrakt. Alokátor do takové paměti uložit jde, ale po 
 
 - `requires` musí platit při volání procedury, `ensures` při návratu a `borrows` v obou případech.
 - `return` je jediný výsledek, pojmenované výsledky mají svá jména. Výsledky jde použít v `ensures` a v invariantech.
-- Parametr s ukazatelem, který není v `owns`, `in` ani v predikátu, musí být živý po celé volání, včetně všeho, co je
-  z něj dosažitelné.
+- Ukazatele, řetězce a řezy v parametrech, které nejsou v `owns`, `in` ani v predikátu v `requires` nebo `borrows`, musí
+  být živé po celé volání, viz [níže](#živé-parametry).
 - Vnořené procedury se píšou jako `outer.inner`.
 - Tělo `trusted proc` se neověřuje a procedura se vypíše jako nedokázaná.
 - `main` a procedury s `@(init)`, `@(fini)` nebo `@(test)` nesmí mít `requires` ani `borrows`.
+
+### Živé parametry
+
+```
+total_size :: proc(n: ^Node) -> int {
+	if n == nil {
+		return 0
+	}
+	return n.size + total_size(n.next)
+}
+```
+
+```
+proc total_size:
+```
+
+Kontrakt o `n` nic neříká, takže volající zaručuje, že `n` a vše, co je z něj dosažitelné, je živé po celé volání.
+Procedura to nesmí uvolnit, vrátit jako `in a` ani číst v tvrzení. Uložit tam smí jen čísla, `bool`, výčty a struktury
+z nich, takže volající ví, že se ukazatele nezměnily.
+
+Volající smí předat vlastněný blok, paměť, která je `in a`, nebo svůj vlastní živý parametr. Nesmí to být paměť, kterou
+totéž volání přebírá: z alokátoru, pro který potřebuje `arena`, nebo blok, který potřebuje vlastnit. Predikát musí
+o všech ukazatelích ve své paměti říct, že jsou živé. Pro `Node` s poli `next: ^Node` a `name: string` nestačí
+`n == nil or (owns n from a and list(n.next, a))`, chybí `n.name in a`.
+
+Každé pole struktury předané hodnotou se posuzuje zvlášť: s `requires owns pair.first from a` je živé jen `pair.second`.
 
 ## Cykly
 
@@ -112,6 +139,11 @@ Podmínka a tělo cyklu smí používat jen paměť, kterou vlastní invarianty.
 Ukazatele, které jsou `in a`, jde v cyklu používat i bez invariantu, pokud invarianty nevlastní `arena(a)`. Jinak může
 některá iterace arénu resetovat, takže z ní zůstane živé jen to, co invarianty zmiňují. Bez `arena(a)` v invariantech
 smí cyklus z `a` jen alokovat.
+
+`for x in xs` čte prvky v každé iteraci, takže paměť `xs` musí být živá před každou z nich. Odin si pamatuje délku `xs`,
+ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl by nový řez až do staré délky, třeba i za
+jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
+nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Jinak je potřeba procházet kopii: `xs := p.xs`.
 
 ## Gramatika
 

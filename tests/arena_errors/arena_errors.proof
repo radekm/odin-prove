@@ -114,6 +114,3 @@ proc give_up_sometimes:
 
 proc bad_list_of_blocks:
     requires list(first, a)
-
-proc not_supported_yet:
-    ensures return in a

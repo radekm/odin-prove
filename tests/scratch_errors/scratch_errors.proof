@@ -1,0 +1,44 @@
+proc process:
+    borrows arena(scratch)
+    ensures last in out
+    loop 1:
+        invariant arena(scratch) and last in out
+
+proc bad_keeps_scratch:
+    borrows arena(scratch)
+    loop 1:
+        invariant arena(scratch) and last in out
+
+proc bad_not_copied:
+    borrows arena(scratch)
+    loop 1:
+        invariant arena(scratch) and last in out
+
+proc bad_order:
+    borrows arena(scratch)
+    loop 1:
+        invariant arena(scratch) and last in out
+
+proc bad_order_in_literal:
+    requires arena(scratch)
+
+proc bad_same_arena:
+    requires arena(a)
+
+proc bad_names_in_scratch:
+    borrows arena(scratch)
+    requires names in scratch
+    loop 1:
+        invariant arena(scratch) and last in out
+
+proc bad_call_with_names_in_scratch:
+    requires arena(scratch) and names in scratch
+
+proc bad_result_after_reset:
+    requires arena(out) and arena(scratch)
+
+proc bad_live_result:
+    ensures return in a
+
+proc bad_empty:
+    ensures return == ""

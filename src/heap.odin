@@ -11,8 +11,8 @@ import "core:strings"
 
 OPAQUE :: Term(-1)
 
-// `term` is used for booleans, numbers, enumerations, allocators and pointers. Structures have `fields` instead.
-// Nothing is known about other values and their `term` is `OPAQUE`.
+// `term` is used for booleans, numbers, enumerations, allocators and pointers. Structures have `fields` instead,
+// strings and slices have two: a pointer and a length. Nothing is known about other values and their `term` is `OPAQUE`.
 Value :: struct {
 	term:   Term,
 	fields: []Value, // never changed in place
@@ -32,7 +32,7 @@ Chunk :: struct {
 	allocator: Term, // not for predicates
 
 	// block
-	type:      string, // of `value`
+	type:      string, // of `value`, see `memory_type`
 	value:     Value,
 
 	// predicate
@@ -63,6 +63,8 @@ State :: struct {
 	given:      [dynamic]Term, // allocators of arenas lost since the last `invalidate`
 	params:     []Value,
 	allocators: [dynamic]Term, // parameters which the caller doesn't reset during the call
+	static:     Term, // stands for an allocator of immutable static data
+	live:       Term, // likewise, for memory which the caller only keeps live during the call
 	pos:        tokenizer.Pos, // of the current statement
 	unfoldings: int, // since the last statement or contract
 }
@@ -168,9 +170,46 @@ make_value :: proc(v: ^Verifier, type: string, is_zero := false) -> Value {
 			value.fields[i] = make_value(v, field.type, is_zero)
 		}
 		return value
-	case .String, .Slice, .Unknown:
+	case .String, .Slice:
+		value := Value{OPAQUE, make([]Value, 2)}
+		for &field in value.fields {
+			field.term = make_integer(v.solver, 0) if is_zero else make_symbol(v.solver, .Int)
+		}
+		return value
+	case .Unknown:
 	}
 	return {term = OPAQUE}
+}
+
+// The pointer in a pointer, a string or a slice.
+data_pointer :: proc(value: Value) -> Term {
+	return value.fields[0].term if len(value.fields) > 0 else value.term
+}
+
+// Whether a string or a slice has no elements, or a pointer is `nil`.
+is_empty :: proc(v: ^Verifier, value: Value) -> Term {
+	size := value.fields[1].term if len(value.fields) > 0 else value.term
+	return make_equal(v.solver, size, make_integer(v.solver, 0))
+}
+
+// Whether the value refers to no memory.
+proves_no_memory :: proc(v: ^Verifier, value: Value) -> bool {
+	return proves(v, is_empty(v, value)) || proves(v, is_null(v, data_pointer(value)))
+}
+
+// The type of memory to which a pointer, a string or a slice refers. Elements aren't tracked, so their type has a form
+// which `resolve_type` doesn't know.
+memory_type :: proc(p: ^Program, type: string) -> string {
+	definition, kind := resolve_type(p, type)
+	#partial switch kind {
+	case .Pointer:
+		return definition[1:]
+	case .String:
+		return "[..]u8"
+	case .Slice:
+		return strings.concatenate({"[..]", definition[2:]})
+	}
+	return ""
 }
 
 pointed_type :: proc(p: ^Program, type: string) -> string {
@@ -319,10 +358,12 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 	clear(&v.given)
 }
 
-// Returns an index to `shared` or -1. Without `allocator` it finds memory from all of them.
+// Returns an index to `shared` or -1. Without `allocator` it finds memory from all of them. Static data are in all of
+// them.
 find_shared :: proc(v: ^Verifier, pointer: Term, allocator := OPAQUE) -> int {
 	for chunk, i in v.shared {
-		if chunk.pointer == pointer && (allocator == OPAQUE || chunk.allocator == allocator) {
+		is_wanted := allocator == OPAQUE || chunk.allocator == allocator || chunk.allocator == v.static
+		if chunk.pointer == pointer && is_wanted {
 			return i
 		}
 	}
@@ -330,7 +371,8 @@ find_shared :: proc(v: ^Verifier, pointer: Term, allocator := OPAQUE) -> int {
 		if !proves(v, make_equal(v.solver, chunk.pointer, pointer)) {
 			continue
 		}
-		if allocator == OPAQUE || proves(v, make_equal(v.solver, chunk.allocator, allocator)) {
+		is_wanted := allocator == OPAQUE || chunk.allocator == v.static
+		if is_wanted || proves(v, make_equal(v.solver, chunk.allocator, allocator)) {
 			return i
 		}
 	}
@@ -340,16 +382,17 @@ find_shared :: proc(v: ^Verifier, pointer: Term, allocator := OPAQUE) -> int {
 // Pointers in the value are `in allocator`.
 add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, pos: tokenizer.Pos) {
 	#partial switch _, kind := resolve_type(v.p, type); kind {
-	case .Pointer:
-		if value.term == OPAQUE {
+	case .Pointer, .String, .Slice:
+		pointer := data_pointer(value)
+		if pointer == OPAQUE {
 			return
 		}
 		for chunk in v.shared {
-			if chunk.pointer == value.term && chunk.allocator == allocator {
+			if chunk.pointer == pointer && chunk.allocator == allocator {
 				return
 			}
 		}
-		append(&v.shared, Chunk{kind = .Shared, pos = pos, pointer = value.term, allocator = allocator})
+		append(&v.shared, Chunk{kind = .Shared, pos = pos, pointer = pointer, allocator = allocator})
 	case .Struct:
 		for field, i in struct_fields(v.p, type) {
 			if i < len(value.fields) {
@@ -376,21 +419,22 @@ check_shared :: proc(
 			}
 			return true
 		}
-	case .Pointer:
-		if value.term == OPAQUE {
+	case .Pointer, .String, .Slice:
+		pointer := data_pointer(value)
+		if pointer == OPAQUE {
 			break
 		}
-		if proves(v, is_null(v, value.term)) || find_shared(v, value.term, allocator) >= 0 {
+		if proves_no_memory(v, value) || find_shared(v, pointer, allocator) >= 0 {
 			return true
 		}
-		index := find_block(v, value.term, pointed_type(v.p, type))
-		wanted := describe_chunk(v, {kind = .Shared, pointer = value.term, allocator = allocator})
+		index := find_block(v, pointer, memory_type(v.p, type))
+		wanted := describe_chunk(v, {kind = .Shared, pointer = pointer, allocator = allocator})
 		if index < 0 {
 			// Unfolding could have helped.
-			if proves(v, is_null(v, value.term)) || find_shared(v, value.term, allocator) >= 0 {
+			if proves_no_memory(v, value) || find_shared(v, pointer, allocator) >= 0 {
 				return true
 			}
-			fail(v, pos, "%s, but `%s` isn't proved%s", purpose, wanted, explain_missing(v, .Shared, value.term))
+			fail(v, pos, "%s, but `%s` isn't proved%s", purpose, wanted, explain_missing(v, .Shared, pointer))
 			return
 		}
 		block := v.chunks[index]
@@ -398,15 +442,298 @@ check_shared :: proc(
 			fail(v, pos, "%s, but `%s` isn't proved, only `%s` is", purpose, wanted, describe_chunk(v, block))
 			return
 		}
+		if definition, _ := resolve_type(v.p, type); kind == .Slice && !is_plain(v.p, definition[2:]) {
+			stop_unsupported(v, pos, "`%s` where elements of the owned slice have type `%s`", wanted, definition[2:])
+			return
+		}
 		lose_chunk(v, index, fmt.aprintf("only `%s` is left", wanted))
 		add_shared(v, value, type, allocator, pos) // first, because blocks can point to each other
+		if kind != .Pointer {
+			return true
+		}
 		inner_purpose := fmt.aprintf("`%s` needs the same for all its pointers", wanted)
 		return check_shared(v, block.value, block.type, allocator, pos, inner_purpose)
-	case .String, .Slice, .Unknown:
+	case .Unknown:
 	}
 	text := type if type != "" else "unknown"
 	stop_unsupported(v, pos, "value of type `%s` in memory which is `in %s`", text, describe_term(v, allocator))
 	return
+}
+
+// A pointer, a string or a slice in a parameter which contracts give no memory to, so the memory must only be live
+// during the call, including everything reachable from it. The callee can't store pointers there.
+Live_Value :: struct {
+	param: int,
+	name:  string,
+	value: Value,
+	type:  string,
+}
+
+Live_Visited :: struct {
+	pointers:   [dynamic]Term,
+	predicates: [dynamic]^Predicate, // unfolded ones
+}
+
+live_values :: proc(v: ^Verifier, procedure: ^Procedure, args: []Value) -> []Live_Value {
+	collect_mentioned :: proc(p: ^Program, paths: ^[dynamic]Path, assertion: ^Assertion) {
+		for part in assertion.parts {
+			collect_mentioned(p, paths, part)
+		}
+		#partial switch assertion.kind {
+		case .Owns, .In:
+			append(paths, assertion.values[0])
+		case .Predicate:
+			append(paths, ..assertion.values)
+		}
+	}
+	collect_live :: proc(
+		v: ^Verifier, live: ^[dynamic]Live_Value, mentioned: []Path, candidate: Live_Value, steps: []string,
+	) {
+		is_mentioned: for path in mentioned {
+			if path.root != .Param || path.index != candidate.param || len(path.steps) > len(steps) {
+				continue
+			}
+			for step, i in path.steps {
+				if step != steps[i] {
+					continue is_mentioned
+				}
+			}
+			return
+		}
+		_, kind := resolve_type(v.p, candidate.type)
+		switch kind {
+		case .Nil, .Boolean, .Number, .Enum, .Allocator:
+		case .Pointer, .String, .Slice, .Unknown:
+			append(live, candidate)
+		case .Struct:
+			fields := struct_fields(v.p, candidate.type)
+			if len(fields) != len(candidate.value.fields) {
+				append(live, candidate)
+				return
+			}
+			for field, i in fields {
+				inner_steps := slice.clone_to_dynamic(steps)
+				append(&inner_steps, field.name)
+				name := strings.concatenate({candidate.name, ".", field.name})
+				inner := Live_Value{candidate.param, name, candidate.value.fields[i], field.type}
+				collect_live(v, live, mentioned, inner, inner_steps[:])
+			}
+		}
+	}
+
+	mentioned: [dynamic]Path
+	if procedure.proof != nil {
+		for contract in procedure.proof.contracts {
+			if contract.kind != .Ensures {
+				collect_mentioned(v.p, &mentioned, contract.assertion)
+			}
+		}
+	}
+	live: [dynamic]Live_Value
+	for param, i in procedure.params {
+		collect_live(v, &live, mentioned[:], {i, param.name, args[i], param.type}, nil)
+	}
+	return live[:]
+}
+
+// Checks that all memory reachable from the value is live. It must be called when only memory which the callee can't
+// free is left. The callee can change numbers there, so they are forgotten in owned blocks. `purpose` is for messages.
+check_live :: proc(
+	v: ^Verifier, visited: ^Live_Visited, value: Value, type: string, pos: tokenizer.Pos, purpose: string,
+) -> (ok: bool) {
+	forget_numbers :: proc(v: ^Verifier, value: Value, type: string) -> Value {
+		_, kind := resolve_type(v.p, type)
+		#partial switch kind {
+		case .Boolean, .Number, .Enum:
+			return make_value(v, type)
+		case .Struct:
+			new_value := Value{OPAQUE, slice.clone(value.fields)}
+			for field, i in struct_fields(v.p, type) {
+				if i < len(value.fields) {
+					new_value.fields[i] = forget_numbers(v, value.fields[i], field.type)
+				}
+			}
+			return new_value
+		}
+		return value
+	}
+
+	definition, kind := resolve_type(v.p, type)
+	switch kind {
+	case .Nil, .Boolean, .Number, .Enum, .Allocator:
+		return true
+	case .Struct:
+		fields := struct_fields(v.p, type)
+		if len(fields) == len(value.fields) {
+			for field, i in fields {
+				check_live(v, visited, value.fields[i], field.type, pos, purpose) or_return
+			}
+			return true
+		}
+	case .Pointer, .String, .Slice:
+		pointer := data_pointer(value)
+		if pointer == OPAQUE {
+			break
+		}
+		if slice.contains(visited.pointers[:], pointer) || proves_no_memory(v, value) || find_shared(v, pointer) >= 0 {
+			return true
+		}
+		for chunk in v.chunks {
+			for arg, i in chunk.args {
+				if memory_type(v.p, chunk.predicate.params[i].type) == "" {
+					continue
+				}
+				is_same := proves(v, make_equal(v.solver, data_pointer(arg), pointer))
+				if !is_same {
+					continue
+				}
+				if keeps_live(v.p, chunk.predicate, i) {
+					return true
+				}
+				if slice.contains(visited.predicates[:], chunk.predicate) { // unfolding it again wouldn't help
+					fail(v, pos, "%s, but predicate `%s` doesn't say it about all pointers in its memory", purpose,
+					     chunk.predicate.name)
+					return
+				}
+				append(&visited.predicates, chunk.predicate)
+			}
+		}
+		index := find_block(v, pointer, memory_type(v.p, type), can_split = false)
+		if index < 0 {
+			if proves_no_memory(v, value) || find_shared(v, pointer) >= 0 {
+				return true
+			}
+			fail(v, pos, "%s, but `%s` isn't proved to be in live memory%s", purpose, describe_term(v, pointer),
+			     explain_missing(v, .Block, pointer))
+			return
+		}
+		append(&visited.pointers, pointer)
+		if kind != .Pointer {
+			if kind == .Slice && !is_plain(v.p, definition[2:]) {
+				stop_unsupported(v, pos, "passing an owned slice with elements of type `%s`", definition[2:])
+				return
+			}
+			return true
+		}
+		contents, contents_type := v.chunks[index].value, v.chunks[index].type
+		contents = forget_numbers(v, contents, contents_type)
+		v.chunks[index].value = contents // a copy must be passed on, because chunks can move
+		return check_live(v, visited, contents, contents_type, pos, purpose)
+	case .Unknown:
+	}
+	text := type if type != "" else "unknown"
+	stop_unsupported(v, pos, "passing memory which contains a value of type `%s`", text)
+	return
+}
+
+// Whether everything reachable from the parameter is live as long as the predicate holds.
+keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
+	Visited :: struct {
+		predicate: ^Predicate,
+		param:     int,
+	}
+	is_path :: proc(path: Path, param: int, steps: []string) -> bool {
+		return path.root == .Param && path.index == param && slice.equal(path.steps, steps)
+	}
+	says_empty :: proc(assertion: ^Assertion, param: int, steps: []string) -> bool {
+		if assertion.kind != .Equal {
+			return false
+		}
+		a, b := assertion.values[0], assertion.values[1]
+		return (b.root == .Nil || b.root == .Empty_String) && is_path(a, param, steps)
+	}
+	// `known` are assertions which hold together, `steps` lead from the parameter to a value of the type.
+	search :: proc(
+		p: ^Program, visited: ^[dynamic]Visited, known: []^Assertion, param: int, steps: []string, type: string,
+	) -> bool {
+		search_fields :: proc(
+			p: ^Program, visited: ^[dynamic]Visited, known: []^Assertion, param: int, steps: []string, type: string,
+		) -> bool {
+			fields := struct_fields(p, type)
+			for field in fields {
+				inner := slice.clone_to_dynamic(steps)
+				append(&inner, field.name)
+				search(p, visited, known, param, inner[:], field.type) or_return
+			}
+			return len(fields) > 0
+		}
+
+		definition, kind := resolve_type(p, type)
+		switch kind {
+		case .Nil, .Boolean, .Number, .Enum, .Allocator:
+			return true
+		case .Unknown:
+			return false
+		case .Pointer, .String, .Slice, .Struct:
+		}
+		for assertion, i in known {
+			switch assertion.kind {
+			case .Not_Equal, .Arena:
+			case .Equal:
+				if says_empty(assertion, param, steps) {
+					return true
+				}
+			case .And:
+				inner := slice.clone_to_dynamic(known[:i])
+				append(&inner, ..known[i + 1:])
+				append(&inner, ..assertion.parts)
+				return search(p, visited, inner[:], param, steps, type)
+			case .In:
+				if is_path(assertion.values[0], param, steps) {
+					return true
+				}
+			case .Owns:
+				if !is_path(assertion.values[0], param, steps) {
+					continue
+				}
+				if kind != .Pointer {
+					return kind == .String || is_plain(p, definition[2:])
+				}
+				if _, pointed_kind := resolve_type(p, definition[1:]); pointed_kind == .Struct {
+					return search_fields(p, visited, known, param, steps, definition[1:])
+				}
+				inner := slice.clone_to_dynamic(steps)
+				append(&inner, "^")
+				return search(p, visited, known, param, inner[:], definition[1:])
+			case .Predicate:
+				for value, j in assertion.values {
+					if !is_path(value, param, steps) {
+						continue
+					}
+					// Structures in memory are finite, so it's enough when each step keeps the memory live.
+					next := Visited{assertion.predicate, j}
+					if slice.contains(visited[:], next) {
+						return true
+					}
+					count := len(visited)
+					append(visited, next)
+					if search(p, visited, {assertion.predicate.body}, j, nil, assertion.predicate.params[j].type) {
+						return true
+					}
+					resize(visited, count) // answers which relied on it are forgotten too
+				}
+			case .Or:
+				last := len(assertion.parts) - 1
+				is_guard := true // other cases say that there is no memory
+				for part in assertion.parts[:last] {
+					is_guard &&= says_empty(part, param, steps)
+				}
+				if !is_guard {
+					continue
+				}
+				inner := slice.clone_to_dynamic(known[:i])
+				append(&inner, ..known[i + 1:])
+				append(&inner, assertion.parts[last])
+				if search(p, visited, inner[:], param, steps, type) {
+					return true
+				}
+			}
+		}
+		return kind == .Struct && search_fields(p, visited, known, param, steps, type)
+	}
+	visited: [dynamic]Visited
+	append(&visited, Visited{predicate, param})
+	return search(p, &visited, {predicate.body}, param, nil, predicate.params[param].type)
 }
 
 eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok: bool) {
@@ -416,7 +743,7 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 	case .Nil:
 		value.term = make_integer(v.solver, 0)
 	case .Empty_String:
-		value.term = OPAQUE
+		value = make_value(v, "string", is_zero = true)
 	case .Param:
 		value = scope.params[path.index]
 	case .Result:
@@ -460,34 +787,33 @@ field_value :: proc(v: ^Verifier, value: Value, struct_type, name: string) -> Va
 eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (condition: Term, ok: bool) {
 	a := eval_path(v, scope, assertion.values[0]) or_return
 	b := eval_path(v, scope, assertion.values[1]) or_return
-	if a.term == OPAQUE || b.term == OPAQUE {
-		stop_unsupported(v, assertion.pos, "comparison of strings and slices in `%s`", assertion_text(assertion))
-		return
+	if assertion.values[0].root == .Empty_String {
+		condition = is_empty(v, b)
+	} else if assertion.values[1].root == .Empty_String {
+		condition = is_empty(v, a)
+	} else {
+		condition = make_equal(v.solver, data_pointer(a), data_pointer(b)) // empty slices don't have to be `nil`
 	}
-	condition = make_equal(v.solver, a.term, b.term)
 	return make_not(v.solver, condition) if assertion.kind == .Not_Equal else condition, true
 }
 
-eval_owns :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (block: Chunk, ok: bool) {
+// Evaluates `owns` or `in`. The chunk has no `value`, it's returned separately.
+eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chunk: Chunk, value: Value, ok: bool) {
 	path := assertion.values[0]
-	pointer := eval_path(v, scope, path) or_return
+	value = eval_path(v, scope, path) or_return
 	allocator := eval_path(v, scope, assertion.values[1]) or_return
-	type := pointed_type(v.p, path.types[len(path.steps)])
-	if type == "" || pointer.term == OPAQUE || allocator.term == OPAQUE {
+	chunk = {
+		kind      = .Block if assertion.kind == .Owns else .Shared,
+		pos       = v.pos,
+		pointer   = data_pointer(value),
+		allocator = allocator.term,
+		type      = memory_type(v.p, path.types[len(path.steps)]),
+	}
+	if chunk.pointer == OPAQUE || chunk.allocator == OPAQUE {
 		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
 		return
 	}
-	return {kind = .Block, pos = v.pos, pointer = pointer.term, allocator = allocator.term, type = type}, true
-}
-
-eval_in :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (shared: Chunk, ok: bool) {
-	pointer := eval_path(v, scope, assertion.values[0]) or_return
-	allocator := eval_path(v, scope, assertion.values[1]) or_return
-	if pointer.term == OPAQUE || allocator.term == OPAQUE {
-		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
-		return
-	}
-	return {kind = .Shared, pos = v.pos, pointer = pointer.term, allocator = allocator.term}, true
+	return chunk, value, true
 }
 
 eval_arena :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (arena: Chunk, ok: bool) {
@@ -530,14 +856,15 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 	case .Equal, .Not_Equal:
 		assume(v, eval_comparison(v, scope, assertion) or_return)
 	case .Owns:
-		block := eval_owns(v, scope, assertion) or_return
+		block, value := eval_memory(v, scope, assertion) or_return
+		assume(v, make_not(v.solver, is_empty(v, value)))
 		block.value = make_value(v, block.type)
 		add_block(v, block)
 		append(&scope.owned, block)
 	case .Predicate:
 		append(&v.chunks, eval_predicate(v, scope, assertion) or_return)
 	case .In:
-		shared := eval_in(v, scope, assertion) or_return
+		shared, _ := eval_memory(v, scope, assertion) or_return
 		if shared.pointer != make_integer(v.solver, 0) {
 			append(&v.shared, shared)
 		}
@@ -572,7 +899,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			return
 		}
 	case .Owns:
-		wanted := eval_owns(v, scope, assertion) or_return
+		wanted, _ := eval_memory(v, scope, assertion) or_return
 		index := find_block(v, wanted.pointer, wanted.type)
 		if index < 0 {
 			fail(v, v.pos, "%s, but `%s` isn't proved%s", scope.purpose, describe_chunk(v, wanted),
@@ -609,10 +936,10 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		inner := Scope{params = wanted.args, purpose = scope.purpose}
 		return consume(v, &inner, wanted.predicate.body)
 	case .In:
-		wanted := eval_in(v, scope, assertion) or_return
+		wanted, value := eval_memory(v, scope, assertion) or_return
 		path := assertion.values[0]
 		type := path.types[len(path.steps)]
-		check_shared(v, {term = wanted.pointer}, type, wanted.allocator, v.pos, scope.purpose) or_return
+		check_shared(v, value, type, wanted.allocator, v.pos, scope.purpose) or_return
 	case .Arena:
 		wanted := eval_arena(v, scope, assertion) or_return
 		index := find_arena(v, wanted.allocator)
@@ -628,17 +955,27 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 }
 
 // Pointers which the predicate may own or share, except for those read from its memory.
-predicate_pointers :: proc(predicate: ^Predicate, args: []Value) -> []Term {
-	collect :: proc(pointers: ^[dynamic]Term, assertion: ^Assertion, args: []Value, depth: int) {
+predicate_pointers :: proc(v: ^Verifier, predicate: ^Predicate, args: []Value) -> []Term {
+	eval_arg :: proc(v: ^Verifier, args: []Value, path: Path) -> Value {
+		if path.root != .Param {
+			return {term = OPAQUE}
+		}
+		value := args[path.index]
+		for step, i in path.steps {
+			// It's `OPAQUE` when `path.types[i]` is a pointer.
+			value = field_value(v, value, path.types[i], step)
+		}
+		return value
+	}
+	collect :: proc(v: ^Verifier, pointers: ^[dynamic]Term, assertion: ^Assertion, args: []Value, depth: int) {
 		#partial switch assertion.kind {
 		case .And, .Or:
 			for part in assertion.parts {
-				collect(pointers, part, args, depth)
+				collect(v, pointers, part, args, depth)
 			}
 		case .Owns, .In:
-			path := assertion.values[0]
-			if path.root == .Param && len(path.steps) == 0 && args[path.index].term != OPAQUE {
-				append(pointers, args[path.index].term)
+			if pointer := data_pointer(eval_arg(v, args, assertion.values[0])); pointer != OPAQUE {
+				append(pointers, pointer)
 			}
 		case .Predicate:
 			if depth == 0 {
@@ -646,14 +983,13 @@ predicate_pointers :: proc(predicate: ^Predicate, args: []Value) -> []Term {
 			}
 			inner_args := make([]Value, len(assertion.values))
 			for path, i in assertion.values {
-				is_arg := path.root == .Param && len(path.steps) == 0
-				inner_args[i] = args[path.index] if is_arg else Value{term = OPAQUE}
+				inner_args[i] = eval_arg(v, args, path)
 			}
-			collect(pointers, assertion.predicate.body, inner_args, depth - 1)
+			collect(v, pointers, assertion.predicate.body, inner_args, depth - 1)
 		}
 	}
 	pointers: [dynamic]Term
-	collect(&pointers, predicate.body, args, 4)
+	collect(v, &pointers, predicate.body, args, 4)
 	return pointers[:]
 }
 
@@ -701,8 +1037,8 @@ find_arena :: proc(v: ^Verifier, allocator: Term) -> int {
 }
 
 // Returns an index to `chunks`, -1 when the block isn't owned. Unfolds predicates. With an empty `type` it finds blocks
-// of all types.
-find_block :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
+// of all types. Unless `can_split` is false, it splits the path when the pointer may be one of several known ones.
+find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true) -> int {
 	is_type :: proc(v: ^Verifier, chunk: Chunk, type: string) -> bool {
 		return type == "" || is_same_type(v.p, chunk.type, type)
 	}
@@ -718,7 +1054,7 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
 			if chunk.kind != .Predicate {
 				continue
 			}
-			for candidate in predicate_pointers(chunk.predicate, chunk.args) {
+			for candidate in predicate_pointers(v, chunk.predicate, chunk.args) {
 				if !proves(v, make_equal(v.solver, candidate, pointer)) {
 					continue
 				}
@@ -728,7 +1064,7 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
 				continue search
 			}
 		}
-		if find_shared(v, pointer) >= 0 {
+		if find_shared(v, pointer) >= 0 || !can_split {
 			break
 		}
 
@@ -742,7 +1078,7 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
 			if chunk.kind != .Predicate {
 				continue
 			}
-			for candidate in predicate_pointers(chunk.predicate, chunk.args) {
+			for candidate in predicate_pointers(v, chunk.predicate, chunk.args) {
 				if decide(v, make_equal(v.solver, candidate, pointer)) {
 					continue search
 				}
@@ -770,7 +1106,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 				}
 				return false
 			}
-			for candidate in predicate_pointers(chunk.predicate, chunk.args) {
+			for candidate in predicate_pointers(v, chunk.predicate, chunk.args) {
 				if proves(v, make_equal(v.solver, candidate, term)) {
 					return true
 				}
@@ -807,7 +1143,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 	}
 	is_first := true
 	for chunk in v.shared {
-		if name := describe_term(v, chunk.pointer); name != "?" && name != "nil" {
+		if name := describe_term(v, chunk.pointer); chunk.allocator != v.static && name != "?" && name != "nil" {
 			strings.write_string(&b, "\n\tlive here: " if is_first else ", ")
 			fmt.sbprintf(&b, "`%s` (from %d:%d)", describe_chunk(v, chunk), chunk.pos.line, chunk.pos.column)
 			is_first = false
@@ -821,14 +1157,28 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 	case .Block:
 		return fmt.aprintf("owns %s from %s", describe_term(v, chunk.pointer), describe_term(v, chunk.allocator))
 	case .Shared:
-		return fmt.aprintf("%s in %s", describe_term(v, chunk.pointer), describe_term(v, chunk.allocator))
+		pointer := describe_term(v, chunk.pointer)
+		if chunk.allocator == v.live {
+			return fmt.aprintf("%s is live during the call", pointer)
+		}
+		return fmt.aprintf("%s in %s", pointer, describe_term(v, chunk.allocator))
 	case .Arena:
 		return fmt.aprintf("arena(%s)", describe_term(v, chunk.allocator))
 	case .Predicate:
 	}
 	args := make([]string, len(chunk.args))
 	for arg, i in chunk.args {
-		args[i] = describe_term(v, arg.term)
+		args[i] = "?"
+		if _, kind := resolve_type(v.p, chunk.predicate.params[i].type); kind != .Struct {
+			args[i] = describe_term(v, data_pointer(arg))
+			continue
+		}
+		#reverse for local in v.locals {
+			if raw_data(local.value.fields) == raw_data(arg.fields) {
+				args[i] = v.p.semantics.entities[local.entity].name
+				break
+			}
+		}
 	}
 	return fmt.aprintf("%s(%s)", chunk.predicate.name, strings.join(args, ", "))
 }
@@ -841,26 +1191,37 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 	if term == make_integer(v.solver, 0) {
 		return "nil"
 	}
+	// Returns steps from the value to the term.
+	find_steps :: proc(v: ^Verifier, value: Value, type: string, term: Term) -> (steps: string, ok: bool) {
+		_, kind := resolve_type(v.p, type)
+		if kind != .Struct {
+			return "", data_pointer(value) == term
+		}
+		for field, i in struct_fields(v.p, type) {
+			if i < len(value.fields) {
+				if inner, found := find_steps(v, value.fields[i], field.type, term); found {
+					return strings.concatenate({".", field.name, inner}), true
+				}
+			}
+		}
+		return
+	}
 	#reverse for local in v.locals {
-		if local.value.term == term {
-			return v.p.semantics.entities[local.entity].name
+		entity := v.p.semantics.entities[local.entity]
+		if steps, found := find_steps(v, local.value, v.p.semantics.types[entity.type], term); found {
+			return strings.concatenate({entity.name, steps})
 		}
 	}
 	in_block :: proc(v: ^Verifier, block: Chunk, term: Term, depth: int) -> string {
 		if block.kind != .Block {
 			return ""
 		}
-		step := "^" if block.value.term == term else ""
-		for field, i in struct_fields(v.p, block.type) {
-			if i < len(block.value.fields) && block.value.fields[i].term == term {
-				step = strings.concatenate({".", field.name})
-			}
-		}
-		if step == "" {
+		steps, found := find_steps(v, block.value, block.type, term)
+		if !found {
 			return ""
 		}
 		base := describe_term(v, block.pointer, depth - 1)
-		return strings.concatenate({base, step}) if base != "?" else ""
+		return strings.concatenate({base, steps if steps != "" else "^"}) if base != "?" else ""
 	}
 	for chunk in v.chunks {
 		if text := in_block(v, chunk, term, depth); text != "" {

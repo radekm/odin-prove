@@ -15,13 +15,15 @@ proc list_destroy:
 ## Assertions
 
 - `owns p from a`: `p` isn't `nil`, was allocated from `a` and nobody else owns it. It can be freed with `free(p, a)`.
+  A string or a slice isn't empty. Nothing is known about pointers in elements of an owned slice.
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there.
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
-- `==`, `!=`: a pointer or a slice with `nil`, two pointers of the same type, or a string with `""`.
+- `==`, `!=`: a pointer or a slice with `nil`, two pointers of the same type, or a string with `""`. An empty slice
+  doesn't have to be `nil`.
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
   precede that use. Allocators in a predicate must be its parameters.
 
@@ -96,11 +98,38 @@ a contract needs the result. An allocator can be stored to such memory, but it c
 
 - `requires` must hold when the procedure is called, `ensures` when it returns and `borrows` in both cases.
 - `return` is the only result, named results have their names. Results can be used in `ensures` and invariants.
-- A parameter with a pointer which isn't mentioned by `owns`, `in` or a predicate must be live during the whole call,
-  including everything reachable from it.
+- Pointers, strings and slices in parameters which aren't mentioned by `owns`, `in` or a predicate in `requires` or
+  `borrows` must be live during the whole call, see [below](#live-parameters).
 - Nested procedures are written as `outer.inner`.
 - The body of a `trusted proc` isn't verified and the procedure is reported as unproved.
 - `main` and procedures with `@(init)`, `@(fini)` or `@(test)` can't have `requires` or `borrows`.
+
+### Live parameters
+
+```
+total_size :: proc(n: ^Node) -> int {
+	if n == nil {
+		return 0
+	}
+	return n.size + total_size(n.next)
+}
+```
+
+```
+proc total_size:
+```
+
+The contract says nothing about `n`, so the caller guarantees that `n` and everything reachable from it is live during
+the whole call. The procedure can't free it, return it as `in a` or read it in an assertion. It can store only numbers,
+booleans, enumerations and structures of them there, so the caller knows that pointers haven't changed.
+
+The caller can pass an owned block, memory which is `in a`, or its own live parameter. It can't be memory which the same
+call takes over: from an allocator for which it needs `arena`, or a block which it needs to own. A predicate must say
+about all pointers in its memory that they are live. For `Node` with `next: ^Node` and `name: string`
+`n == nil or (owns n from a and list(n.next, a))` isn't enough, `n.name in a` is missing.
+
+Each field of a structure passed by value is considered separately: with `requires owns pair.first from a` only
+`pair.second` is live.
 
 ## Loops
 
@@ -114,6 +143,12 @@ is available again after it.
 Pointers which are `in a` can be used in the loop without an invariant, unless the invariants own `arena(a)`. If they
 do, an iteration can reset the arena, so nothing from it stays live except for what the invariants mention. If they
 don't, the loop can only allocate from `a`.
+
+`for x in xs` reads elements in each iteration, so memory of `xs` must be live before each of them. Odin remembers the
+length of `xs`, but it reads the pointer again before each iteration. If the loop changed `xs`, it would read the new
+slice up to the old length, possibly behind its end. That's why it's an error to assign to the variable `xs` in the
+loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
+through pointers. Otherwise iterate over a copy: `xs := p.xs`.
 
 ## Grammar
 

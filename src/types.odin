@@ -78,19 +78,15 @@ resolve_type :: proc(p: ^Program, type: string) -> (definition: string, kind: Ty
 	return "", .Unknown
 }
 
-// The type of `value.name`, where `value` is a structure or a pointer to one. Fields found through `using` don't count.
-// `type` is empty when the export doesn't contain it.
-field_type :: proc(p: ^Program, value_type, name: string) -> (type: string, ok: bool) {
-	struct_type := value_type
-	definition, kind := resolve_type(p, struct_type)
-	if kind == .Pointer {
-		struct_type = definition[1:]
-		definition, kind = resolve_type(p, struct_type)
-	}
+// Fields of a structure in the order of declaration, their `type` is empty when the export doesn't contain it.
+struct_fields :: proc(p: ^Program, type: string) -> []Variable {
+	definition, kind := resolve_type(p, type)
 	if kind != .Struct {
-		return "", false
+		return nil
 	}
+	fields: [dynamic]Variable
 	if strings.has_suffix(definition, "fields...}") {
+		struct_type := type
 		for {
 			next := p.types[struct_type]
 			if next == definition || next == "" {
@@ -98,18 +94,32 @@ field_type :: proc(p: ^Program, value_type, name: string) -> (type: string, ok: 
 			}
 			struct_type = next
 		}
-		index := p.type_entities[struct_type] or_return
-		for field in p.semantics.entities[index].fields {
-			if field.name == name {
-				return "", true
-			}
+		index, found := p.type_entities[struct_type]
+		if !found {
+			return nil
 		}
-		return "", false
+		for field in p.semantics.entities[index].fields {
+			append(&fields, Variable{name = field.name, entity = -1})
+		}
+		return fields[:]
 	}
 	for field in split_list(definition[len("struct {"):len(definition) - 1]) {
-		colon := strings.index_byte(field, ':')
-		if colon >= 0 && field[:colon] == name {
-			return strings.trim_space(field[colon + 1:]), true
+		if colon := strings.index_byte(field, ':'); colon >= 0 {
+			append(&fields, Variable{field[:colon], strings.trim_space(field[colon + 1:]), -1})
+		}
+	}
+	return fields[:]
+}
+
+// The type of `value.name`, where `value` is a structure or a pointer to one. Fields found through `using` don't count.
+field_type :: proc(p: ^Program, value_type, name: string) -> (type: string, ok: bool) {
+	struct_type := value_type
+	if definition, kind := resolve_type(p, struct_type); kind == .Pointer {
+		struct_type = definition[1:]
+	}
+	for field in struct_fields(p, struct_type) {
+		if field.name == name {
+			return field.type, true
 		}
 	}
 	return "", false

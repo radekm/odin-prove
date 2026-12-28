@@ -41,6 +41,7 @@ Answer :: enum {
 Solver :: struct {
 	terms:        [dynamic]Term_Info, // arguments precede terms which use them
 	term_indices: map[Term_Info]Term,
+	symbols:      int, // number of symbols since the last `rewind_symbols`
 	defined:      int, // number of terms which the process already knows
 	process:      os.Process,
 	input:        ^os.File, // of the process
@@ -105,7 +106,7 @@ stop_solver :: proc(s: ^Solver) {
 reset_solver :: proc(s: ^Solver) {
 	clear(&s.terms)
 	clear(&s.term_indices)
-	s.defined = 0
+	s.symbols, s.defined = 0, 0
 	strings.write_string(&s.query, "(reset)\n")
 	add_term(s, {kind = .Constant, sort = .Bool, value = 0})
 	add_term(s, {kind = .Constant, sort = .Bool, value = 1})
@@ -123,7 +124,13 @@ add_term :: proc(s: ^Solver, info: Term_Info) -> Term {
 }
 
 make_symbol :: proc(s: ^Solver, sort: Sort) -> Term {
-	return add_term(s, {kind = .Symbol, sort = sort, value = i128(len(s.terms))})
+	s.symbols += 1
+	return add_term(s, {kind = .Symbol, sort = sort, value = i128(s.symbols)})
+}
+
+// Symbols made from now on are the same as those made since the reset. It's for paths which repeat the same beginning.
+rewind_symbols :: proc(s: ^Solver) {
+	s.symbols = 0
 }
 
 make_integer :: proc(s: ^Solver, value: i128) -> Term {

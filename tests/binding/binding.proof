@@ -61,6 +61,10 @@ proc many_fields:
 proc two_results:
     ensures return == nil // ERROR: `return` needs exactly one result, there are 2
 
+proc unnamed_result:
+    loop 1:
+        invariant return == nil // ERROR: `return` isn't known in the loop yet
+
 trusted proc trusted_one: // UNPROVED: the contract of `trusted_one` is trusted
     requires node(o, a)
     loop 1: // ERROR: `trusted proc` can't have invariants

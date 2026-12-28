@@ -1,0 +1,60 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc list_destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc bad_read_after_free:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc bad_write_after_free:
+    requires list(first, a)
+
+proc bad_free_twice:
+    requires owns first from a
+
+proc bad_destroy_twice:
+    requires list(first, a)
+
+proc bad_allocator:
+    requires list(first, a)
+
+proc bad_free_allocator:
+    requires list(first, a)
+
+proc bad_cycle:
+    ensures list(return, a)
+
+proc bad_push_freed:
+    requires list(first, a)
+    ensures list(return, a)
+
+proc bad_not_advanced:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc bad_missing_invariant:
+    requires list(first, a)
+
+proc bad_unmentioned:
+    requires list(first, a) and list(other, a)
+
+proc bad_first_invariant:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc bad_double_use:
+    requires list(first, a)
+
+proc destroy_two:
+    requires list(first, a)
+    requires list(second, a)
+
+proc bad_ending:
+    borrows list(first, a)

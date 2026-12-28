@@ -11,8 +11,8 @@ platí pro všechny běhy. V tom případě se po `new` musí před použitím u
 O alokátorech se předpokládá, že `new` vrátí buď ukazatel, nebo chybu. Neplatí to pro prázdný alokátor `Allocator{}`,
 který vrátí `nil` bez chyby. U typů s nulovou velikostí se to nepředpokládá.
 
-**Nástroj není hotový:** ověřit zatím umí jen paměť popsanou pomocí `owns`, `in` a predikátů. Procedury, které potřebují
-něco dalšího (viz [níže](#co-se-zatím-neověřuje)), vypíše jako nedokázané.
+**Nástroj není hotový:** procedury, které potřebují něco, co zatím neumí ověřit (viz [níže](#co-se-zatím-neověřuje)),
+vypíše jako nedokázané.
 
 ```
 ./build.sh          # sestaví build/odin-prove
@@ -48,8 +48,8 @@ a 3 (kontrola nešla spustit).
 
 ## Podporovaný kód
 
-- Příkazy: deklarace proměnných, přiřazení, `if`, `for` s podmínkou nebo `for x in slice`, `break`, `continue`, `return`,
-  bloky a volání. Deklarovat jde i konstanty, typy a vnořené procedury.
+- Příkazy: deklarace proměnných, přiřazení, `if`, `for` s podmínkou nebo `for x in slice` (i s `#unroll`), `break`,
+  `continue`, `return`, bloky a volání. Deklarovat jde i konstanty, typy a vnořené procedury.
 - Výrazy: proměnné, konstanty, literály, pole struktur, `p^`, aritmetika, porovnání a volání. Literál řezu smí být jen
   argumentem volání.
 - Alokátor se musí předat výslovně: `new(T, a)`, ne `new(T)`.
@@ -59,9 +59,12 @@ a 3 (kontrola nešla spustit).
 
 ## Co se zatím neověřuje
 
-- Ukládání řetězců, řezů a dalších hodnot kromě ukazatelů, čísel, `bool`, výčtů, alokátorů a struktur z nich do paměti,
-  která je `in a`. Ani blok, který je obsahuje, se nemůže stát `in a`.
-- `for x in slice` a parametry, které jsou řetězec, řez nebo struktura.
-- Parametr s ukazatelem, který není v `owns`, `in` ani v predikátu.
+- Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor a struktura. Paměť, která obsahuje
+  jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
+  paměti, která je `in a`, také nejde.
+- Cykly, které procházejí živý parametr, například `for n != nil { n = n.next }`. Invariant neumí říct, že `n` je pořád
+  živý, takže se přístupy přes něj hlásí jako chyby. Rekurze funguje.
+- Předání vlastněného řezu, jehož prvky obsahují ukazatele, jako živého parametru a jeho převod na `in a`.
 - Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
-- Procedury s více než 10 000 cestami. Každé `if`, o kterém nejde rozhodnout, může jejich počet zdvojnásobit.
+- Procedury s více než 10 000 cestami. Každé `if`, o kterém nejde rozhodnout, může jejich počet zdvojnásobit. Když je
+  v proceduře chyba, hledají se další chyby jen na prvních 50 cestách.

@@ -1,0 +1,59 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.name == "" and list(n.next, a))
+
+predicate text(t: Text, a: Allocator):
+    t.data == "" or owns t.data from a
+
+proc count:
+
+proc count_owned:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc count_block:
+    requires owns n from a
+
+proc count_cycle:
+
+proc count_shared:
+    requires n in a and n != nil
+
+proc use_view:
+    ensures return in a
+
+proc pass_view:
+
+proc join:
+    requires text.data == "" or owns text.data from a
+    ensures return in a
+
+proc use_join:
+
+proc destroy_text:
+    requires text(text, a)
+
+proc names_in_tree:
+    ensures return in a
+    loop 1:
+        invariant first in a
+
+proc get_names:
+    ensures return in a
+
+proc owned_sizes:
+    requires sizes == nil or owns sizes from a
+    loop 1:
+        invariant sizes == nil or owns sizes from a
+
+proc sum:
+
+proc sum_unrolled:
+
+proc free_original:
+    requires owns original from a
+
+proc use_free_original:
+
+proc nil_slice:
+    requires sizes == nil or owns sizes from a

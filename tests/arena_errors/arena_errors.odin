@@ -8,9 +8,6 @@ Tree :: struct {
 	child, parent: ^Tree,
 	value:         int,
 }
-Named :: struct {
-	name: string,
-}
 Holder :: struct {
 	allocator: Allocator,
 }
@@ -188,8 +185,4 @@ give_up_sometimes :: proc(p: ^Tree, a: Allocator) {
 
 bad_list_of_blocks :: proc(first: ^Tree, a: Allocator) {
 	_ = insert(first, a) // ERROR: needs the same for all its pointers
-}
-
-not_supported_yet :: proc(a: Allocator) -> ^Named {
-	return new(Named, a) // UNPROVED: value of type `string` in memory which is `in a`
 }

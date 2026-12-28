@@ -1,0 +1,64 @@
+predicate incomplete_list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and incomplete_list(n.next, a))
+
+proc look:
+
+proc look_at_names:
+
+proc insert:
+    requires n in a
+
+proc bad_after_free:
+    requires owns n from a
+
+proc bad_reachable:
+    requires owns n from a
+
+proc bad_incomplete_predicate:
+    requires incomplete_list(first, a)
+
+proc bad_overlapping:
+    requires owns n from a
+
+proc free_first:
+    requires owns first from a
+
+proc bad_number_after_call:
+    requires owns n from a
+
+proc bad_reset:
+    requires arena(a) and n in a
+
+proc reset:
+    requires arena(a)
+
+proc bad_pair:
+    requires owns pair.first from a
+
+proc bad_pair_argument:
+    requires owns first from a and owns second from a
+
+proc free_original:
+    requires owns original from a
+
+proc bad_loop:
+    requires owns n from a
+
+proc bad_changed_field:
+    requires names in a and others in a
+
+proc bad_owned_slice:
+    requires owns numbers from a
+
+proc bad_elements:
+    requires owns nodes from a
+    loop 1:
+        invariant owns nodes from a
+
+proc elements_not_supported_yet:
+    requires owns nodes from a
+
+proc look_at_nodes:
+
+proc keep_names:
+    requires names in a

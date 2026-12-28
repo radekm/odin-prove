@@ -135,6 +135,22 @@ has_size :: proc(p: ^Program, type: string) -> bool {
 	return kind != .Unknown && kind != .Nil
 }
 
+// Whether values of the type surely contain neither pointers nor allocators.
+is_plain :: proc(p: ^Program, type: string) -> bool {
+	_, kind := resolve_type(p, type)
+	#partial switch kind {
+	case .Boolean, .Number, .Enum:
+		return true
+	case .Struct:
+		fields := struct_fields(p, type)
+		for field in fields {
+			is_plain(p, field.type) or_return
+		}
+		return len(fields) > 0
+	}
+	return false
+}
+
 is_same_type :: proc(p: ^Program, a, b: string) -> bool {
 	if a == b {
 		return true

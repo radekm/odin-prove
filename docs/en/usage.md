@@ -12,8 +12,8 @@ holds for all runs. In that case the pointer or the error returned by `new` must
 Allocators are assumed to make `new` return either a pointer or an error. It isn't true for the empty allocator
 `Allocator{}`, which returns `nil` without an error. It isn't assumed for types of size zero.
 
-**The tool isn't finished:** it can verify only memory described by `owns`, `in` and predicates. Procedures which need
-anything else (see [below](#what-isnt-verified-yet)) are reported as unproved.
+**The tool isn't finished:** procedures which need something it can't verify yet (see [below](#what-isnt-verified-yet))
+are reported as unproved.
 
 ```
 ./build.sh          # builds build/odin-prove
@@ -50,8 +50,9 @@ Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the resul
 
 ## Supported code
 
-- Statements: declarations of variables, assignments, `if`, `for` with a condition or `for x in slice`, `break`,
-  `continue`, `return`, blocks and calls. Constants, types and nested procedures can be declared too.
+- Statements: declarations of variables, assignments, `if`, `for` with a condition or `for x in slice` (also
+  with `#unroll`), `break`, `continue`, `return`, blocks and calls. Constants, types and nested procedures can be declared
+  too.
 - Expressions: variables, constants, literals, fields, `p^`, arithmetic, comparisons and calls. A slice literal can be
   only an argument of a call.
 - Allocators must be passed explicitly: `new(T, a)`, not `new(T)`.
@@ -61,9 +62,12 @@ Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the resul
 
 ## What isn't verified yet
 
-- Storing strings, slices and other values except for pointers, numbers, booleans, enumerations, allocators and
-  structures of them to memory which is `in a`. A block which contains them can't become `in a` either.
-- `for x in slice` and parameters which are strings, slices or structures.
-- Pointer parameters which are in no `owns`, `in` or predicate.
+- Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators and structures.
+  Memory which contains other types, such as maps or `any`, can't be passed as a
+  [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
+- Loops which walk through a live parameter, such as `for n != nil { n = n.next }`. An invariant can't say that `n` is
+  still live, so accesses through it are reported as errors. Recursion works.
+- Passing an owned slice whose elements contain pointers as a live parameter, or making it `in a`.
 - Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
-- Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number.
+- Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number. When a procedure has
+  an error, only the first 50 paths are searched for other errors.

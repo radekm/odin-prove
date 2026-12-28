@@ -210,10 +210,6 @@ bad_comparison :: proc(p: ^Node, a: Allocator) {
 unreadable :: proc(p: ^Node, a: Allocator) {
 }
 
-not_supported_yet :: proc(p: ^Node) { // UNPROVED: `not_supported_yet` isn't verified, pointer `p`
-	p.value = 1
-}
-
 always_nil :: proc(p: ^Node, a: Allocator) {
 	r: ^Node
 	r.next = r.next // ERROR: `r.next` always accesses memory through `nil`

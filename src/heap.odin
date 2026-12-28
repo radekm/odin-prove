@@ -79,6 +79,14 @@ Step :: struct {
 // other could go on forever.
 MAX_UNFOLDINGS :: 16
 
+MAX_SEARCHED_PATHS :: 100 // by `find_state`
+
+Possibility :: enum {
+	Impossible, // all cases are contradictory
+	Unknown, // a limit was reached
+	Possible, // or an error in the assertions was reported
+}
+
 // Values which names in an assertion refer to.
 Scope :: struct {
 	params:  []Value,
@@ -104,8 +112,97 @@ stop_unsupported :: proc(v: ^Verifier, pos: tokenizer.Pos, format: string, args:
 	v.stopped = true
 }
 
+// Copies only what `find_state` changes.
+clone_state :: proc(state: State) -> State {
+	clone := state
+	clone.facts = slice.clone_to_dynamic(state.facts[:])
+	clone.chunks = slice.clone_to_dynamic(state.chunks[:])
+	clone.shared = slice.clone_to_dynamic(state.shared[:])
+	return clone
+}
+
+// Everything follows from contradictory assumptions, so nothing would be verified. This looks for a case which isn't
+// contradictory: it adds requirements from `contracts` to the state and unfolds all predicates, until none is left.
+// With `with_ensures` it continues with the state after a call of `v.procedure`. The current state doesn't change.
+find_state :: proc(v: ^Verifier, state: State, contracts: []Contract = nil, with_ensures := false) -> Possibility {
+	// Predicates are unfolded only at the end, so a contradiction outside of them is found before unfolding without end.
+	try_path :: proc(v: ^Verifier, contracts: []Contract, with_ensures: bool) -> Possibility {
+		scope := Scope{params = v.params}
+		for contract in contracts {
+			if contract.kind != .Ensures && !produce(v, &scope, contract.assertion) {
+				return .Impossible if proves(v, FALSE) else .Possible
+			}
+		}
+		if with_ensures {
+			// `ensures` describe all memory which is left to the caller, only facts about values stay.
+			clear(&v.chunks)
+			clear(&v.shared)
+			scope = {params = v.params, results = make([]Value, len(v.procedure.results))}
+			for result, i in v.procedure.results {
+				scope.results[i] = make_value(v, result.type)
+			}
+			for contract in contracts {
+				if contract.kind != .Requires && !produce(v, &scope, contract.assertion) {
+					return .Impossible if proves(v, FALSE) else .Possible
+				}
+			}
+		}
+		for {
+			if proves(v, FALSE) {
+				return .Impossible
+			}
+			index := -1
+			for chunk, i in v.chunks {
+				if chunk.kind == .Predicate {
+					index = i
+					break
+				}
+			}
+			if index < 0 {
+				return .Possible
+			}
+			if v.unfoldings == MAX_UNFOLDINGS {
+				return .Unknown
+			}
+			if !unfold(v, index) {
+				return .Impossible if proves(v, FALSE) else .Possible
+			}
+		}
+	}
+
+	saved_state, saved_steps, saved_symbols := v.state, v.steps, v.solver.symbols
+	was_failed, diagnostic_count := v.procedure.failed, len(v.p.diagnostics)
+	v.steps = make([dynamic]Step)
+	defer {
+		v.state, v.steps, v.solver.symbols = saved_state, saved_steps, saved_symbols
+	}
+
+	result := Possibility.Impossible
+	for _ in 0 ..< MAX_SEARCHED_PATHS {
+		v.state = clone_state(state)
+		v.solver.symbols = saved_symbols
+		v.step, v.unfoldings = 0, 0
+		possibility := try_path(v, contracts, with_ensures)
+		if v.stopped { // it's reported when the assertion is really used
+			resize(&v.p.diagnostics, diagnostic_count)
+			v.stopped, v.procedure.failed = false, was_failed
+			return .Possible
+		}
+		result = max(result, possibility)
+		for len(v.steps) > 0 && !v.steps[len(v.steps) - 1].is_split {
+			pop(&v.steps)
+		}
+		if result == .Possible || len(v.steps) == 0 {
+			return result
+		}
+		v.steps[len(v.steps) - 1] = {answer = false}
+	}
+	return .Unknown
+}
+
 // Several paths can lead to the same error.
 add_diagnostic :: proc(v: ^Verifier, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: string, args: ..any) {
+	v.procedure.failed = true
 	for d in v.p.diagnostics {
 		if d.kind == kind && d.pos == pos {
 			return

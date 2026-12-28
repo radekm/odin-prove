@@ -1,0 +1,105 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.other in a and list(n.next, a))
+
+predicate level_0(n: ^Node, a: Allocator):
+    owns n from a
+
+predicate level_1(n: ^Node, a: Allocator):
+    owns n from a and level_0(n.next, a) and level_0(n.other, a)
+
+predicate level_2(n: ^Node, a: Allocator):
+    owns n from a and level_1(n.next, a) and level_1(n.other, a)
+
+predicate level_3(n: ^Node, a: Allocator):
+    owns n from a and level_2(n.next, a) and level_2(n.other, a)
+
+predicate level_4(n: ^Node, a: Allocator):
+    owns n from a and level_3(n.next, a) and level_3(n.other, a)
+
+proc nil_and_not_nil:
+    requires p == nil // ERROR: requirements of `nil_and_not_nil` contradict each other, so it can never be called
+    borrows p != nil
+
+proc owned_twice:
+    requires owns p from a and owns p from a // ERROR: requirements of `owned_twice` contradict each other
+
+proc owned_in_predicate:
+    requires list(p, a) // ERROR: requirements of `owned_in_predicate` contradict each other
+    requires owns p from a
+
+proc same_lists:
+    requires list(p, a) and list(q, a) and p == q and q != nil // ERROR: requirements of `same_lists` contradict each other
+
+proc same_arenas:
+    requires arena(a) and arena(b) and arena(a) // ERROR: requirements of `same_arenas` contradict each other
+
+proc owned_empty_string:
+    requires s == "" and owns s from a // ERROR: requirements of `owned_empty_string` contradict each other
+
+proc both_empty:
+    requires list(p, a) and list(q, a) and p == q
+
+proc not_empty:
+    requires list(p, a) and p != nil
+
+proc too_deep:
+    requires level_4(p, a) // UNPROVED: it isn't known whether requirements of `too_deep` can hold
+
+proc unreadable:
+    requires p.next == nil // ERROR: `p.next` can't be read here
+
+proc invariant:
+    requires p == nil or owns p from a
+    loop 1:
+        invariant p == nil and p != nil
+
+trusted proc trusted_nil_and_not_nil: // UNPROVED: is trusted
+    ensures return == nil and return != nil // ERROR: `ensures` of `trusted_nil_and_not_nil` can never hold
+
+trusted proc trusted_predicate: // UNPROVED: is trusted
+    ensures list(n, a) and n != nil and list(n, a) // ERROR: `ensures` of `trusted_predicate` can never hold
+
+trusted proc trusted_changes_parameter: // UNPROVED: is trusted
+    requires p == nil // ERROR: `ensures` of `trusted_changes_parameter` can never hold
+    ensures p != nil
+
+trusted proc trusted_never_called: // UNPROVED: is trusted
+    requires owns p from a and p == nil // ERROR: requirements of `trusted_never_called` contradict each other
+
+trusted proc trusted_too_deep: // UNPROVED: is trusted
+    ensures level_4(return, a) // UNPROVED: it isn't known whether `ensures` of `trusted_too_deep` can hold
+
+trusted proc trusted_unsupported: // UNPROVED: is trusted
+    borrows arena(a)
+
+trusted proc trusted_returns_block: // UNPROVED: is trusted
+    requires owns p from a
+    ensures owns return from a and return == p
+
+trusted proc assert_not_nil: // UNPROVED: is trusted
+    ensures p != nil
+
+trusted proc take: // UNPROVED: is trusted
+    ensures owns p from a
+
+trusted proc nothing: // UNPROVED: is trusted
+
+proc calls_impossible:
+    requires owns p from a
+
+proc calls_assert:
+
+proc calls_assert_on_both_paths:
+
+proc calls_assert_with_nil:
+
+proc takes_owned:
+    requires list(p, a)
+
+proc dead_branch:
+    requires owns p from a and list(q, a)
+
+proc never_returns:
+    ensures return == nil and return != nil
+
+proc calls_never_returns:

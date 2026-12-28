@@ -25,6 +25,9 @@ proc list_destroy:
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
   tomu použití předcházet `owns`. Alokátory v predikátu musí být jeho parametry.
 
+Tvrzení smí číst jen paměť, kterou samo vlastní díky předchozímu `owns`. `owns n from a and list(n.next, a)` je tedy
+v pořádku, ale v `list(n.next, a) and owns n from a` se `n.next` přečíst nedá.
+
 ### `and`
 
 Paměť má jen jednoho vlastníka, takže `owns p from a and owns q from a` znamená i to, že `p` a `q` jsou různé bloky. Jinak
@@ -66,6 +69,8 @@ Možností může být víc, všechny kromě poslední musí být porovnání: `
 
 Cyklus se označí labelem, nebo pořadím v proceduře od 1. Vnořené procedury se počítají zvlášť. Invariant platí před
 každým vyhodnocením podmínky. Smí používat lokální proměnné, které jsou tam vidět, ale ne proměnnou z `for x in xs`.
+
+Podmínka a tělo cyklu smí používat jen paměť, kterou vlastní invarianty. Ostatní vlastnictví se vrátí až za cyklem.
 
 ## Gramatika
 

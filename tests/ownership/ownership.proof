@@ -1,0 +1,109 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+predicate chain(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and chain(n.next, a))
+
+predicate pair(p: ^Node, q: ^Node, a: Allocator):
+    owns p from a and maybe(q, a)
+
+predicate maybe(q: ^Node, a: Allocator):
+    q == nil or owns q from a
+
+proc either:
+    requires owns p from a and owns q from a
+    requires r == p or r == q or owns r from a
+
+proc bad_either:
+    requires owns p from a and owns q from a
+    requires r == p or r == q or owns r from a
+
+proc short_circuit:
+    requires owns p from a
+
+proc bad_condition:
+    requires owns p from a
+
+proc good_condition:
+    requires owns p from a
+
+proc bad_not_a_number:
+    requires owns p from a
+
+proc bad_overflow:
+    requires owns p from a
+
+proc swap_in_structure:
+    requires owns p from a and owns q from a
+
+proc destroy:
+    requires owns p from a
+    ensures return == nil
+
+proc bad_store_after_call:
+    requires owns p from a
+
+proc bad_argument_order:
+    requires owns p from a
+
+proc good_argument_order:
+    requires owns p from a
+
+proc consume_two:
+    requires maybe(second, a)
+
+proc nested_loops:
+    requires list(first, a)
+    ensures list(rest, a)
+    loop outer:
+        invariant list(rest, a)
+    loop 2:
+        invariant list(rest, a)
+
+proc bad_break:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc memory_around_loop:
+    requires owns p from a
+
+proc bad_changed_in_loop:
+    requires owns p from a and owns q from a
+
+proc unfold_pair:
+    requires pair(p, q, a)
+
+proc reversed:
+    requires owns p from a and maybe(p.next, a)
+
+proc two_shapes:
+    requires list(first, a)
+
+proc other_shape:
+    requires chain(first, a)
+
+proc pointer_to_number:
+    requires owns x from a
+
+proc return_pair:
+    ensures maybe(first, a) and maybe(second, a)
+
+proc use_pair:
+
+proc failed_allocation:
+
+proc bad_unowned_result:
+    requires owns p from a
+
+proc bad_comparison:
+    requires owns p from a
+    ensures owns p from a and p.next == nil
+
+proc unreadable:
+    requires p.next == nil and owns p from a // ERROR: `p.next` can't be read here
+
+proc recursive:
+    requires list(p, a)
+
+proc unusable_allocator:

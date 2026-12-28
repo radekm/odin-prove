@@ -92,8 +92,9 @@ main :: proc() {
 	if counts[.Error] > 0 {
 		os.exit(1)
 	}
-	fmt.println("Bodies of procedures were only read, their verification isn't implemented yet")
-	os.exit(2)
+	if counts[.Unproved] > 0 {
+		os.exit(2)
+	}
 }
 
 report :: proc(p: ^Program, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: string, args: ..any) {
@@ -288,7 +289,7 @@ check :: proc(target: string, flags: []string) -> (p: ^Program, ok: bool) {
 	}
 
 	// All contracts are needed before the first call is bound.
-	bind_predicates(p, proofs)
+	are_contracts_bound := bind_predicates(p, proofs)
 	bound_proofs: map[string]struct{}
 	for procedure in p.procs {
 		proof := proofs.procs[procedure.name]
@@ -303,6 +304,7 @@ check :: proc(target: string, flags: []string) -> (p: ^Program, ok: bool) {
 		bound_proofs[procedure.name] = {}
 		procedure.proof = proof
 		procedure.failed = !bind_contracts(p, procedure, proofs)
+		are_contracts_bound &&= !procedure.failed
 		if proof.trusted {
 			report(p, .Unproved, proof.pos, "the contract of `%s` is trusted", procedure.name)
 			if len(proof.loops) > 0 {
@@ -332,6 +334,9 @@ check :: proc(target: string, flags: []string) -> (p: ^Program, ok: bool) {
 		if procedure.lit.body != nil && (procedure.proof == nil || !procedure.proof.trusted) {
 			bind_proc(p, procedure, proofs)
 		}
+	}
+	if are_contracts_bound {
+		verify(p) or_return
 	}
 
 	slice.stable_sort_by(p.diagnostics[:], proc(a, b: Diagnostic) -> bool {

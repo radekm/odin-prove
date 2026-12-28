@@ -40,6 +40,11 @@ test_simplification :: proc(t: ^testing.T) {
 	testing.expect_value(t, make_less(s, one, two), TRUE)
 	testing.expect_value(t, make_less(s, two, one), FALSE)
 	testing.expect(t, make_less(s, x, y) != make_less(s, y, x))
+
+	rewind_symbols(s)
+	testing.expect_value(t, make_symbol(s, .Bool), a)
+	testing.expect_value(t, make_symbol(s, .Bool), b)
+	testing.expect_value(t, make_symbol(s, .Int), x)
 }
 
 @(test)

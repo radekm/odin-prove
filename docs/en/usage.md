@@ -4,8 +4,11 @@ odin-prove verifies that every access of an Odin program goes to live memory and
 wrong allocator. Memory which is never freed is not an error. Bounds, `nil`, threads and results of procedures are not
 checked.
 
-**The tool isn't finished:** contracts and code are read and checked for names, types and unsupported constructs. Bodies
-of procedures are not verified yet, so the exit code is never 0.
+The result holds only for runs which don't access memory through `nil`. The verifier assumes that the program ends there,
+but an optimizing compiler can omit such an access or continue with a garbage value instead.
+
+**The tool isn't finished:** it can verify only memory described by `owns` and predicates. Procedures which need anything
+else (see [below](#what-isnt-verified-yet)) are reported as unproved.
 
 ```
 ./build.sh          # builds build/odin-prove
@@ -16,8 +19,7 @@ build/odin-prove <package directory> [odin check flags]
 It runs `odin` from `PATH`, which must support `-export-semantics` (dev-2026-12). Only files which `odin check` uses for
 the given flags are checked.
 
-The tests also need the solver [Z3](https://github.com/Z3Prover/z3) in `PATH` (version 5.5.0 was tried). The tool itself
-will start using it when it verifies bodies of procedures.
+The solver [Z3](https://github.com/Z3Prover/z3) must be in `PATH` too (version 5.5.0 was tried).
 
 Contracts and invariants are in files with the extension `.proof` in the directory of the package, see
 [proofs](proofs.md).
@@ -25,8 +27,17 @@ Contracts and invariants are in files with the extension `.proof` in the directo
 There are two kinds of messages:
 
 - `Error`: the code or its proof is wrong, or it contains something which isn't supported yet.
-- `Unproved`: the result relies on a contract which nobody verified. It's reported for each `trusted proc` of the package
-  and for the first call of each library procedure.
+- `Unproved`: the result relies on something which nobody verified. It's reported for each `trusted proc` of the package,
+  for the first call of each library procedure and for procedures which the verifier can't handle yet.
+
+When ownership is missing, the message says where it was lost and what is owned at that place. `?` is a value for which
+the program has no name:
+
+```
+list.odin(25:7) Error: `n.next` isn't proved to be in live memory
+	lost at 24:3: `free(n, a)`
+	owned here: `list(n.next, a)` (from 23:2)
+```
 
 Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the result relies on something unproved) and
 3 (the check could not run).
@@ -41,3 +52,11 @@ Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the resul
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
   `free_all`, `strings.clone` and `strings.concatenate`. Contracts for other packages can't be written yet.
 - Types are exported without names of packages. When two different types have the same name, using their fields is refused.
+
+## What isn't verified yet
+
+- `in`, `arena` and `free_all`.
+- `for x in slice` and parameters which are strings, slices or structures.
+- Pointer parameters which are in no `owns` and in no predicate.
+- Allocators which aren't parameters of the procedure.
+- Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number.

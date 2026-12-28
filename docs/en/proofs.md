@@ -25,6 +25,9 @@ proc list_destroy:
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
   precede that use. Allocators in a predicate must be its parameters.
 
+An assertion can read only memory which it owns thanks to a preceding `owns`. So `owns n from a and list(n.next, a)` is
+fine, but `list(n.next, a) and owns n from a` can't read `n.next`.
+
 ### `and`
 
 Memory has only one owner, so `owns p from a and owns q from a` also means that `p` and `q` are different blocks. Without
@@ -67,6 +70,9 @@ There can be more possibilities, all but the last one must be comparisons: `p ==
 A loop is identified by its label or by its order in the procedure, starting from 1. Nested procedures are counted
 separately. An invariant holds before each evaluation of the condition. It can use local variables visible there, but not
 the variable of `for x in xs`.
+
+The condition and the body of a loop can use only memory owned by the invariants. Everything else owned before the loop
+is available again after it.
 
 ## Grammar
 

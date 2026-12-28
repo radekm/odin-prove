@@ -1,0 +1,743 @@
+package odin_prove
+
+import "base:runtime"
+import "core:fmt"
+import "core:mem/virtual"
+import "core:odin/ast"
+import "core:odin/tokenizer"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+
+MAX_PATHS :: 10_000
+
+Verifier :: struct {
+	p:           ^Program,
+	solver:      ^Solver,
+	allocator:   runtime.Allocator, // for everything which outlives a path
+	procedure:   ^Procedure,
+	steps:       [dynamic]Step, // the path repeats these answers, then it adds new ones
+	stopped:     bool, // the procedure can't be verified, the reason was reported
+	using state: State,
+}
+
+Flow_Kind :: enum {
+	Next,
+	Break,
+	Continue,
+	Return,
+}
+
+// How a statement was left.
+Flow :: struct {
+	kind:    Flow_Kind,
+	label:   string, // of `break` and `continue`, empty for the innermost loop
+	results: []Value, // of `return`
+}
+
+// Memory or a variable on the left side of an assignment.
+Place :: struct {
+	entity:  int, // -1 for memory
+	pointer: Term,
+	type:    string, // of the memory
+	fields:  []int,
+	expr:    ^ast.Expr, // nil for `_`
+}
+
+// Verifies bodies of all procedures which were bound without errors. Returns false when the solver failed.
+verify :: proc(p: ^Program) -> (ok: bool) {
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {
+		fmt.eprintln("Cannot allocate memory")
+		return false
+	}
+	defer virtual.arena_destroy(&arena)
+
+	v := &Verifier{p = p, allocator = context.allocator}
+	v.solver = start_solver() or_return
+	defer stop_solver(v.solver)
+	v.steps = make([dynamic]Step)
+
+	for procedure in p.procs {
+		if procedure.failed || procedure.lit.body == nil || procedure.proof != nil && procedure.proof.trusted {
+			continue
+		}
+		v.procedure = procedure
+		v.stopped = false
+		clear(&v.steps)
+		reset_solver(v.solver)
+		for path_count := 1;; path_count += 1 {
+			v.state = {}
+			rewind_symbols(v.solver)
+			{
+				context.allocator = virtual.arena_allocator(&arena)
+				execute_path(v)
+				free_all(context.allocator)
+			}
+			if v.solver.failed {
+				return false
+			}
+			for len(v.steps) > 0 && !v.steps[len(v.steps) - 1].is_split {
+				pop(&v.steps)
+			}
+			if len(v.steps) == 0 || v.stopped {
+				break
+			}
+			v.steps[len(v.steps) - 1] = {answer = false}
+			if path_count == MAX_PATHS {
+				v.state = {}
+				stop_unsupported(v, procedure.lit.pos, "a procedure with more than %d paths", MAX_PATHS)
+				break
+			}
+		}
+	}
+	return true
+}
+
+execute_path :: proc(v: ^Verifier) -> (ok: bool) {
+	procedure := v.procedure
+	lit := procedure.lit
+	v.pos = lit.pos
+	check_params(v, procedure, lit.pos) or_return
+	v.params = make([]Value, len(procedure.params))
+	for param, i in procedure.params {
+		v.params[i] = make_value(v, param.type)
+		if param.name != "" {
+			append(&v.locals, Local{param.entity, v.params[i]})
+		}
+		if _, kind := resolve_type(v.p, param.type); kind == .Allocator {
+			append(&v.allocators, v.params[i].term)
+		}
+	}
+	for result in procedure.results {
+		if result.name != "" {
+			append(&v.locals, Local{result.entity, make_value(v, result.type, is_zero = true)})
+		}
+	}
+
+	contracts := procedure.proof.contracts if procedure.proof != nil else nil
+	scope := Scope{params = v.params}
+	for contract in contracts {
+		if contract.kind != .Ensures {
+			produce(v, &scope, contract.assertion) or_return
+		}
+	}
+	flow := exec_stmt(v, lit.body) or_return
+	if flow.kind != .Return {
+		v.pos = lit.body.end
+		v.pos.offset -= 1
+		v.pos.column -= 1
+		flow.results = named_results(v)
+	}
+	scope = {params = v.params, results = flow.results}
+	for contract in contracts {
+		if contract.kind != .Requires {
+			v.unfoldings = 0
+			scope.purpose = fmt.aprintf("`%s` ensures `%s`", procedure.name, assertion_text(contract.assertion))
+			consume(v, &scope, contract.assertion) or_return
+		}
+	}
+	return true
+}
+
+// Unnamed results are missing values.
+named_results :: proc(v: ^Verifier) -> []Value {
+	results := make([]Value, len(v.procedure.results))
+	for result, i in v.procedure.results {
+		results[i] = find_local(v, result.entity).value if result.name != "" else Value{term = OPAQUE}
+	}
+	return results
+}
+
+// The caller guarantees that memory of parameters is live, but it's verified only for memory given by contracts.
+check_params :: proc(v: ^Verifier, procedure: ^Procedure, pos: tokenizer.Pos) -> (ok: bool) {
+	is_mentioned :: proc(assertion: ^Assertion, param: int) -> bool {
+		#partial switch assertion.kind {
+		case .Owns:
+			value := assertion.values[0]
+			return value.root == .Param && value.index == param && len(value.steps) == 0
+		case .Predicate:
+			for value in assertion.values {
+				if value.root == .Param && value.index == param && len(value.steps) == 0 {
+					return true
+				}
+			}
+		case .In:
+			return true // the assertion itself will be refused
+		}
+		for part in assertion.parts {
+			if is_mentioned(part, param) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for param, i in procedure.params {
+		_, kind := resolve_type(v.p, param.type)
+		#partial switch kind {
+		case .Boolean, .Number, .Enum, .Allocator:
+			continue
+		case .Pointer:
+			found := false
+			if procedure.proof != nil {
+				for contract in procedure.proof.contracts {
+					found ||= contract.kind != .Ensures && is_mentioned(contract.assertion, i)
+				}
+			}
+			if found {
+				continue
+			}
+			stop_unsupported(v, pos, "pointer `%s` of `%s` without `owns` or a predicate", param.name, procedure.name)
+			return false
+		}
+		stop_unsupported(v, pos, "parameter `%s` of `%s` with type `%s`", param.name, procedure.name, param.type)
+		return false
+	}
+	return true
+}
+
+find_local :: proc(v: ^Verifier, entity: int) -> ^Local {
+	#reverse for &local in v.locals {
+		if local.entity == entity {
+			return &local
+		}
+	}
+	unreachable()
+}
+
+expr_text :: proc(v: ^Verifier, expr: ^ast.Expr) -> string {
+	return v.procedure.file.src[expr.pos.offset:expr.end.offset]
+}
+
+field_index :: proc(p: ^Program, struct_type, name: string) -> int {
+	for field, i in struct_fields(p, struct_type) {
+		if field.name == name {
+			return i
+		}
+	}
+	unreachable()
+}
+
+// Assigning can change the address or the representation, when the types differ.
+convert :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
+	if from == to || is_same_type(v.p, from, to) {
+		return value
+	}
+	_, from_kind := resolve_type(v.p, from)
+	_, to_kind := resolve_type(v.p, to)
+	if value.term != OPAQUE {
+		if strings.has_prefix(from, "untyped ") {
+			#partial switch to_kind {
+			case .Pointer, .Boolean, .Number, .Enum:
+				return value
+			}
+		}
+		if from_kind == .Pointer && to == "rawptr" {
+			return value
+		}
+	}
+	return make_value(v, to)
+}
+
+// Finds the block for an access. The program would crash if the pointer was `nil`.
+access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (block: ^Chunk, ok: bool) {
+	null := is_null(v, pointer)
+	if proves(v, null) {
+		return
+	}
+	assume(v, make_not(v.solver, null))
+	index := find_block(v, pointer, type)
+	if index < 0 {
+		fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr), explain_missing(v, pointer))
+		return
+	}
+	return &v.chunks[index], true
+}
+
+eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
+	s := v.solver
+	type := v.procedure.types[expr]
+	#partial switch e in expr.derived_expr {
+	case ^ast.Paren_Expr:
+		return eval(v, e.expr)
+
+	case ^ast.Ident:
+		entity := find_entity(v.p, v.procedure.file, e.pos.offset)
+		if kind := v.p.semantics.entities[entity].kind; kind == .Parameter || kind == .Variable {
+			return find_local(v, entity).value, true
+		}
+		return constant_value(v, entity, type), true
+
+	case ^ast.Basic_Lit:
+		if e.tok.kind == .Integer {
+			if number, is_parsed := strconv.parse_i128(e.tok.text); is_parsed {
+				return {term = make_integer(s, number)}, true
+			}
+		}
+		return make_value(v, type), true
+
+	case ^ast.Selector_Expr:
+		if e.expr not_in v.procedure.types {
+			return constant_value(v, find_entity(v.p, v.procedure.file, e.field.pos.offset), type), true
+		}
+		value = eval(v, e.expr) or_return
+		struct_type := v.procedure.types[e.expr]
+		if pointed := pointed_type(v.p, struct_type); pointed != "" {
+			struct_type = pointed
+			block := access(v, value.term, struct_type, expr) or_return
+			value = block.value
+		}
+		value = field_value(v, value, struct_type, e.field.name)
+		if value.term == OPAQUE && len(value.fields) == 0 {
+			value = make_value(v, type) // types of fields of large structures aren't exported
+		}
+		return value, true
+
+	case ^ast.Deref_Expr:
+		pointer := eval(v, e.expr) or_return
+		block := access(v, pointer.term, type, expr) or_return
+		return block.value, true
+
+	case ^ast.Unary_Expr:
+		value = eval(v, e.expr) or_return
+		if e.op.kind == .Not {
+			return {term = make_not(s, value.term)}, true
+		}
+		return make_value(v, type), true
+
+	case ^ast.Binary_Expr:
+		left := eval(v, e.left) or_return
+		if e.op.kind == .Cmp_And || e.op.kind == .Cmp_Or {
+			if decide(v, left.term) == (e.op.kind == .Cmp_Or) {
+				return {term = TRUE if e.op.kind == .Cmp_Or else FALSE}, true
+			}
+			return eval(v, e.right)
+		}
+		right := eval(v, e.right) or_return
+		for side in ([]^ast.Expr{e.left, e.right}) {
+			definition, kind := resolve_type(v.p, v.procedure.types[side])
+			switch definition {
+			case "f16", "f32", "f64", "untyped float":
+				return make_value(v, type), true // NaN isn't equal to itself
+			}
+			if kind == .String || kind == .Slice {
+				return make_value(v, type), true
+			}
+		}
+		if left.term == OPAQUE || right.term == OPAQUE {
+			return make_value(v, type), true
+		}
+		#partial switch e.op.kind {
+		case .Cmp_Eq:
+			return {term = make_equal(s, left.term, right.term)}, true
+		case .Not_Eq:
+			return {term = make_not(s, make_equal(s, left.term, right.term))}, true
+		case .Lt:
+			return {term = make_less(s, left.term, right.term)}, true
+		case .Gt:
+			return {term = make_less(s, right.term, left.term)}, true
+		case .Lt_Eq:
+			return {term = make_not(s, make_less(s, right.term, left.term))}, true
+		case .Gt_Eq:
+			return {term = make_not(s, make_less(s, left.term, right.term))}, true
+		}
+		return make_value(v, type), true
+
+	case ^ast.Call_Expr:
+		results := eval_call(v, e) or_return
+		return results[0] if len(results) > 0 else Value{term = OPAQUE}, true
+	}
+	unreachable()
+}
+
+constant_value :: proc(v: ^Verifier, entity: int, type: string) -> Value {
+	e := &v.p.semantics.entities[entity]
+	_, kind := resolve_type(v.p, type)
+	#partial switch kind {
+	case .Nil:
+		return {term = make_integer(v.solver, 0)}
+	case .Boolean:
+		if e.value == "true" || e.value == "false" {
+			return {term = TRUE if e.value == "true" else FALSE}
+		}
+	case .Number:
+		if number, ok := strconv.parse_i128(e.value); ok {
+			return {term = make_integer(v.solver, number)}
+		}
+	}
+	return make_value(v, type)
+}
+
+// Results of calls are spread when there are fewer expressions than expected values.
+eval_list :: proc(v: ^Verifier, exprs: []^ast.Expr, expected: int) -> (values: []Value, types: []string, ok: bool) {
+	value_list: [dynamic]Value
+	type_list: [dynamic]string
+	for expr in exprs {
+		call, is_call := ast.unparen_expr(expr).derived_expr.(^ast.Call_Expr)
+		if !is_call || len(exprs) == expected {
+			append(&value_list, eval(v, expr) or_return)
+			append(&type_list, v.procedure.types[expr])
+			continue
+		}
+		append(&value_list, ..(eval_call(v, call) or_return))
+		for result, i in v.procedure.calls[call].callee.results {
+			append(&type_list, v.procedure.types[expr] if i == 0 else result.type)
+		}
+	}
+	return value_list[:], type_list[:], true
+}
+
+eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: bool) {
+	call := v.procedure.calls[expr]
+	callee := call.callee
+	if callee.builtin == .None {
+		check_params(v, callee, expr.pos) or_return
+	}
+	args := make([]Value, len(callee.params))
+	for arg in expr.args { // evaluated in this order, even when they are named
+		value := arg
+		if named, is_named := arg.derived_expr.(^ast.Field_Value); is_named {
+			value = named.value
+		}
+		index, _ := slice.linear_search(call.args, value)
+		param_type := callee.params[index].type
+		if callee.builtin == .New && index == 0 {
+			continue
+		}
+		args[index] = eval(v, value) or_return
+		if callee.builtin == .None {
+			args[index] = convert(v, args[index], v.procedure.types[value], param_type)
+		}
+	}
+	for param, i in callee.params {
+		if _, kind := resolve_type(v.p, param.type); kind == .Allocator {
+			is_usable := false
+			for allocator in v.allocators {
+				is_usable ||= proves(v, make_equal(v.solver, allocator, args[i].term))
+			}
+			if !is_usable {
+				stop_unsupported(v, call.args[i].pos, "allocator `%s`, which isn't a parameter,",
+				                 expr_text(v, call.args[i]))
+				return
+			}
+		}
+	}
+	results = make([]Value, len(callee.results))
+	for result, i in callee.results {
+		results[i] = make_value(v, result.type)
+	}
+
+	switch callee.builtin {
+	case .New:
+		type := pointed_type(v.p, v.procedure.types[expr])
+		pointer := make_symbol(v.solver, .Int)
+		results[0] = {term = pointer}
+		if !decide(v, is_null(v, pointer)) {
+			block := Chunk{kind = .Block, pos = expr.pos, pointer = pointer, allocator = args[1].term, type = type}
+			block.value = make_value(v, type, is_zero = true)
+			add_block(v, block)
+		}
+
+	case .Free:
+		pointer, allocator := args[0].term, args[1].term
+		if pointer == OPAQUE {
+			stop_unsupported(v, expr.pos, "`%s`", expr_text(v, expr))
+			return
+		}
+		if decide(v, is_null(v, pointer)) {
+			break
+		}
+		wanted := describe_chunk(v, {kind = .Block, pointer = pointer, allocator = allocator})
+		index := find_block(v, pointer, "")
+		if index < 0 {
+			fail(v, expr.pos, "`%s` needs `%s`, which isn't proved%s", expr_text(v, expr), wanted,
+			     explain_missing(v, pointer))
+			return
+		}
+		if !proves(v, make_equal(v.solver, v.chunks[index].allocator, allocator)) {
+			fail(v, expr.pos, "`%s` needs `%s`, but only `%s` is proved", expr_text(v, expr), wanted,
+			     describe_chunk(v, v.chunks[index]))
+			return
+		}
+		lose_chunk(v, index, fmt.aprintf("`%s`", expr_text(v, expr)))
+
+	case .Free_All:
+		stop_unsupported(v, expr.pos, "`free_all`")
+		return
+
+	case .None:
+		scope := Scope{params = args}
+		v.pos = expr.pos
+		for contract in callee.proof.contracts {
+			if contract.kind != .Ensures {
+				v.unfoldings = 0
+				scope.purpose = fmt.aprintf("`%s` requires `%s`", callee.name, assertion_text(contract.assertion))
+				consume(v, &scope, contract.assertion) or_return
+			}
+		}
+		scope = {params = args, results = results}
+		for contract in callee.proof.contracts {
+			if contract.kind != .Requires {
+				produce(v, &scope, contract.assertion) or_return
+			}
+		}
+	}
+	return results, true
+}
+
+eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
+	#partial switch e in expr.derived_expr {
+	case ^ast.Paren_Expr:
+		return eval_place(v, e.expr)
+	case ^ast.Ident:
+		if e.name == "_" {
+			return {}, true
+		}
+		return {entity = find_entity(v.p, v.procedure.file, e.pos.offset), expr = expr}, true
+	case ^ast.Deref_Expr:
+		pointer := eval(v, e.expr) or_return
+		return {entity = -1, pointer = pointer.term, type = v.procedure.types[expr], expr = expr}, true
+	case ^ast.Selector_Expr:
+		struct_type := v.procedure.types[e.expr]
+		if pointed := pointed_type(v.p, struct_type); pointed != "" {
+			pointer := eval(v, e.expr) or_return
+			place = {entity = -1, pointer = pointer.term, type = pointed}
+			struct_type = pointed
+		} else {
+			place = eval_place(v, e.expr) or_return
+		}
+		fields := slice.clone_to_dynamic(place.fields)
+		append(&fields, field_index(v.p, struct_type, e.field.name))
+		place.fields, place.expr = fields[:], expr
+		return place, true
+	}
+	unreachable()
+}
+
+store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
+	replace :: proc(old: Value, fields: []int, value: Value) -> Value {
+		if len(fields) == 0 {
+			return value
+		}
+		if fields[0] >= len(old.fields) {
+			return old // nothing is known about it, so nothing changes
+		}
+		new_value := Value{OPAQUE, slice.clone(old.fields)}
+		new_value.fields[fields[0]] = replace(old.fields[fields[0]], fields[1:], value)
+		return new_value
+	}
+
+	if place.expr == nil {
+		return true
+	}
+	target: ^Value
+	if place.entity >= 0 {
+		target = &find_local(v, place.entity).value
+	} else {
+		block := access(v, place.pointer, place.type, place.expr) or_return
+		target = &block.value
+	}
+	target^ = replace(target^, place.fields, value)
+	return true
+}
+
+exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
+	if stmt == nil {
+		return {}, true
+	}
+	v.pos = stmt.pos
+	v.unfoldings = 0
+	visible := len(v.locals)
+	#partial switch s in stmt.derived_stmt {
+	case ^ast.Empty_Stmt:
+
+	case ^ast.Block_Stmt:
+		for inner in s.stmts {
+			flow = exec_stmt(v, inner) or_return
+			if flow.kind != .Next {
+				break
+			}
+		}
+
+	case ^ast.Expr_Stmt:
+		eval(v, s.expr) or_return
+
+	case ^ast.Value_Decl:
+		if !s.is_mutable {
+			return {}, true
+		}
+		values, types := eval_list(v, s.values, len(s.names)) or_return
+		for name, i in s.names {
+			ident := name.derived_expr.(^ast.Ident)
+			if ident.name == "_" {
+				continue
+			}
+			entity := find_entity(v.p, v.procedure.file, ident.pos.offset, is_definition = true)
+			type := v.p.semantics.types[v.p.semantics.entities[entity].type]
+			value := convert(v, values[i], types[i], type) if len(values) > 0 else make_value(v, type, is_zero = true)
+			append(&v.locals, Local{entity, value})
+		}
+
+	case ^ast.Assign_Stmt:
+		// The compiler finds addresses first, then it evaluates the right side and stores the values at the end.
+		places := make([]Place, len(s.lhs))
+		for lhs, i in s.lhs {
+			places[i] = eval_place(v, lhs) or_return
+			if s.op.kind != .Eq {
+				eval(v, lhs) or_return
+			}
+		}
+		values, types := eval_list(v, s.rhs, len(s.lhs)) or_return
+		for place, i in places {
+			if place.expr == nil {
+				continue
+			}
+			type := v.procedure.types[place.expr]
+			value := convert(v, values[i], types[i], type) if s.op.kind == .Eq else make_value(v, type)
+			store(v, place, value) or_return
+		}
+
+	case ^ast.If_Stmt:
+		exec_stmt(v, s.init) or_return
+		condition := eval(v, s.cond) or_return
+		flow = exec_stmt(v, s.body if decide(v, condition.term) else s.else_stmt) or_return
+
+	case ^ast.For_Stmt:
+		exec_stmt(v, s.init) or_return
+		flow = exec_loop(v, s) or_return
+
+	case ^ast.Range_Stmt:
+		stop_unsupported(v, s.pos, "`for in`")
+		return
+
+	case ^ast.Return_Stmt:
+		if len(s.results) == 0 {
+			return {kind = .Return, results = named_results(v)}, true
+		}
+		values, types := eval_list(v, s.results, len(v.procedure.results)) or_return
+		for &value, i in values {
+			value = convert(v, value, types[i], v.procedure.results[i].type)
+		}
+		v.pos = s.pos
+		return {kind = .Return, results = values}, true
+
+	case ^ast.Branch_Stmt:
+		flow.kind = .Break if s.tok.kind == .Break else .Continue
+		if s.label != nil {
+			flow.label = s.label.derived_expr.(^ast.Ident).name
+		}
+
+	case:
+		unreachable()
+	}
+	if _, is_decl := stmt.derived_stmt.(^ast.Value_Decl); !is_decl && flow.kind != .Return {
+		resize(&v.locals, visible) // after `return` they are useful for messages
+	}
+	return flow, true
+}
+
+// Executes one iteration which represents all of them, or continues after the loop.
+exec_loop :: proc(v: ^Verifier, stmt: ^ast.For_Stmt) -> (flow: Flow, ok: bool) {
+	loop: ^Loop
+	for &l in v.procedure.loops {
+		if l.stmt == stmt {
+			loop = &l
+		}
+	}
+	invariants := loop.proof.invariants if loop.proof != nil else nil
+	consume_invariants :: proc(v: ^Verifier, invariants: []^Assertion, place: string) -> (ok: bool) {
+		scope := Scope{params = v.params, results = named_results(v)}
+		for invariant in invariants {
+			v.unfoldings = 0
+			scope.purpose = fmt.aprintf("invariant `%s` must hold %s", assertion_text(invariant), place)
+			consume(v, &scope, invariant) or_return
+		}
+		return true
+	}
+
+	v.pos = stmt.pos
+	consume_invariants(v, invariants, "before the loop") or_return
+
+	// The body can use only memory from the invariants, because other iterations could have lost the rest.
+	hidden := len(v.hidden)
+	append(&v.hidden, ..v.chunks[:])
+	clear(&v.chunks)
+
+	Finder :: struct {
+		v:        ^Verifier,
+		entities: [dynamic]int,
+	}
+	finder := Finder{v = v}
+	visitor := ast.Visitor {
+		visit = proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			if node == nil {
+				return nil
+			}
+			finder := (^Finder)(visitor.data)
+			#partial switch n in node.derived {
+			case ^ast.Proc_Lit:
+				return nil
+			case ^ast.Assign_Stmt:
+				for lhs in n.lhs {
+					expr := lhs
+					find_root: for {
+						#partial switch e in expr.derived_expr {
+						case ^ast.Paren_Expr:
+							expr = e.expr
+						case ^ast.Selector_Expr:
+							if pointed_type(finder.v.p, finder.v.procedure.types[e.expr]) != "" {
+								break find_root
+							}
+							expr = e.expr
+						case ^ast.Ident:
+							append(&finder.entities, find_entity(finder.v.p, finder.v.procedure.file, e.pos.offset))
+							break find_root
+						case:
+							break find_root
+						}
+					}
+				}
+			}
+			return visitor
+		},
+		data = &finder,
+	}
+	ast.walk(&visitor, stmt.body)
+	if stmt.post != nil {
+		ast.walk(&visitor, stmt.post)
+	}
+	for &local in v.locals {
+		if slice.contains(finder.entities[:], local.entity) {
+			entity := v.p.semantics.entities[local.entity]
+			local.value = make_value(v, v.p.semantics.types[entity.type])
+		}
+	}
+
+	scope := Scope{params = v.params, results = named_results(v)}
+	for invariant in invariants {
+		produce(v, &scope, invariant) or_return
+	}
+	is_entered := true
+	if stmt.cond != nil {
+		v.unfoldings = 0
+		condition := eval(v, stmt.cond) or_return
+		is_entered = decide(v, condition.term)
+	}
+	if is_entered {
+		flow = exec_stmt(v, stmt.body) or_return
+		is_own := flow.label == "" || flow.label == loop.label
+		if flow.kind == .Next || flow.kind == .Continue && is_own {
+			exec_stmt(v, stmt.post) or_return
+			v.pos = stmt.pos
+			consume_invariants(v, invariants, "after each iteration") or_return
+			return {}, false
+		}
+		if flow.kind == .Break && is_own {
+			flow = {}
+		}
+	}
+	append(&v.chunks, ..v.hidden[hidden:])
+	resize(&v.hidden, hidden)
+	return flow, true
+}

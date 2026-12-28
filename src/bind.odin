@@ -56,6 +56,7 @@ Names :: struct {
 	params:      []Variable,
 	results:     []Variable,
 	has_results: bool, // otherwise they aren't known yet
+	in_loop:     bool, // unnamed results aren't known yet
 	locals:      []Variable, // later ones hide earlier ones, `entity` is -1 when it has no value outside of the loop's body
 	predicate:   ^Predicate, // the one whose body it is, or nil
 	is_guarded:  bool, // memory owned by `predicate` precedes
@@ -80,6 +81,10 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			}
 			if len(names.results) != 1 {
 				report(p, .Error, path.pos, "`return` needs exactly one result, there are %d", len(names.results))
+				return
+			}
+			if names.in_loop && names.results[0].name == "" {
+				report(p, .Error, path.pos, "`return` isn't known in the loop yet")
 				return
 			}
 			path.root, type = .Result, names.results[0].type
@@ -720,6 +725,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				params      = b.procedure.params,
 				results     = b.procedure.results,
 				has_results = true,
+				in_loop     = true,
 				locals      = visible[:],
 			}
 			for invariant in loop.proof.invariants {

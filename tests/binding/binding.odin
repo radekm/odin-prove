@@ -55,6 +55,11 @@ two_results :: proc() -> (int, int) {
 	return 1, 2
 }
 
+unnamed_result :: proc(first: ^Other) -> ^Other {
+	for {
+	}
+}
+
 trusted_one :: proc(o: ^Other, a: Allocator) {
 	when ODIN_DEBUG {
 	}

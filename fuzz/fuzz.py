@@ -1,0 +1,417 @@
+#!/usr/bin/env python3
+"""
+Generates random procedures with contracts, verifies them and runs those which were accepted. The allocator puts each
+block to its own page and protects it after it's freed, so a crash or a wrong free is a bug in the verifier.
+
+It runs in rounds, each one can call only procedures accepted in the previous ones. Everything is in `fuzz/` next to
+the prover and it's kept only when a bug is found.
+
+Modes:
+  general  all statements and assertions
+  focused  live parameters and predicates, slow
+  tiny     short procedures which read, create and pass memory, it finds most bugs
+"""
+import argparse,random,sys,os,subprocess,re,shutil
+ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
+ap.add_argument('seed',type=int)
+ap.add_argument('--mode',choices=['general','focused','tiny'],default='tiny')
+ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
+ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
+ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
+opt=ap.parse_args()
+seed=opt.seed; mode=opt.mode; prover=os.path.abspath(opt.prover)
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12)}[mode] # procedures in a round
+R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{mode}_{seed}'
+shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
+HEAD='''package fz
+import "base:runtime"
+import "core:strings"
+Allocator :: runtime.Allocator
+Node :: struct { next: ^Node, other: ^Node, name: string, names: []string, value: int }
+Pair :: struct { n: ^Node, s: string, x: []string, value: int }
+make_names :: proc(a: Allocator) -> []string {
+	xs, _ := make([]string, 3, a)
+	if len(xs) == 3 { xs[0], _ = strings.clone("p", a); xs[1] = "lit"; xs[2], _ = strings.clone("r", a) }
+	return xs
+}
+make_one :: proc(a: Allocator) -> []string {
+	xs, _ := make([]string, 1, a)
+	if len(xs) == 1 { xs[0] = "one" }
+	return xs
+}
+'''
+def ch(*xs): return R.choice(xs)
+def clause(f,t,name):
+    c=R.random()
+    e={'N':'nil','S':'""','X':'nil'}[t]
+    if c<(.12 if mode=='general' else .35): return None
+    if c<.4: return f'n.{f} == {e}'
+    if c<.55: return f'n.{f} in a'
+    if t=='N' and c<.85 and (mode!='tiny' or f=='next'): return f'{name}(n.{f}, a)'
+    if t!='N' and c<.85: return f'(n.{f} == {e} or owns n.{f} from a)' if t=='S' else f'n.{f} == {e}'
+    return f'(n.{f} == {e} or owns n.{f} from a)' if t!='X' else f'n.{f} in a'
+preds=[]
+for i in range(4):
+    nm=f'q{i}'
+    cs=[clause(f,t,nm) for f,t in (('next','N'),('other','N'),('name','S'),('names','X'))]
+    preds.append(f'predicate {nm}(n: ^Node, a: Allocator):\n    n == nil or ({" and ".join(["owns n from a"]+[c for c in cs if c])})\n')
+TY={'N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node'}
+class P: pass
+procs=[]
+def mem(path,t,al,strong):
+    e={'N':'nil','S':'""','X':'nil'}[t]
+    c=[f'{path} in {al}']*3
+    if t=='N': c+=[f'{path} == nil or owns {path} from {al}',f'q{R.randrange(4)}({path}, {al})',f'q{R.randrange(4)}({path}, {al})',f'owns {path} from {al}']
+    if t=='S': c+=[f'{path} == "" or owns {path} from {al}']*2
+    return R.choice(c)
+def BYI(i): return next(q for q in procs if q.i==i)
+def gen(i):
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]
+    driver=R.random()<(.15 if i<NP*4 else .6)
+    if not driver:
+        for j in range(R.randint(1,3)): p.params.append((f'p{j}',R.choice('NNNSSXXP')))
+    p.arena={}
+    for al in 'ab':
+        c=R.random()
+        k='borrows' if c<(.7 if driver else .25) else 'requires' if c<(.8 if driver else .33) else None
+        if k: p.arena[al]=k
+    for n,t in p.params:
+        if t=='P':
+            for f,ft in (('n','N'),('s','S'),('x','X')):
+                if R.random()<.4: p.req.append(mem(f'{n}.{f}',ft,ch('a','b'),0))
+        elif R.random()<.55:
+            p.req.append(mem(n,t,ch('a','b'),0))
+    p.ret=None if driver else R.choice([None,'N','S','X'])
+    if p.ret and R.random()<.9: p.ens.append(mem('return',p.ret,ch('a','b'),0))
+    p.loops=[]; p.n=0
+    env=[(n,t) for n,t in p.params]
+    p.lines=[]
+    def var(t,env):
+        c=[n for n,tt in env if tt==t]
+        for n,tt in env:
+            if tt=='P': c+= [n+{'N':'.n','S':'.s','X':'.x'}.get(t,'.?')] if t!='P' else []
+        return R.choice(c) if c else None
+    def field(env,f):
+        v=var('N',env); return f'{v}.{f}' if v else None
+    def callx(env,t,ind):
+        c=[q for q in procs if q.ret==t]
+        if not c: return None
+        c2=[q for q in c if q.params]; q=R.choice(c2 if c2 and R.random()<.85 else c); args=[]
+        for _,pt in q.params:
+            if pt=='X' and R.random()<.25 : args.append('{'+(var('S',env) or '"l"')+', "k"}'); continue
+            v=var(pt,env)
+            if v is None:
+                if pt=='P': return None
+                v={'N':'nil','S':'"lit"','X':'nil'}[pt]
+            args.append(v)
+        al=ch(('a','b'),('a','b'),('a','b'),('b','a'))
+        p.calls.add(q.i)
+        return f'f{q.i}({", ".join(args+["k",al[0],al[1]])})'
+    def expr(env,t):
+        for _ in range(9):
+            c=R.random(); e=None
+            if t=='N': e= f'new(Node, {ch("a","b")})' if c<.35 else var('N',env) if c<.55 else field(env,ch('next','other')) if c<.75 else callx(env,t,0) if c<.95 else 'nil'
+            if t=='S': e= var('S',env) if c<.2 else field(env,'name') if c<.35 else f'strings.clone({var("S",env) or chr(34)+"c"+chr(34)}, {ch("a","b")})' if c<.6 else f'strings.concatenate({{{var("S",env) or chr(34)+"d"+chr(34)}, {field(env,"name") or chr(34)+"e"+chr(34)}}}, {ch("a","b")})' if c<.7 else callx(env,t,0) if c<.85 else ch('""','"lit"')
+            if t=='X': e= var('X',env) if c<.25 else field(env,'names') if c<.4 else f'{ch("make_names","make_one")}({ch("a","b")})' if c<.75 else callx(env,t,0) if c<.93 else 'nil'
+            if e: return e
+        return {'N':'nil','S':'""','X':'nil'}[t]
+    def cond(env):
+        c=R.random(); v=None
+        if c<.35:
+            v=var('N',env); 
+            if v: return f'{v} {ch("!=","!=","==")} nil'
+        if c<.5:
+            v=var('S',env)
+            if v: return f'{v} {ch("!=","==")} ""'
+        if c<.6:
+            v=var('X',env)
+            if v: return f'{v} {ch("!=","==")} nil'
+        if c<.75:
+            v=field(env,'value')
+            if v: return f'{v} {ch("!=","==","<")} {R.randrange(3)}'
+        return f'k {ch("<",">","==")} {R.randrange(6)}'
+    def block(env,ind,depth,n):
+        env=list(env); t='\t'*ind
+        for _ in range(n):
+            c=R.random()
+            if c<.27:
+                ty=R.choice('NNSSX'); p.n+=1; nm=f'v{p.n}'
+                p.lines.append(f'{t}{nm}: {TY[ty]} = {expr(env,ty)}'); p.lines.append(f'{t}_ = {nm}'); env.append((nm,ty))
+                if ty=='N' and R.random()<.5: p.lines.append(f'{t}if {nm} == nil {{ return{RET} }}')
+            elif c<.30:
+                p.n+=1; nm=f'v{p.n}'; p.lines.append(f'{t}{nm}: Pair; _ = {nm}'); env.append((nm,'P'))
+                for f,ty in (('n','N'),('s','S'),('x','X')):
+                    if R.random()<.7: p.lines.append(f'{t}{nm}.{f} = {expr(env[:-1],ty)}')
+            elif c<.38:
+                ty=R.choice('NSX'); v=[n for n,tt in env if tt==ty and n[0]=='v']
+                if v: p.lines.append(f'{t}{R.choice(v)} = {expr(env,ty)}')
+            elif c<.52:
+                f,ty=ch(('next','N'),('other','N'),('name','S'),('names','X')); l=field(env,f)
+                if l: p.lines.append(f'{t}{l} = {expr(env,ty)}')
+            elif c<.58:
+                l=field(env,'value')
+                if l: p.lines.append(f'{t}{l} {ch("=","+=")} {R.randrange(3)}')
+            elif c<.66:
+                v=var('N',env)
+                if v: p.lines.append(f'{t}free({v}, {ch("a","b")})')
+            elif c<.70:
+                p.lines.append(f'{t}free_all({ch("a","b")})')
+            elif c<.72:
+                l,r=var('N',env),var('N',env)
+                if l: p.lines.append(f'{t}{l}^ = {r}^')
+            elif c<.84:
+                e=callx(env,R.choice([None,None,'N','S','X']),0) or callx(env,None,0)
+                if e: 
+                    p.lines.append(f'{t}{"" if BYI(int(e[1:e.index("(")])).ret is None else "_ = "}{e}')
+            elif c<.9 and depth<2:
+                p.lines.append(f'{t}if {cond(env)} {{'); block(env,ind+1,depth+1,R.randint(1,2))
+                if R.random()<.3: p.lines.append(f'{t}}} else {{'); block(env,ind+1,depth+1,1)
+                p.lines.append(f'{t}}}')
+            elif depth<2:
+                inv=[]
+                for al in 'ab':
+                    if al in p.arena and R.random()<.5: inv.append(f'arena({al})')
+                for nm,ty in env:
+                    if ty!='P' and R.random()<.45: inv.append(mem(nm,ty,ch('a','b'),0))
+                p.loops.append(inv)
+                p.n+=1
+                if R.random()<.7:
+                    x=expr(env,'X'); 
+                    if x=='nil': x=var('X',env) or 'make_names(a)'
+                    p.lines.append(f'{t}for v{p.n} in {x} {{'); e2=env+[(f'v{p.n}e','S')]
+                    p.lines[-1]=p.lines[-1].replace(f'v{p.n} in',f'v{p.n}e in')
+                    p.lines.append(f'{t}\t_ = strings.clone(v{p.n}e, {ch("a","b")})')
+                    e2=[(n.replace('e','e'),ty) for n,ty in e2]
+                    e2[-1]=(f'v{p.n}e','S'); ro=e2
+                else:
+                    p.lines.append(f'{t}for v{p.n} := 0; v{p.n} < 3; v{p.n} += 1 {{'); ro=env
+                block(ro,ind+1,depth+1,R.randint(1,3))
+                if R.random()<.15: p.lines.append(f'{t}\tif {cond(env)} {{ {ch("break","continue")} }}')
+                p.lines.append(f'{t}}}')
+        # touch something
+        v=var(R.choice('NS'),env)
+        if v and R.random()<.7:
+            isn=[ty for n,ty in env if n==v]==['N'] or v.endswith('.n')
+            p.lines.append(f'{t}{v}.value += 1' if isn else f'{t}_ = strings.clone({v}, {ch("a","b")})')
+        return env
+    RET='' if p.ret is None else {'N':' nil','S':' ""','X':' nil'}[p.ret]
+    env=block(env,1,0,R.randint(2,6))
+    if p.ret: p.lines.append(f'\treturn {expr(env,p.ret)}')
+    return p
+
+def gen_focused(i):
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None
+    L=p.lines.append
+    kind=ch('A','A','B','B','C','C','C','C') if i>=NP*5 else ch('A','B')
+    p.kind=kind
+    def val(vs,t,al):
+        v=R.choice(vs) if vs else None
+        if t=='N': return ch(f'new(Node, {al})',f'new(Node, {al})','nil',v or 'nil',v or 'nil',f'{v}.next' if v else 'nil',f'{v}.other' if v else 'nil')
+        if t=='S': return ch(f'strings.clone("c", {al})',f'strings.clone("c", {al})','"lit"','""',f'{v}.name' if v else '""')
+        return ch(f'make_names({al})',f'make_one({al})',f'make_one({al})','nil',f'{v}.names' if v else 'nil')
+    def read(v,t='\t'):
+        c=R.randrange(6)
+        if c<3:
+            f=ch('next','other'); p.n+=1
+            L(f'{t}if r{p.n} := {v}.{f}; r{p.n} != nil {{'); L(f'{t}\tr{p.n}.value += 1')
+            if R.random()<.5: L(f'{t}\t_ = strings.clone(r{p.n}.name, a)')
+            L(f'{t}}}')
+        elif c<4: L(f'{t}_ = strings.clone({v}.name, a)')
+        else: loop(v+'.names',v,t)
+    def loop(xs,v,t):
+        p.n+=1; x=f'e{p.n}'; inv=[]
+        if 'a' in p.arena and R.random()<.5: inv.append('arena(a)')
+        for w in vs:
+            if R.random()<.35: inv.append(mem(w,'N','a',0))
+        p.loops.append(inv)
+        L(f'{t}for {x} in {xs} {{'); L(f'{t}\t_ = strings.clone({x}, a)')
+        c=R.random()
+        if c<.35 and xs!='p1': L(f'{t}\t{xs} = {val(vs,"X","a")}')
+        elif c<.5: L(f'{t}\t{R.choice(vs)}.names = {val(vs,"X","a")}')
+        elif c<.6: L(f'{t}\tfree_all(a)')
+        elif c<.7 and callee('A'): call(t+'\t')
+        L(f'{t}}}')
+    def callee(k,n=8):
+        c=[q for q in procs if q.kind==k][-n:]
+        return R.choice(c) if c else None
+    def call(t='\t'):
+        q=callee('A')
+        if not q: return
+        args=[]
+        for _,pt in q.params:
+            v=R.choice(vs)
+            args.append(v if pt=='N' else ch('{'+f'{v}.name, "k"'+'}','{'+f'{v}.name, "k"'+'}',f'{v}.names') if pt=='X' else ch(f'{v}.name',*(ss or ['"z"'])))
+        p.calls.add(q.i); L(f'{t}f{q.i}({", ".join(args+["k","a","b"])})')
+    vs=[]; ss=[]
+    if kind=='A':
+        p.params=[('p0','N')]+([('p1',ch('N','X','S'))] if R.random()<.6 else [])
+        vs=[n for n,t in p.params if t=='N']; 
+        if R.random()<.12: p.req.append(mem('p0','N','a',0))
+        if R.random()<.12: p.arena['a']=ch('borrows','requires')
+        for v in vs: L(f'\tif {v} == nil {{ return }}')
+        for n,t in p.params:
+            if t=='S': L(f'\t_ = strings.clone({n}, a)')
+            if t=='X': loop(n,vs[0],'\t')
+        for _ in range(R.randint(1,3)):
+            c=R.random(); v=R.choice(vs)
+            if c<.6: read(v)
+            elif c<.7: L(f'\t{v}.value = {R.randrange(3)}')
+            elif c<.9:
+                f,ty=ch(('next','N'),('other','N'),('name','S'),('names','X')); L(f'\t{v}.{f} = {val(vs,ty,"a")}')
+            elif c<.95: L(f'\tfree({v}, a)')
+            elif i>=NP*2: call()
+        return p
+    # B and C
+    if kind=='B': p.ret='N'
+    elif R.random()<.8: p.arena['a']='borrows'
+    for j in range(R.randint(1,3)):
+        n=f'n{j}'; q=callee('B') if kind=='C' else None
+        if q and R.random()<.6: p.calls.add(q.i); L(f'\t{n} := f{q.i}(k, a, b)')
+        else: L(f'\t{n} := new(Node, a)')
+        L(f'\tif {n} == nil {{ return{" nil" if kind=="B" else ""} }}')
+        vs.append(n)
+    if R.random()<.4: L('\tst := strings.clone("s", a)'); ss.append('st')
+    for _ in range(R.randint(2,6)):
+        c=R.random(); v=R.choice(vs)
+        if c<.3:
+            f,ty=ch(('next','N'),('other','N'),('other','N'),('name','S'),('names','X')); L(f'\t{v}.{f} = {val(vs,ty,"a")}')
+        elif c<.42: L(f'\tfree({v if R.random()<.8 else v+".other"}, a)')
+        elif c<.47: L('\tfree_all(a)')
+        elif c<.8: call()
+        elif c<.85:
+            m=R.randrange(3); L(f'\t{v}.value = {m}'); call(); L(f'\tif {v}.value {ch("==","!=")} {m} {{ free({ch(v,v,v+".other")}, a) }}')
+        elif c<.95: read(v)
+        else: p.n+=1; L(f'\tx{p.n} := {v}.names'); loop(f'x{p.n}',v,'\t')
+    if kind=='B':
+        L(f'\treturn {vs[0]}')
+        if R.random()<.95: p.ens.append(ch(*[f'q{j}(return, a)' for j in range(4)],*[f'q{j}(return, a)' for j in range(4)],'owns return from a','return == nil or owns return from a','return in a','return in a'))
+    return p
+
+def gen_tiny(i):
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None
+    L=lambda x: p.lines.append(chr(9)+x)
+    F=['next','other','other','name','names']
+    def pool(k): return [q for q in procs if q.kind==k]
+    kind='A' if i<2*NP else 'B' if i<4*NP else 'C'; p.kind=kind
+    def val(f,vs,al='a'):
+        v=R.choice(vs)
+        if f in('next','other'): return ch('nil',f'new(Node, {al})',v,v,f'{v}.next',f'{v}.other',f'{v}.other')
+        if f=='name': return ch('""','"l"',f'strings.clone("c", {al})',f'{v}.name')
+        return ch('nil',f'make_one({al})',f'make_one({al})',f'make_names({al})',f'{v}.names')
+    def read(v,f):
+        p.n+=1
+        if f in ('next','other'): L(f'if r{p.n} := {v}.{f}; r{p.n} != nil {{ r{p.n}.value += 1 }}')
+        elif f=='name': L(f'_ = strings.clone({v}.name, b)')
+        else: loop(f'{v}.names',[v],0)
+    def loop(xs,vs,change):
+        p.n+=1; p.loops.append(['arena(a)'] if p.arena and R.random()<.4 else [])
+        L(f'for e{p.n} in {xs} {{'); L(f'{chr(9)}_ = strings.clone(e{p.n}, b)')
+        if change and R.random()<.6: L(f'{chr(9)}{xs} = {val("names",vs)}')
+        elif change and R.random()<.3: L(f'{chr(9)}free_all(a)')
+        elif change and R.random()<.5: call(vs)
+        L('}')
+    def call(vs):
+        c=pool('A')
+        if not c: return
+        q=R.choice(c); p.calls.add(q.i); args=[]
+        for _,t in q.params:
+            v=R.choice(vs); args.append((R.choice(vs) if len(args)==0 or R.random()<.3 else args[0].rstrip('^')) if t=='N' and q.params[0][1]=='V' else v+'^' if t=='V' else v if t=='N' else ch(f'{{{v}.name, "k"}}',f'{{{v}.name}}',f'{v}.names') if t=='X' else f'{v}.name')
+        L(f'f{q.i}({", ".join(args+["k","a","b"])})')
+    if kind=='A':
+        p.params=[('p0','N')]; vs=['p0']
+        c=R.random()
+        if c<.3: p.params.append(('p1','N')); vs.append('p1'); p.req.append(ch('p1 in a','p1 in a','p1 == nil or owns p1 from a')); 
+        elif c<.4: p.params=[('p0','X')]; vs=[]
+        elif c<.5: p.params=[('p0','S')]; vs=[]
+        if R.random()<.35:
+            p.params=[('p0','V'),('p1','N')]; p.req=[ch('p1 == nil or owns p1 from a','owns p1 from a','p1 in a')]
+            L(ch('free(p1, a)','free(p1, a)','if p1 != nil { p1.next = nil }','if p1 != nil { p1.names = nil }'))
+            for _ in range(R.randint(1,3)): read('p0',R.choice(F))
+            return p
+        if R.random()<.15: p.arena['a']='borrows'
+        if not vs:
+            L('_ = strings.clone(p0, b)') if p.params[0][1]=='S' else loop('p0',['p0'],0); return p
+        for v in vs: L(f'if {v} == nil {{ return }}')
+        c=R.random(); v=R.choice(vs)
+        if c<.5: read(v,R.choice(F))
+        elif c<.6: L(f'{v}.value = {R.randrange(3)}')
+        elif c<.9: f=R.choice(F); L(f'{vs[-1] if R.random()<.7 else v}.{f} = {val(f,vs)}')
+        else: L(ch(f'free({v}, a)','free_all(a)'))
+        return p
+    p.ret='N' if kind=='B' else None
+    if kind=='C' : p.arena['a']='borrows'
+    vs=[]
+    for j in range(R.randint(1,3)):
+        n=f'n{j}'; q=R.choice(pool('B')) if kind=='C' and pool('B') and R.random()<.5 else None
+        if q: p.calls.add(q.i)
+        L(f'{n} := '+(f'f{q.i}(k, a, b)' if q else 'new(Node, a)')); L(f'if {n} == nil {{ return{" nil" if p.ret else ""} }}'); vs.append(n)
+    for _ in range(R.randint(1,3)):
+        f=R.choice(F); L(f'{vs[0] if R.random()<.7 else R.choice(vs)}.{f} = {val(f,vs)}')
+    if kind=='B':
+        if R.random()<.5: L(f'free({ch(vs[-1],"n0.other")}, a)')
+        L('return n0'); p.ens.append(ch('q0(return, a)','q1(return, a)','q2(return, a)','q3(return, a)','owns return from a','owns return from a','return in a')); return p
+    def step():
+        c=R.random(); v=R.choice(vs)
+        if c<.4: call(vs)
+        elif c<.6: L(ch(f'free({v}, a)',f'free({v}, a)',f'free({v}.other, a)',f'free({v}.next, a)','free_all(a)'))
+        elif c<.75: read(v,R.choice(F))
+        elif c<.82: L(f'{v}.value = 1'); call(vs); L(f'if {v}.value != 1 {{ free({v}, a) }}'); L(f'{v}.value += 1')
+        elif c<.9: p.n+=1; L(f'x{p.n} := make_names(a)'); loop(f'x{p.n}',vs,1)
+        else: f=R.choice(F); L(f'{v}.{f} = {val(f,vs)}')
+    for _ in range(R.randint(1,4)): step()
+    read(R.choice(vs),R.choice(F))
+    return p
+def fix(p):  # loop variables can't be assigned
+    ro=set(re.findall(r'(v\d+e) in',"\n".join(p.lines)))
+    p.lines=[l for l in p.lines if not any(l.strip().startswith(r+' =') for r in ro)]
+def src(p):
+    ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params)
+    return f'f{p.i} :: proc({ps}k: int, a, b: Allocator){" -> "+TY[p.ret] if p.ret else ""} {{\n'+'\n'.join(p.lines)+'\n}\n'
+def proof(p):
+    s=f'proc f{p.i}:\n'
+    for al,k in p.arena.items(): s+=f'    {k} arena({al})\n'
+    for r in p.req: s+=f'    requires {r}\n'
+    for r in p.ens: s+=f'    ensures {r}\n'
+    for i,inv in enumerate(p.loops):
+        if inv: s+=f'    loop {i+1}:\n'+''.join(f'        invariant {x}\n' for x in inv)
+    return s
+nxt=0; total=0; msgs={}
+for rnd in range(ROUNDS):
+    old=list(procs); new=[]
+    for _ in range(NP):
+        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny}[mode](nxt); nxt+=1; fix(p); new.append(p)
+    procs[:]=old+new; total+=len(new)
+    text=HEAD; line=text.count('\n')+1; where=[]
+    for p in procs:
+        t=src(p); where.append((line,line+t.count('\n'),p.i)); text+=t; line+=t.count('\n')
+    open(W+'/v/a.odin','w').write(text)
+    open(W+'/v/a.proof','w').write(''.join(preds)+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+''.join(map(proof,procs)))
+    try: 
+        pr=subprocess.Popen([prover,W+'/v'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True); out,err=pr.communicate(timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        os.killpg(pr.pid,9); pr.communicate(); procs[:]=old; continue
+    if not re.search(r'^\d+ errors',out,re.M): print(seed,'PROVER FAILED',err[:1500],out[:300]); sys.exit(1)
+    bad=set()
+    for m in re.finditer(r'a\.(odin|proof)\((\d+):\d+\) (Error|Unproved): (.*)',out):
+        if 'is trusted' in m[4]: continue
+        if m[1]=='proof': print(seed,'PROOF ERROR',m[0]); sys.exit(1)
+        for x,y,i in where:
+            if x<=int(m[2])<y: bad.add(i); kk=re.sub('`[^`]*`','_',m[4])[:70]; msgs[kk]=msgs.get(kk,0)+1
+    procs[:]=[p for p in procs if p.i not in bad]
+BY={p.i:p for p in procs}
+dr=[p.i for p in procs if not p.params and p.ret is None]
+used=set(); st=list(dr)
+while st:
+    i=st.pop()
+    if i not in used: used.add(i); st+=BY[i].calls
+if opt.stats:
+    for k,v in sorted(msgs.items(),key=lambda x:-x[1])[:12]: print(v,k)
+RT=open(os.path.dirname(os.path.abspath(__file__))+'/runtime.odin.template').read()
+open(W+'/r/rt.odin','w').write(RT.replace('DRIVERS',', '.join(f'{{{i}, f{i}}}' for i in dr)))
+open(W+'/r/a.odin','w').write(HEAD+''.join(src(BY[i]) for i in sorted(used)))
+c=subprocess.run(['odin','build',W+'/r','-out:'+W+'/x','-o:none',*opt.build_flags.split()],capture_output=True,text=True)
+if c.returncode: print(seed,'BUILD FAILED',c.stderr[:800]); sys.exit(1)
+r=subprocess.run([W+'/x'],capture_output=True,text=True,timeout=600)
+print(seed,f'accepted {len(procs)}/{total} drivers {len(dr)} used {len(used)} loops {sum(len(BY[i].loops) for i in used)} params {sum(len(BY[i].params) for i in used)}',r.stdout.strip().replace('\n',' | ')[:400],flush=True)
+if 'BUG' in r.stdout or r.returncode: print('kept in',W); sys.exit(1)
+shutil.rmtree(W)

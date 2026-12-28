@@ -26,6 +26,14 @@ s danými parametry použije.
 
 V `PATH` musí být také řešič [Z3](https://github.com/Z3Prover/z3) (vyzkoušená je verze 5.5.0).
 
+Samotný ověřovač se testuje náhodnými procedurami, je k tomu potřeba Python a Linux. Procedury, které přijme, se spustí
+a žádné spuštění nesmí sáhnout na mrtvou paměť. `BUG` ve výpisu znamená, že ověřovač přijal chybný kód.
+
+```
+fuzz/run.sh 1 10               # vyzkouší semínka od 1 do 10, další režimy popisuje `fuzz/fuzz.py`
+fuzz/mutate.py                 # postupně rozbije pravidla ověřovače a zkontroluje, že si toho něco všimne
+```
+
 Kontrakty a invarianty jsou v souborech s příponou `.proof` v adresáři balíčku, viz [důkazy](proofs.md).
 
 Hlášení jsou dvojího druhu:

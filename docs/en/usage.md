@@ -27,6 +27,14 @@ are checked.
 
 The solver [Z3](https://github.com/Z3Prover/z3) must be in `PATH` too (version 5.5.0 was tried).
 
+The verifier itself is tested by random procedures, it needs Python and Linux. Procedures which it accepts are run and
+no run can access dead memory. `BUG` in the output means that the verifier accepted wrong code.
+
+```
+fuzz/run.sh 1 10               # tests seeds from 1 to 10, other modes are described in `fuzz/fuzz.py`
+fuzz/mutate.py                 # breaks rules of the verifier one by one and checks that something notices it
+```
+
 Contracts and invariants are in files with the extension `.proof` in the directory of the package, see
 [proofs](proofs.md).
 

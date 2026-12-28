@@ -1,0 +1,2 @@
+proc k:
+proc k: // ERROR: procedure `k` already has a proof

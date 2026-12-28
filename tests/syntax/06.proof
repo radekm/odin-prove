@@ -1,0 +1,3 @@
+proc j:
+    requires owns p
+proc k: // ERROR: expected `from`, found `proc`

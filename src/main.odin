@@ -1,0 +1,362 @@
+/*
+Verifies that Odin programs access only live memory and never free it twice or with a wrong allocator.
+
+Contracts and invariants are in `.proof` files next to the code.
+*/
+package odin_prove
+
+import "core:fmt"
+import "core:mem/virtual"
+import "core:odin/ast"
+import "core:odin/parser"
+import "core:odin/tokenizer"
+import tool_format "core:odin/tool-format"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+
+USAGE :: `Usage: odin-prove <package directory> [odin check flags]
+
+Exit codes:
+	0  everything is proved
+	1  errors found
+	2  no errors, but the result relies on something unproved
+	3  the check could not run`
+
+LIBRARY_PROOFS := []struct {
+	directory: string, // relative to `odin root`
+	text:      string,
+} {
+	{"core/strings", #load("../contracts/core/strings.proof", string)},
+}
+
+Diagnostic_Kind :: enum {
+	Error,
+	Unproved,
+}
+
+Diagnostic :: struct {
+	kind: Diagnostic_Kind,
+	pos:  tokenizer.Pos,
+	text: string,
+}
+
+Program :: struct {
+	semantics:      tool_format.Semantics,
+	exported:       map[string]^tool_format.Exported_File, // by full path, only files of the checked package
+	files:          map[string]^ast.File, // by full path, filled lazily
+	odin_root:      string,
+	types:          map[string]string, // definitions by names, empty when ambiguous
+	type_entities:  map[string]int, // the first entity of that name
+	library_proofs: map[string]^Proofs, // by directory relative to `odin_root`
+	procs:          [dynamic]^Procedure, // of the checked package
+	callees:        map[int]^Procedure, // by entity, contains `procs` too
+	diagnostics:    [dynamic]Diagnostic,
+}
+
+main :: proc() {
+	arena: virtual.Arena
+	if virtual.arena_init_growing(&arena) != nil {
+		os.exit(3)
+	}
+	context.allocator = virtual.arena_allocator(&arena)
+
+	target := ""
+	flags: [dynamic]string
+	for arg in os.args[1:] {
+		if strings.has_prefix(arg, "-") {
+			append(&flags, arg)
+		} else if target == "" {
+			target = arg
+		} else {
+			target = ""
+			break
+		}
+	}
+	if target == "" {
+		fmt.eprintln(USAGE)
+		os.exit(3)
+	}
+
+	program, ok := check(target, flags[:])
+	if !ok {
+		os.exit(3)
+	}
+	counts: [Diagnostic_Kind]int
+	for d in program.diagnostics {
+		counts[d.kind] += 1
+		fmt.printfln("%s(%d:%d) %v: %s", d.pos.file, d.pos.line, d.pos.column, d.kind, d.text)
+	}
+	fmt.printfln("%d errors, %d unproved", counts[.Error], counts[.Unproved])
+	if counts[.Error] > 0 {
+		os.exit(1)
+	}
+	fmt.println("Bodies of procedures were only read, their verification isn't implemented yet")
+	os.exit(2)
+}
+
+report :: proc(p: ^Program, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: string, args: ..any) {
+	append(&p.diagnostics, Diagnostic{kind, pos, fmt.aprintf(format, ..args)})
+}
+
+// Everything is allocated with `context.allocator` and never freed. Prints why when it fails.
+check :: proc(target: string, flags: []string) -> (p: ^Program, ok: bool) {
+	run_odin :: proc(command: []string) -> (stdout: string, ok: bool) {
+		state, out, err_out, err := os.process_exec({command = command}, context.allocator)
+		if err != nil {
+			fmt.eprintfln("Cannot run odin: %v", err)
+			return "", false
+		}
+		if !state.success || state.exit_code != 0 {
+			fmt.eprint(string(out))
+			fmt.eprint(string(err_out))
+			return "", false
+		}
+		return string(out), true
+	}
+
+	p = new(Program)
+	p.odin_root = strings.trim_right(strings.trim_space(run_odin({"odin", "root"}) or_return), "/\\")
+
+	directory, path_err := os.get_absolute_path(target, context.allocator)
+	if path_err != nil || !os.is_dir(directory) {
+		fmt.eprintfln("%s isn't a directory", target)
+		return nil, false
+	}
+
+	semantics_file, temp_err := os.create_temp_file("", "odin-prove-*.cbor")
+	if temp_err != nil {
+		fmt.eprintfln("Cannot create a temporary file: %v", temp_err)
+		return nil, false
+	}
+	semantics_path := strings.clone(os.name(semantics_file))
+	os.close(semantics_file)
+	defer os.remove(semantics_path)
+
+	command: [dynamic]string
+	append(&command, "odin", "check", directory, "-no-entry-point", "-export-semantics:cbor")
+	append(&command, strings.concatenate({"-export-semantics-file:", semantics_path}))
+	append(&command, ..flags)
+	run_odin(command[:]) or_return
+
+	data, read_err := os.read_entire_file(semantics_path, context.allocator)
+	if read_err != nil {
+		fmt.eprintfln("Cannot read %s: %v", semantics_path, read_err)
+		return nil, false
+	}
+	if err := tool_format.unmarshal_semantics(data, &p.semantics); err != nil {
+		fmt.eprintfln("Cannot decode the output of `odin check -export-semantics`: %v", err)
+		return nil, false
+	}
+	if len(p.semantics.exported) == 0 {
+		fmt.eprintfln("Semantics of %s weren't exported", target)
+		return nil, false
+	}
+	for i in 0 ..< len(p.semantics.entities) {
+		add_type(p, i)
+	}
+
+	for library in LIBRARY_PROOFS {
+		proofs := new(Proofs)
+		file_name := strings.concatenate({"contracts/", library.directory, ".proof"})
+		if parse_proofs(p, proofs, file_name, library.text) {
+			for _, proof in proofs.procs {
+				if !proof.trusted {
+					report(p, .Error, proof.pos, "only `trusted proc` can be used for libraries")
+				}
+			}
+		}
+		p.library_proofs[library.directory] = proofs
+	}
+
+	proofs := new(Proofs)
+	entries, entries_err := os.read_all_directory_by_path(directory, context.allocator)
+	if entries_err != nil {
+		fmt.eprintfln("Cannot read %s: %v", directory, entries_err)
+		return nil, false
+	}
+	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {return a.name < b.name})
+	is_parsed := true
+	for entry in entries {
+		if filepath.ext(entry.name) != ".proof" {
+			continue
+		}
+		text, err := os.read_entire_file(entry.fullpath, context.allocator)
+		if err != nil {
+			fmt.eprintfln("Cannot read %s: %v", entry.fullpath, err)
+			return nil, false
+		}
+		is_parsed &= parse_proofs(p, proofs, entry.fullpath, string(text))
+	}
+	if !is_parsed {
+		return p, true // other errors would mostly follow from missing proofs
+	}
+
+	for &exported in p.semantics.exported {
+		path := p.semantics.files[exported.file]
+		p.exported[path] = &exported
+		file := load_file(p, path)
+		if file == nil {
+			fmt.eprintfln("Cannot parse %s", path)
+			return nil, false
+		}
+
+		Collector :: struct {
+			p:        ^Program,
+			file:     ^ast.File,
+			exported: ^tool_format.Exported_File,
+			outer:    string, // name of the procedure being visited
+			known:    map[^ast.Proc_Lit]struct{}, // those with a name
+		}
+		collector := Collector{p, file, &exported, "", nil}
+		visitor := ast.Visitor {
+			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+				if node == nil {
+					return nil
+				}
+				c := (^Collector)(v.data)
+				inactive := c.exported.inactive
+				for i := 0; i + 1 < len(inactive); i += 2 {
+					if int(inactive[i]) <= node.pos.offset && node.pos.offset < int(inactive[i + 1]) {
+						return nil
+					}
+				}
+				#partial switch n in node.derived {
+				case ^ast.Proc_Lit:
+					if n not_in c.known {
+						report(c.p, .Error, n.pos, "procedure without a name isn't supported yet")
+						return nil
+					}
+
+				case ^ast.Value_Decl:
+					if n.is_mutable && c.outer == "" {
+						for value in n.values {
+							Call_Finder :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+								if node != nil {
+									if _, is_call := node.derived.(^ast.Call_Expr); is_call {
+										(^bool)(v.data)^ = true
+									}
+								}
+								return v
+							}
+							has_call := false
+							ast.walk(&ast.Visitor{Call_Finder, &has_call}, value)
+							if has_call {
+								report(c.p, .Error, value.pos, "call in a value of a global variable isn't supported yet")
+							}
+						}
+						return v
+					}
+					if n.is_mutable || len(n.names) != 1 || len(n.values) != 1 {
+						return v
+					}
+					lit := n.values[0].derived_expr.(^ast.Proc_Lit) or_else nil
+					ident := n.names[0].derived_expr.(^ast.Ident) or_else nil
+					if lit == nil || ident == nil {
+						return v
+					}
+					c.known[lit] = {}
+					name := ident.name if c.outer == "" else strings.concatenate({c.outer, ".", ident.name})
+					entity := find_entity(c.p, c.file, ident.pos.offset, is_definition = true)
+					procedure: ^Procedure
+					if entity >= 0 {
+						procedure, _ = make_procedure(c.p, name, entity, c.file, lit)
+					}
+					if procedure == nil {
+						report(c.p, .Error, ident.pos, "the declaration of `%s` isn't supported yet", name)
+						return nil
+					}
+					append(&c.p.procs, procedure)
+					c.p.callees[entity] = procedure
+
+					if lit.body != nil {
+						outer := c.outer
+						c.outer = name
+						ast.walk(v, lit.body)
+						c.outer = outer
+					}
+					return nil
+				}
+				return v
+			},
+			data = &collector,
+		}
+		for decl in file.decls {
+			ast.walk(&visitor, decl)
+		}
+	}
+
+	// All contracts are needed before the first call is bound.
+	bind_predicates(p, proofs)
+	bound_proofs: map[string]struct{}
+	for procedure in p.procs {
+		proof := proofs.procs[procedure.name]
+		if proof == nil {
+			continue
+		}
+		if procedure.name in bound_proofs {
+			report(p, .Error, proof.pos, "there are several procedures `%s`", procedure.name)
+			procedure.failed = true
+			continue
+		}
+		bound_proofs[procedure.name] = {}
+		procedure.proof = proof
+		procedure.failed = !bind_contracts(p, procedure, proofs)
+		if proof.trusted {
+			report(p, .Unproved, proof.pos, "the contract of `%s` is trusted", procedure.name)
+			if len(proof.loops) > 0 {
+				report(p, .Error, proof.loops[0].pos, "`trusted proc` can't have invariants, its body isn't verified")
+			}
+		} else if procedure.lit.body == nil {
+			report(p, .Error, proof.pos, "`%s` has no body, it can only be a `trusted proc`", procedure.name)
+		}
+
+		is_entry_point := procedure.name == "main"
+		for attribute in p.semantics.entities[procedure.entity].attributes {
+			is_entry_point ||= attribute.name == "init" || attribute.name == "fini" || attribute.name == "test"
+		}
+		for contract in proof.contracts {
+			if is_entry_point && contract.kind != .Ensures {
+				report(p, .Error, contract.pos, "`%s` can't have requirements, nobody would check them", procedure.name)
+			}
+		}
+	}
+	for name, proof in proofs.procs {
+		if name not_in bound_proofs {
+			report(p, .Error, proof.pos, "procedure `%s` doesn't exist in the package", name)
+		}
+	}
+
+	for procedure in p.procs {
+		if procedure.lit.body != nil && (procedure.proof == nil || !procedure.proof.trusted) {
+			bind_proc(p, procedure, proofs)
+		}
+	}
+
+	slice.stable_sort_by(p.diagnostics[:], proc(a, b: Diagnostic) -> bool {
+		return a.pos.file < b.pos.file || a.pos.file == b.pos.file && a.pos.offset < b.pos.offset
+	})
+	return p, true
+}
+
+// Returns nil when the file can't be parsed.
+load_file :: proc(p: ^Program, path: string) -> ^ast.File {
+	if file, found := p.files[path]; found {
+		return file
+	}
+	p.files[path] = nil
+	src, err := os.read_entire_file(path, context.allocator)
+	if err != nil {
+		return nil
+	}
+	file := ast.new(ast.File, {file = path}, tokenizer.Pos{file = path, offset = len(src)})
+	file.fullpath = path
+	file.src = string(src)
+	odin_parser := parser.default_parser()
+	if !parser.parse_file(&odin_parser, file) || file.syntax_error_count > 0 {
+		return nil
+	}
+	p.files[path] = file
+	return file
+}

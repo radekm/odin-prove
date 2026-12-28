@@ -1,0 +1,75 @@
+// Allowed names: from, in contracts and invariants keywords are recognized by their position.
+predicate node(from: ^Other, a: Allocator):
+    from == nil or owns from from a
+
+predicate forever(n: ^Other, a: Allocator):
+    forever(n, a) and owns n from a // ERROR: `owns` must precede the use of predicate `forever`
+
+predicate first_of_two(n: ^Other, a: Allocator):
+    n == nil or second_of_two(n, a) // ERROR: `owns` must precede the use of predicate `second_of_two`
+
+predicate second_of_two(n: ^Other, a: Allocator):
+    first_of_two(n, a)
+
+predicate guarded_elsewhere(n: ^Other, a: Allocator):
+    (n == nil or owns n from a) and guarded_elsewhere(n, a) // ERROR: `owns` must precede
+
+predicate ambiguous(n: ^Node, a: Allocator):
+    n.next == nil // ERROR: cannot use `next` on type `^Node`, whose definition isn't known, is ambiguous
+
+predicate unknown_type(n: Missing): // ERROR: type `Missing` of parameter `n` isn't known
+    n == nil
+
+proc outer:
+    requires last == nil // ERROR: `last` is a result
+    requires return == nil // ERROR: `return` can be used only in `ensures`
+    ensures return in a and last in a
+
+proc outer.inner:
+    requires node(n, a)
+
+proc outer.missing: // ERROR: procedure `outer.missing` doesn't exist
+    requires node(n, a)
+
+proc loops:
+    requires owns first from first // ERROR: expected an allocator, found type `^Other`
+    requires owns a from a // ERROR: expected a pointer, a slice or a string
+    requires owns nil from a // ERROR: `nil` can't be owned
+    requires first.missing == nil // ERROR: cannot use `missing` on type `^Other`
+    requires first.value == nil // ERROR: can be compared
+    requires missing(first) // ERROR: predicate `missing` doesn't exist
+    requires node(first) // ERROR: predicate `node` needs 2 arguments, there are 1
+    requires node(xs, a) // ERROR: parameter `from` of predicate `node` has type `^Other`, found `[]^Other`
+    requires arena(a, a) // ERROR: `arena` needs one argument
+    ensures node(nil, a)
+    ensures return == nil // ERROR: can be compared
+    loop named:
+        invariant first in a
+        invariant i == nil // ERROR: found types `int` and `untyped nil`
+    loop 1: // ERROR: loop `1` already has invariants
+        invariant first in a
+    loop 2:
+        invariant x == nil // ERROR: `x` has a value only in the body of the loop
+    loop 3:
+        invariant hidden in a // ERROR: `hidden` isn't a parameter, a result or a visible local variable
+    loop 4: // ERROR: loop `4` doesn't exist, `loops` has 3 loops
+        invariant first in a
+
+proc many_fields:
+    requires big.a == nil // ERROR: the type of `a` isn't known
+
+proc two_results:
+    ensures return == nil // ERROR: `return` needs exactly one result, there are 2
+
+trusted proc trusted_one: // UNPROVED: the contract of `trusted_one` is trusted
+    requires node(o, a)
+    loop 1: // ERROR: `trusted proc` can't have invariants
+        invariant node(o, a)
+
+proc main:
+    requires "" == "" // ERROR: `main` can't have requirements
+
+proc at_start:
+    borrows "" == "" // ERROR: `at_start` can't have requirements
+
+proc external: // ERROR: `external` has no body, it can only be a `trusted proc`

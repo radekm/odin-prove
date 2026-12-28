@@ -1,0 +1,385 @@
+package odin_prove
+
+import "core:odin/tokenizer"
+import "core:strings"
+
+Proofs :: struct {
+	predicates: map[string]^Predicate,
+	procs:      map[string]^Proc_Proof,
+}
+
+Predicate :: struct {
+	pos:    tokenizer.Pos,
+	name:   string,
+	index:  int, // order of declaration in the package
+	params: []Variable, // `Param` paths in `body` refer to them
+	body:   ^Assertion,
+}
+
+Proc_Proof :: struct {
+	pos:       tokenizer.Pos,
+	name:      string, // nested procedures have names of the outer ones too: `outer.inner`
+	trusted:   bool,
+	contracts: []Contract,
+	loops:     []Loop_Proof,
+}
+
+Contract_Kind :: enum {
+	Requires,
+	Ensures,
+	Borrows, // both
+}
+
+Contract :: struct {
+	kind:      Contract_Kind,
+	pos:       tokenizer.Pos,
+	assertion: ^Assertion,
+}
+
+Loop_Proof :: struct {
+	pos:        tokenizer.Pos,
+	number:     int, // from 1 in the order of the source code, 0 when `label` is used
+	label:      string,
+	invariants: []^Assertion,
+}
+
+Assertion_Kind :: enum {
+	Owns, // `values` are the memory and its allocator
+	In, // the same
+	Equal,
+	Not_Equal,
+	Arena,
+	Predicate,
+	And, // memory owned by different `parts` is different
+	Or, // all `parts` but the last one are comparisons, the last one holds when none of them does
+}
+
+Assertion :: struct {
+	kind:           Assertion_Kind,
+	pos:            tokenizer.Pos,
+	values:         []Path,
+	parts:          []^Assertion,
+	predicate_name: string,
+	predicate:      ^Predicate, // set by `bind_assertion`
+}
+
+Path_Root :: enum {
+	Unbound,
+	Nil,
+	Empty_String,
+	Param, // `index` is the order in the procedure or the predicate
+	Result, // likewise
+	Local, // `index` is the entity
+}
+
+Path :: struct {
+	pos:   tokenizer.Pos,
+	name:  string,
+	steps: []string, // names of fields or `^`
+
+	// set by `bind_assertion`
+	root:  Path_Root,
+	index: int,
+	types: []string, // of the root and after each step
+}
+
+Token :: struct {
+	pos:  tokenizer.Pos,
+	text: string, // empty at the end of the file
+}
+
+// The grammar is in `docs/en/proofs.md`. Reports the first syntax error.
+parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (ok: bool) {
+	Parser :: struct {
+		program: ^Program,
+		tokens:  [dynamic]Token,
+		index:   int,
+	}
+
+	is_name :: proc(s: string) -> bool {
+		if s == "" || s == "in" || s == "proc" || '0' <= s[0] && s[0] <= '9' {
+			return false
+		}
+		return is_name_byte(s[0])
+	}
+	is_name_byte :: proc(c: u8) -> bool {
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', 0x80 ..= 0xff:
+			return true
+		}
+		return false
+	}
+	peek :: proc(q: ^Parser, distance := 0) -> string {
+		return q.tokens[min(q.index + distance, len(q.tokens) - 1)].text
+	}
+	next :: proc(q: ^Parser) -> Token {
+		token := q.tokens[q.index]
+		q.index = min(q.index + 1, len(q.tokens) - 1)
+		return token
+	}
+	fail :: proc(q: ^Parser, expected: string) {
+		token := q.tokens[q.index]
+		found := token.text if token.text != "" else "the end of the file"
+		report(q.program, .Error, token.pos, "expected %s, found `%s`", expected, found)
+	}
+	expect :: proc(q: ^Parser, text: string) -> bool {
+		if peek(q) != text {
+			fail(q, strings.concatenate({"`", text, "`"}))
+			return false
+		}
+		next(q)
+		return true
+	}
+	expect_name :: proc(q: ^Parser, description: string) -> (name: string, ok: bool) {
+		if !is_name(peek(q)) {
+			fail(q, description)
+			return
+		}
+		return next(q).text, true
+	}
+	parse_path :: proc(q: ^Parser) -> (path: Path, ok: bool) {
+		path.pos = q.tokens[q.index].pos
+		if peek(q) == `""` {
+			path.name = next(q).text
+			return path, true
+		}
+		path.name = expect_name(q, "a value") or_return
+		steps: [dynamic]string
+		for {
+			switch peek(q) {
+			case "^":
+				append(&steps, next(q).text)
+				continue
+			case ".":
+				next(q)
+				append(&steps, expect_name(q, "a name of a field") or_return)
+				continue
+			}
+			break
+		}
+		path.steps = steps[:]
+		return path, true
+	}
+	parse_assertion :: proc(q: ^Parser) -> (assertion: ^Assertion, ok: bool) {
+		alternatives: [dynamic]^Assertion
+		first_pos := q.tokens[q.index].pos
+		for {
+			parts: [dynamic]^Assertion
+			pos := q.tokens[q.index].pos
+			for {
+				append(&parts, parse_atom(q) or_return)
+				if peek(q) != "and" {
+					break
+				}
+				next(q)
+			}
+			append(&alternatives, parts[0] if len(parts) == 1 else new_clone(Assertion{kind = .And, pos = pos, parts = parts[:]}))
+			if peek(q) != "or" {
+				break
+			}
+			next(q)
+		}
+		if len(alternatives) == 1 {
+			return alternatives[0], true
+		}
+		for alternative in alternatives[:len(alternatives) - 1] {
+			if alternative.kind != .Equal && alternative.kind != .Not_Equal {
+				report(q.program, .Error, alternative.pos, "only a comparison can be on the left side of `or`")
+				return
+			}
+		}
+		return new_clone(Assertion{kind = .Or, pos = first_pos, parts = alternatives[:]}), true
+	}
+	parse_atom :: proc(q: ^Parser) -> (assertion: ^Assertion, ok: bool) {
+		assertion = new(Assertion)
+		assertion.pos = q.tokens[q.index].pos
+		values: [dynamic]Path
+		switch {
+		case peek(q) == "(":
+			next(q)
+			assertion = parse_assertion(q) or_return
+			expect(q, ")") or_return
+			return assertion, true
+
+		case peek(q) == "owns" && is_name(peek(q, 1)):
+			next(q)
+			assertion.kind = .Owns
+			append(&values, parse_path(q) or_return)
+			expect(q, "from") or_return
+			append(&values, parse_path(q) or_return)
+
+		case is_name(peek(q)) && peek(q, 1) == "(":
+			assertion.predicate_name = next(q).text
+			assertion.kind = .Arena if assertion.predicate_name == "arena" else .Predicate
+			next(q)
+			for peek(q) != ")" {
+				if len(values) > 0 {
+					expect(q, ",") or_return
+				}
+				append(&values, parse_path(q) or_return)
+			}
+			next(q)
+
+		case:
+			append(&values, parse_path(q) or_return)
+			switch peek(q) {
+			case "in":
+				assertion.kind = .In
+			case "==":
+				assertion.kind = .Equal
+			case "!=":
+				assertion.kind = .Not_Equal
+			case:
+				fail(q, "`in`, `==` or `!=`")
+				return
+			}
+			next(q)
+			append(&values, parse_path(q) or_return)
+		}
+		assertion.values = values[:]
+		return assertion, true
+	}
+
+	q := &Parser{program = p}
+	line, line_start := 1, 0
+	for i := 0; i < len(src); {
+		start := i
+		switch c := src[i]; {
+		case c == '\n':
+			i += 1
+			line, line_start = line + 1, i
+			continue
+		case c == ' ' || c == '\t' || c == '\r':
+			i += 1
+			continue
+		case strings.has_prefix(src[i:], "//"):
+			for i < len(src) && src[i] != '\n' {
+				i += 1
+			}
+			continue
+		case is_name_byte(c):
+			for i < len(src) && is_name_byte(src[i]) {
+				i += 1
+			}
+		case strings.has_prefix(src[i:], "==") || strings.has_prefix(src[i:], "!=") || strings.has_prefix(src[i:], `""`):
+			i += 2
+		case:
+			i += 1
+		}
+		append(&q.tokens, Token{{file_name, start, line, start - line_start + 1}, src[start:i]})
+	}
+	append(&q.tokens, Token{{file_name, len(src), line, len(src) - line_start + 1}, ""})
+
+	for peek(q) != "" {
+		if peek(q) == "predicate" {
+			next(q)
+			predicate := new(Predicate)
+			predicate.pos = q.tokens[q.index].pos
+			predicate.name = expect_name(q, "a name of the predicate") or_return
+			predicate.index = len(proofs.predicates)
+			expect(q, "(") or_return
+			params: [dynamic]Variable
+			for peek(q) != ")" {
+				if len(params) > 0 {
+					expect(q, ",") or_return
+				}
+				param: Variable
+				param.name = expect_name(q, "a name of a parameter") or_return
+				expect(q, ":") or_return
+				type_start := q.index
+				for peek(q) == "^" {
+					next(q)
+				}
+				pointers := strings.repeat("^", q.index - type_start)
+				type := expect_name(q, "a type") or_return
+				if peek(q) == "." {
+					next(q)
+					type = expect_name(q, "a type") or_return // types are exported without packages
+				}
+				param.type = strings.concatenate({pointers, type})
+				append(&params, param)
+			}
+			next(q)
+			expect(q, ":") or_return
+			predicate.params = params[:]
+			predicate.body = parse_assertion(q) or_return
+			if predicate.name == "arena" || predicate.name in proofs.predicates {
+				report(p, .Error, predicate.pos, "predicate `%s` already exists", predicate.name)
+				return false
+			}
+			proofs.predicates[predicate.name] = predicate
+			continue
+		}
+
+		proof := new(Proc_Proof)
+		if peek(q) == "trusted" {
+			next(q)
+			proof.trusted = true
+		}
+		if peek(q) != "proc" {
+			fail(q, "`proc`" if proof.trusted else "`predicate`, `proc` or `trusted proc`")
+			return false
+		}
+		next(q)
+		proof.pos = q.tokens[q.index].pos
+		proof.name = expect_name(q, "a name of the procedure") or_return
+		for peek(q) == "." {
+			next(q)
+			proof.name = strings.concatenate({proof.name, ".", expect_name(q, "a name of the procedure") or_return})
+		}
+		expect(q, ":") or_return
+
+		contracts: [dynamic]Contract
+		contracts_loop: for {
+			contract := Contract{pos = q.tokens[q.index].pos}
+			switch peek(q) {
+			case "requires":
+				contract.kind = .Requires
+			case "ensures":
+				contract.kind = .Ensures
+			case "borrows":
+				contract.kind = .Borrows
+			case:
+				break contracts_loop
+			}
+			next(q)
+			contract.assertion = parse_assertion(q) or_return
+			append(&contracts, contract)
+		}
+		proof.contracts = contracts[:]
+
+		loops: [dynamic]Loop_Proof
+		for peek(q) == "loop" {
+			next(q)
+			loop := Loop_Proof{pos = q.tokens[q.index].pos}
+			if text := peek(q); text != "" && '0' <= text[0] && text[0] <= '9' {
+				for c in text {
+					if c < '0' || c > '9' || loop.number > 1_000_000 {
+						fail(q, "a number or a label of the loop")
+						return false
+					}
+					loop.number = loop.number * 10 + int(c - '0')
+				}
+				next(q)
+			} else {
+				loop.label = expect_name(q, "a number or a label of the loop") or_return
+			}
+			expect(q, ":") or_return
+			invariants: [dynamic]^Assertion
+			for len(invariants) == 0 || peek(q) == "invariant" {
+				expect(q, "invariant") or_return
+				append(&invariants, parse_assertion(q) or_return)
+			}
+			loop.invariants = invariants[:]
+			append(&loops, loop)
+		}
+		proof.loops = loops[:]
+
+		if proof.name in proofs.procs {
+			report(p, .Error, proof.pos, "procedure `%s` already has a proof", proof.name)
+			return false
+		}
+		proofs.procs[proof.name] = proof
+	}
+	return true
+}

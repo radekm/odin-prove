@@ -1,0 +1,98 @@
+package unsupported
+
+import "base:runtime"
+import "core:strings"
+
+Allocator :: runtime.Allocator
+
+Base :: struct {
+	next: ^Node,
+}
+Node :: struct {
+	using base: ^Base,
+	value:      int,
+}
+Overlapping :: struct #raw_union {
+	a: ^int,
+	b: int,
+}
+
+global: ^Node
+number := 5
+initialized := pure() // ERROR: call in a value of a global variable
+callback := proc() {} // ERROR: procedure without a name
+
+pure :: proc "contextless" () -> int {
+	return 1
+}
+
+globals :: proc() {
+	global = nil // ERROR: global variable isn't supported yet: `global`
+}
+
+promoted_field :: proc(n: ^Node) -> ^Node {
+	return n.next // ERROR: field of type `^Node` isn't supported yet: `n.next`
+}
+
+raw_union :: proc(o: ^Overlapping) -> ^int {
+	return o.a // ERROR: field of type `^Overlapping` isn't supported yet
+}
+
+pointers :: proc(xs: []int, p: rawptr) {
+	x := 1
+	q := &x // ERROR: expression isn't supported yet: `&x`
+	y := xs[0] // ERROR: expression isn't supported yet: `xs[0]`
+	n := (^Node)(p) // ERROR: call isn't supported yet: `(^Node)(p)`
+	m := cast(^Node)p // ERROR: expression isn't supported yet
+	_, _, _, _ = q, y, n, m
+}
+
+uninitialized :: proc() {
+	n: ^Node = --- // ERROR: expression isn't supported yet: `---`
+	n.value = 1
+}
+
+control_flow :: proc(x: int, xs: []int) {
+	defer x_is_used(x) // ERROR: statement isn't supported yet: `defer
+	switch x { // ERROR: statement isn't supported yet: `switch x { ...`
+	case 1:
+	}
+	when ODIN_DEBUG { // ERROR: statement isn't supported yet
+	}
+	for i in 0 ..< x { // ERROR: expression isn't supported yet
+		_ = i
+	}
+	for &y in xs { // ERROR: only `for x in slice` is supported yet
+		y = 1
+	}
+	#reverse for y in xs { // ERROR: only `for x in slice` is supported yet
+		_ = y
+	}
+	@(static) z: int // ERROR: statement isn't supported yet
+	_ = z
+}
+
+x_is_used :: proc(x: int) {
+}
+
+calls :: proc(f: proc(), a: Allocator, s: string) {
+	f() // ERROR: call isn't supported yet
+	x_is_used(1) // ERROR: `x_is_used` has no contract
+	n := new(Node) // ERROR: argument `allocator` must be passed explicitly
+	xs := make([]int, 3, a) // ERROR: has no contract
+	t := strings.to_upper(s, a) // ERROR: `strings.to_upper` has no contract
+	_ = strings.clone(s) // ERROR: argument `allocator` must be passed explicitly // UNPROVED: `strings.clone` is trusted
+	_, _, _ = n, xs, t
+}
+
+generic :: proc(x: $T) -> T { // ERROR: generic procedures aren't supported yet
+	return x
+}
+
+anonymous :: proc() {
+	f := proc() {} // ERROR: procedure without a name isn't supported yet
+	_ = f
+}
+
+variadic :: proc(xs: ..int) { // ERROR: parameter isn't supported yet
+}

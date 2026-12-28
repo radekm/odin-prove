@@ -1,0 +1,3 @@
+proc i:
+    loop 1:
+    ensures p == nil // ERROR: expected `invariant`, found `ensures`

@@ -18,14 +18,14 @@ Verifier :: struct {
 	procedure:   ^Procedure,
 	steps:       [dynamic]Step, // the path repeats these answers, then it adds new ones
 	stopped:     bool, // the procedure can't be verified, the reason was reported
-	accesses:    [dynamic]Access, // of the procedure, in the order in which they were reached
+	checkpoints: [dynamic]Checkpoint, // of the procedure, in the order in which they were reached
 	using state: State,
 }
 
-// An expression which accesses memory through a pointer.
-Access :: struct {
-	expr:       ^ast.Expr,
-	can_happen: bool, // on some path the pointer wasn't proved to be `nil`
+// An access through a pointer or a call of a `trusted proc`.
+Checkpoint :: struct {
+	expr:     ^ast.Expr,
+	can_pass: bool, // on some path the pointer wasn't proved to be `nil`, or the contract didn't contradict the state
 }
 
 Flow_Kind :: enum {
@@ -64,17 +64,17 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 	v.solver = start_solver() or_return
 	defer stop_solver(v.solver)
 	v.steps = make([dynamic]Step)
-	v.accesses = make([dynamic]Access)
+	v.checkpoints = make([dynamic]Checkpoint)
 
 	for procedure in p.procs {
-		if procedure.failed || procedure.lit.body == nil || procedure.proof != nil && procedure.proof.trusted {
+		is_trusted := procedure.proof != nil && procedure.proof.trusted
+		if procedure.failed || procedure.lit.body == nil && !is_trusted {
 			continue
 		}
 		v.procedure = procedure
 		v.stopped = false
 		clear(&v.steps)
-		clear(&v.accesses)
-		diagnostic_count := len(p.diagnostics)
+		clear(&v.checkpoints)
 		reset_solver(v.solver)
 		for path_count := 1;; path_count += 1 {
 			v.state = {}
@@ -93,7 +93,7 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 			if len(v.steps) == 0 || v.stopped {
 				break
 			}
-			if path_count >= MAX_PATHS_WITH_ERROR && len(p.diagnostics) > diagnostic_count {
+			if path_count >= MAX_PATHS_WITH_ERROR && procedure.failed {
 				break
 			}
 			v.steps[len(v.steps) - 1] = {answer = false}
@@ -104,12 +104,19 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 			}
 		}
 
-		// Paths which ended with an error could have reached the access too.
-		if len(p.diagnostics) == diagnostic_count {
-			for access in v.accesses {
-				if !access.can_happen {
-					add_diagnostic(v, .Error, access.expr.pos, "`%s` always accesses memory through `nil`",
-					               expr_text(v, access.expr))
+		// Paths which ended with an error could have reached the expression too.
+		if !procedure.failed {
+			for checkpoint in v.checkpoints {
+				if checkpoint.can_pass {
+					continue
+				}
+				text := expr_text(v, checkpoint.expr)
+				if call, is_call := checkpoint.expr.derived_expr.(^ast.Call_Expr); is_call {
+					add_diagnostic(v, .Error, call.pos,
+					               "`%s` can never return, because `ensures` of `%s` contradict what is known here", text,
+					               procedure.calls[call].callee.name)
+				} else {
+					add_diagnostic(v, .Error, checkpoint.expr.pos, "`%s` always accesses memory through `nil`", text)
 				}
 			}
 		}
@@ -117,15 +124,18 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 	return true
 }
 
+// Only contracts are checked for a `trusted proc`.
 execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	procedure := v.procedure
 	lit := procedure.lit
+	contracts := procedure.proof.contracts if procedure.proof != nil else nil
+	is_trusted := procedure.proof != nil && procedure.proof.trusted
 	v.pos = lit.pos
 	v.static, v.live = make_symbol(v.solver, .Int), make_symbol(v.solver, .Int)
 	append(&v.allocators, v.static, v.live)
 	v.params = make([]Value, len(procedure.params))
 	for param, i in procedure.params {
-		if _, kind := resolve_type(v.p, param.type); kind == .Unknown && param.type != "Source_Code_Location" {
+		if _, kind := resolve_type(v.p, param.type); !is_trusted && kind == .Unknown && param.type != "Source_Code_Location" {
 			stop_unsupported(v, lit.pos, "parameter `%s` with type `%s`", param.name, param.type)
 			return
 		}
@@ -137,6 +147,39 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 			append(&v.allocators, v.params[i].term)
 		}
 	}
+	if len(contracts) > 0 {
+		if v.step == len(v.steps) { // on the first path
+			pos := contracts[0].pos
+			possibility := find_state(v, v.state, contracts)
+			switch possibility {
+			case .Impossible:
+				add_diagnostic(v, .Error, pos, "requirements of `%s` contradict each other, so it can never be called",
+				               procedure.name)
+			case .Unknown:
+				add_diagnostic(v, .Unproved, pos, "it isn't known whether requirements of `%s` can hold", procedure.name)
+			case .Possible:
+				if !is_trusted {
+					break
+				}
+				#partial switch find_state(v, v.state, contracts, with_ensures = true) {
+				case .Impossible:
+					add_diagnostic(v, .Error, pos,
+					               "`ensures` of `%s` can never hold, so everything after its call would be accepted",
+					               procedure.name)
+				case .Unknown:
+					add_diagnostic(v, .Unproved, pos, "it isn't known whether `ensures` of `%s` can hold", procedure.name)
+				}
+			}
+			append(&v.steps, Step{answer = possibility != .Impossible})
+		}
+		v.step += 1
+		if !v.steps[v.step - 1].answer {
+			return
+		}
+	}
+	if is_trusted {
+		return
+	}
 	for result in procedure.results {
 		if result.name != "" {
 			append(&v.locals, Local{result.entity, make_value(v, result.type, is_zero = true)})
@@ -146,7 +189,6 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	for live in live_values(v, procedure, v.params) {
 		add_shared(v, live.value, live.type, v.live, lit.pos)
 	}
-	contracts := procedure.proof.contracts if procedure.proof != nil else nil
 	scope := Scope{params = v.params}
 	for contract in contracts {
 		if contract.kind != .Ensures {
@@ -198,6 +240,16 @@ find_local :: proc(v: ^Verifier, entity: int) -> ^Local {
 		}
 	}
 	unreachable()
+}
+
+add_checkpoint :: proc(v: ^Verifier, expr: ^ast.Expr, can_pass: bool) {
+	for &checkpoint in v.checkpoints {
+		if checkpoint.expr == expr {
+			checkpoint.can_pass ||= can_pass
+			return
+		}
+	}
+	append(&v.checkpoints, Checkpoint{expr, can_pass})
 }
 
 expr_text :: proc(v: ^Verifier, expr: ^ast.Expr) -> string {
@@ -259,16 +311,7 @@ access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (b
 	if is_null && proves(v, FALSE) {
 		return // the path can't happen
 	}
-	found := false
-	for &a in v.accesses {
-		if a.expr == expr {
-			a.can_happen ||= !is_null
-			found = true
-		}
-	}
-	if !found {
-		append(&v.accesses, Access{expr, !is_null})
-	}
+	add_checkpoint(v, expr, !is_null)
 	if is_null {
 		return
 	}
@@ -591,6 +634,14 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		append(&v.chunks, arena)
 
 	case .None:
+		is_possible :: proc(v: ^Verifier, state: State) -> bool {
+			if v.step == len(v.steps) {
+				append(&v.steps, Step{answer = find_state(v, state) != .Impossible})
+			}
+			v.step += 1
+			return v.steps[v.step - 1].answer
+		}
+		before := clone_state(v.state) if callee.proof.trusted else {}
 		scope := Scope{params = args}
 		v.pos = expr.pos
 		for contract in callee.proof.contracts {
@@ -624,6 +675,16 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			if contract.kind != .Requires {
 				produce(v, &scope, contract.assertion) or_return
 			}
+		}
+		// If the procedure was verified, a contradiction would mean that it really doesn't return.
+		if callee.proof.trusted {
+			if !is_possible(v, v.state) {
+				if is_possible(v, before) {
+					add_checkpoint(v, expr, false)
+				}
+				return
+			}
+			add_checkpoint(v, expr, true)
 		}
 	}
 	return results, true

@@ -37,12 +37,12 @@ Procedure :: struct {
 	results: []Variable, // unnamed ones have an empty name
 	builtin: Builtin,
 	proof:   ^Proc_Proof, // nil when there is none
+	failed:  bool, // something was reported, so it isn't proved
 
 	// Set by `bind_proc`, only for the checked package.
 	loops:   [dynamic]Loop, // in the order of the source code
 	types:   map[^ast.Expr]string, // of all expressions which are values
 	calls:   map[^ast.Call_Expr]Call,
-	failed:  bool, // an error was reported, so the body can't be verified
 }
 
 Call :: struct {
@@ -300,6 +300,37 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 		}
 		names := Names{proofs = proofs, params = predicate.params, predicate = predicate}
 		if !has_types || !bind_assertion(p, &names, predicate.body) {
+			ok = false
+		}
+	}
+	if !ok {
+		return
+	}
+
+	// A predicate which always needs itself would describe endless memory.
+	can_end :: proc(finite: []^Predicate, assertion: ^Assertion) -> bool {
+		#partial switch assertion.kind {
+		case .And:
+			for part in assertion.parts {
+				can_end(finite, part) or_return
+			}
+		case .Predicate:
+			return slice.contains(finite, assertion.predicate)
+		}
+		return true // `or` can end with its comparison
+	}
+	finite: [dynamic]^Predicate
+	for count := -1; count < len(finite); {
+		count = len(finite)
+		for predicate in predicates {
+			if !slice.contains(finite[:], predicate) && can_end(finite[:], predicate.body) {
+				append(&finite, predicate)
+			}
+		}
+	}
+	for predicate in predicates {
+		if !slice.contains(finite[:], predicate) {
+			report(p, .Error, predicate.pos, "predicate `%s` can never hold, it would need endless memory", predicate.name)
 			ok = false
 		}
 	}

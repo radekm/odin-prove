@@ -1,0 +1,29 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+predicate ring(n: ^Node, a: Allocator): // ERROR: predicate `ring` can never hold, it would need endless memory
+    owns n from a and ring(n.next, a)
+
+predicate even(n: ^Node, a: Allocator): // ERROR: predicate `even` can never hold
+    owns n from a and odd(n.next, a)
+
+predicate odd(n: ^Node, a: Allocator): // ERROR: predicate `odd` can never hold
+    owns n from a and list(n.other, a) and even(n.next, a)
+
+predicate uses_ring(n: ^Node, a: Allocator): // ERROR: predicate `uses_ring` can never hold
+    ring(n, a)
+
+predicate may_use_ring(n: ^Node, a: Allocator):
+    n == nil or ring(n, a)
+
+predicate later_ends(n: ^Node, a: Allocator):
+    owns n from a and end(n.next, a) and later_or_nil(n.other, a)
+
+predicate later_or_nil(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and later_ends(n.next, a))
+
+predicate end(n: ^Node, a: Allocator):
+    owns n from a
+
+proc look:
+    requires ring(n, a)

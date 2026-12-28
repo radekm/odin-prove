@@ -1,0 +1,1 @@
+trusted proc never_called: // UNPROVED: the contract of `never_called` is trusted

@@ -52,3 +52,18 @@ test_cases :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+@(test)
+test_summary :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	expect_summary :: proc(t: ^testing.T, name, expected: string) {
+		p, ok := check(strings.concatenate({#directory + "/../tests/", name}), {})
+		testing.expect(t, ok)
+		testing.expect_value(t, summarize(p), expected)
+	}
+	expect_summary(t, "linked_list", "2 of 2 procedures proved\n")
+	expect_summary(t, "scratch_arena", "1 of 1 procedures proved\ntrusted: strings.clone, strings.concatenate\n")
+	expect_summary(t, "summary",
+	               "1 of 4 procedures proved\nnot proved: outer.inner, unsupported, wrong\ntrusted: never_called\n")
+	expect_summary(t, "endless_predicates", "0 of 1 procedures proved\nnot proved: look\n") // nothing is verified
+}

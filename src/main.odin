@@ -95,12 +95,49 @@ main :: proc() {
 		fmt.printfln("%s(%d:%d) %v: %s", d.pos.file, d.pos.line, d.pos.column, d.kind, d.text)
 	}
 	fmt.printfln("%d errors, %d unproved", counts[.Error], counts[.Unproved])
+	fmt.print(summarize(program))
 	if counts[.Error] > 0 {
 		os.exit(1)
 	}
 	if counts[.Unproved] > 0 {
 		os.exit(2)
 	}
+}
+
+// Lists procedures which the result relies on, although they aren't proved.
+summarize :: proc(p: ^Program) -> string {
+	proved_count, total_count := 0, 0
+	not_proved, trusted: [dynamic]string
+	for procedure in p.procs {
+		if procedure.proof != nil && procedure.proof.trusted {
+			append(&trusted, procedure.name)
+		} else if procedure.failed {
+			append(&not_proved, procedure.name)
+			total_count += 1
+		} else if procedure.lit.body != nil {
+			proved_count += 1
+			total_count += 1
+		}
+	}
+	for _, callee in p.callees {
+		if callee.builtin == .None && callee.proof != nil && !slice.contains(p.procs[:], callee) {
+			append(&trusted, callee.name)
+		}
+	}
+	if len(p.procs) == 0 {
+		return "" // there are none, or proofs can't be parsed
+	}
+	b := strings.builder_make()
+	fmt.sbprintfln(&b, "%d of %d procedures proved", proved_count, total_count)
+	if len(not_proved) > 0 {
+		slice.sort(not_proved[:])
+		fmt.sbprintfln(&b, "not proved: %s", strings.join(not_proved[:], ", "))
+	}
+	if len(trusted) > 0 {
+		slice.sort(trusted[:])
+		fmt.sbprintfln(&b, "trusted: %s", strings.join(trusted[:], ", "))
+	}
+	return strings.to_string(b)
 }
 
 report :: proc(p: ^Program, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: string, args: ..any) {
@@ -339,6 +376,7 @@ check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Progr
 			}
 		} else if procedure.lit.body == nil {
 			report(p, .Error, proof.pos, "`%s` has no body, it can only be a `trusted proc`", procedure.name)
+			procedure.failed = true
 		}
 
 		is_entry_point := procedure.name == "main"
@@ -348,6 +386,7 @@ check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Progr
 		for contract in proof.contracts {
 			if is_entry_point && contract.kind != .Ensures {
 				report(p, .Error, contract.pos, "`%s` can't have requirements, nobody would check them", procedure.name)
+				procedure.failed = true
 			}
 		}
 	}
@@ -364,6 +403,10 @@ check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Progr
 	}
 	if are_contracts_bound {
 		verify(p) or_return
+	} else {
+		for procedure in p.procs {
+			procedure.failed = true
+		}
 	}
 
 	slice.stable_sort_by(p.diagnostics[:], proc(a, b: Diagnostic) -> bool {

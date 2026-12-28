@@ -131,6 +131,26 @@ o všech ukazatelích ve své paměti říct, že jsou živé. Pro `Node` s poli
 
 Každé pole struktury předané hodnotou se posuzuje zvlášť: s `requires owns pair.first from a` je živé jen `pair.second`.
 
+### Rozporné předpoklady
+
+Z rozporu plyne cokoliv. S `requires p == nil and p != nil` by prošla i procedura, která uvolní `p` dvakrát, protože ji
+nikdy nejde zavolat. Tyto rozpory jsou proto chyby:
+
+- `requires` a `borrows`, které nemohou platit zároveň, například `list(p, a) and owns p from a`, kde by `p` mělo dva
+  vlastníky.
+- `ensures` u `trusted proc`, které nemohou platit zároveň. Prošlo by vše, co následuje za jejím voláním.
+- `ensures` u `trusted proc` nebo knihovní procedury, které jsou v rozporu s tím, co je v místě volání známé, pokud
+  k tomu dojde na všech cestách. Na některých cestách to nevadí: `ensures p != nil` je dobrý kontrakt procedury, která
+  pro `p == nil` ukončí program.
+- Predikát, který nikde nekončí, například `owns n from a and ring(n.next, a)`. Potřeboval by nekonečnou paměť, chybí
+  v něm `n == nil or`. Kruhový seznam zatím predikátem popsat nejde.
+
+Ověřovač hledá jeden případ, který rozporný není, a rozbalí v něm nejvýš 16 predikátů. Když nenajde ani takový případ, ani
+rozpor, vypíše to jako `Unproved`.
+
+Invarianty se takto nekontrolují, protože se dokazují před cyklem. Totéž platí pro `ensures` ověřené procedury: když jsou
+rozporné, procedura se opravdu nikdy nevrátí.
+
 ## Cykly
 
 Cyklus se označí labelem, nebo pořadím v proceduře od 1. Vnořené procedury se počítají zvlášť. Invariant platí před

@@ -134,6 +134,26 @@ about all pointers in its memory that they are live. For `Node` with `next: ^Nod
 Each field of a structure passed by value is considered separately: with `requires owns pair.first from a` only
 `pair.second` is live.
 
+### Contradictory assumptions
+
+Anything follows from a contradiction. With `requires p == nil and p != nil` even a procedure which frees `p` twice would
+be accepted, because it can never be called. These contradictions are therefore errors:
+
+- `requires` and `borrows` which can't hold together, such as `list(p, a) and owns p from a`, where `p` would have two
+  owners.
+- `ensures` of a `trusted proc` which can't hold together. Everything after its call would be accepted.
+- `ensures` of a `trusted proc` or of a library procedure which contradict what is known at the call, if it happens on
+  all paths there. On some paths it's fine: `ensures p != nil` is a good contract of a procedure which crashes when `p`
+  is `nil`.
+- A predicate without an end, such as `owns n from a and ring(n.next, a)`. It would need endless memory, `n == nil or`
+  is missing. A circular list can't be described by a predicate yet.
+
+The verifier looks for one case which isn't contradictory and unfolds up to 16 predicates in it. When it finds neither
+such a case nor a contradiction, it reports that as `Unproved`.
+
+Invariants aren't checked this way, because they are proved before the loop. The same holds for `ensures` of a verified
+procedure: when they are contradictory, the procedure really never returns.
+
 ## Loops
 
 A loop is identified by its label or by its order in the procedure, starting from 1. Nested procedures are counted

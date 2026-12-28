@@ -11,8 +11,13 @@ platí pro všechny běhy. V tom případě se po `new` musí před použitím u
 O alokátorech se předpokládá, že `new` vrátí buď ukazatel, nebo chybu. Neplatí to pro prázdný alokátor `Allocator{}`,
 který vrátí `nil` bez chyby. U typů s nulovou velikostí se to nepředpokládá.
 
-**Nástroj není hotový:** procedury, které potřebují něco, co zatím neumí ověřit (viz [níže](#co-se-zatím-neověřuje)),
-vypíše jako nedokázané.
+Výsledek stojí také na překladači, na Z3 a na kontraktech procedur, které nejsou dokázané. Když procedury balíčku volá
+jiný balíček, jejich `requires` tam nikdo nekontroluje.
+
+Procedury, které potřebují něco, co zatím nejde ověřit (viz [níže](#co-se-zatím-neověřuje)), nástroj vypíše jako
+nedokázané.
+
+## Spuštění
 
 ```
 ./build.sh          # sestaví build/odin-prove
@@ -34,7 +39,61 @@ fuzz/run.sh 1 10               # vyzkouší semínka od 1 do 10, další režimy
 fuzz/mutate.py                 # postupně rozbije pravidla ověřovače a zkontroluje, že si toho něco všimne
 ```
 
-Kontrakty a invarianty jsou v souborech s příponou `.proof` v adresáři balíčku, viz [důkazy](proofs.md).
+## První důkaz
+
+Kontrakty a invarianty jsou v souborech s příponou `.proof` v adresáři balíčku, viz [důkazy](proofs.md). V `list.odin` je
+
+```
+package list
+
+import "base:runtime"
+
+Allocator :: runtime.Allocator
+
+Node :: struct {
+	next: ^Node,
+}
+
+list_destroy :: proc(first: ^Node, a: Allocator) {
+	n := first
+	for n != nil {
+		free(n, a)
+		n = n.next
+	}
+}
+```
+
+a `list.proof` vedle něj říká, že procedura přebírá celý seznam a že `n` je jeho zbytek:
+
+```
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc list_destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+```
+
+`odin-prove` najde čtení uvolněného uzlu:
+
+```
+list.odin(15:7) Error: `n.next` isn't proved to be in live memory
+	lost at 14:3: `free(n, a)`
+	owned here: `list(n.next, a)` (from 13:2)
+1 errors, 0 unproved
+0 of 1 procedures proved
+not proved: list_destroy
+```
+
+Když se `n.next` uloží do proměnné ještě před `free`, procedura je dokázaná:
+
+```
+0 errors, 0 unproved
+1 of 1 procedures proved
+```
+
+## Výstup
 
 Hlášení jsou dvojího druhu:
 
@@ -43,13 +102,14 @@ Hlášení jsou dvojího druhu:
   knihovní procedury a u procedur, které ověřovač zatím neumí.
 
 Když chybí vlastnictví, hlášení řekne, kde se ztratilo a co je na tom místě vlastněné. `?` je hodnota, pro kterou program
-nemá jméno:
+nemá jméno.
 
-```
-list.odin(25:7) Error: `n.next` isn't proved to be in live memory
-	lost at 24:3: `free(n, a)`
-	owned here: `list(n.next, a)` (from 23:2)
-```
+Souhrn na konci říká, kolik procedur balíčku je dokázaných. `trusted proc` se nepočítají. Pak následují seznamy procedur,
+na kterých výsledek stojí:
+
+- `not proved`: procedury s chybou nebo s něčím nepodporovaným. Když je v některém kontraktu nebo
+  predikátu špatné jméno nebo typ, jsou to všechny.
+- `trusted`: všechny `trusted proc` balíčku a volané knihovní procedury.
 
 Návratové kódy jsou 0 (vše je dokázané), 1 (chyby), 2 (bez chyb, ale výsledek stojí na něčem nedokázaném)
 a 3 (kontrola nešla spustit).
@@ -74,5 +134,7 @@ a 3 (kontrola nešla spustit).
   takže volající výsledek nemůže použít.
 - Předání vlastněného řezu, jehož prvky obsahují ukazatele, jako živého parametru a jeho převod na `in a`.
 - Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
+- Kontrakty, které mohou platit až po rozbalení více než 16 predikátů, viz
+  [rozporné předpoklady](proofs.md#rozporné-předpoklady).
 - Procedury s více než 10 000 cestami. Každé `if`, o kterém nejde rozhodnout, může jejich počet zdvojnásobit. Když je
   v proceduře chyba, hledají se další chyby jen na prvních 50 cestách.

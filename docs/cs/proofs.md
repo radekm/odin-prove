@@ -19,6 +19,8 @@ proc list_destroy:
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`.
+- `live p`: `p` patří do paměti, kterou volající drží živou po celé volání. Smí být jen v invariantech, viz
+  [níže](#živé-parametry-v-cyklu).
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání, viz [níže](#or).
@@ -35,7 +37,7 @@ Paměť má jen jednoho vlastníka, takže `owns p from a and owns q from a` zna
 by `free(p, a)` a po něm `free(q, a)` mohlo uvolnit tentýž blok dvakrát. Ze stejného důvodu
 `owns n from a and list(n.next, a)` znamená, že `n` není ve zbytku seznamu.
 
-Týká se to jen `owns`, `arena` a predikátů, které je obsahují. `in` a porovnání nic nevlastní:
+Týká se to jen `owns`, `arena` a predikátů, které je obsahují. `in`, `live` a porovnání nic nevlastní:
 
 - `p in a and q in a`: `p` a `q` se smí rovnat.
 - `owns p from a and p != nil`: obě části mluví o `p`, vlastní ho jen první.
@@ -52,7 +54,7 @@ nic, nebo `n` není `nil` a vlastní se.
 
 Ověřovač pokračuje pro každou možnost zvlášť, takže je musí umět rozlišit. Porovnání se rozhodnout dá, vlastnictví ne:
 za běhu nic neříká, která část `owns p from a or owns q from a` platí, takže by nešlo uvolnit ani jeden z ukazatelů. Proto
-vlevo nesmí být `owns`, `in`, `arena`, predikát ani `and`.
+vlevo nesmí být `owns`, `in`, `live`, `arena`, predikát ani `and`.
 
 Možností může být víc, všechny kromě poslední musí být porovnání: `p == nil or p == q or owns p from a`.
 
@@ -145,6 +147,36 @@ ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
 nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Jinak je potřeba procházet kopii: `xs := p.xs`.
 
+### Živé parametry v cyklu
+
+```
+total_size :: proc(n: ^Node) -> int {
+	n := n
+	total := 0
+	for n != nil {
+		total += n.size
+		n = n.next
+	}
+	return total
+}
+```
+
+```
+proc total_size:
+    loop 1:
+        invariant live n
+```
+
+O proměnné, do které cyklus přiřazuje, ví ověřovač jen to, co říkají invarianty. `live n` říká, že `n` patří do stejné
+paměti jako [živé parametry](#živé-parametry): je to `nil`, prázdný řetězec, neměnná statická data, nebo ukazuje do
+paměti, kterou volající drží živou po celé volání. Pro proměnné, které se v cyklu nemění, invariant potřeba není.
+
+`live n` je vlastně `n in x`, kde `x` je aréna volajícího, která nemá jméno a během volání se neresetuje. Ukazatele
+přečtené z této paměti jsou také `live`. Na rozdíl od `in a` tam nejde uložit žádný ukazatel, ani když je `live`.
+
+Vlastněný blok ani paměť, která je `in a`, na `live` převést nejde. Procedura je totiž může uvolnit pomocí `free` nebo
+`free_all`. Pro ně slouží invarianty s `owns`, predikátem nebo `in`.
+
 ## Gramatika
 
 Odsazení a konce řádků nemají význam, `//` začíná komentář. Klíčová slova se poznají podle pozice, takže proměnná se smí
@@ -160,6 +192,7 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 assertion = conjunct { "or" conjunct } .
 conjunct  = atom { "and" atom } .
 atom      = "owns" path "from" path
+          | "live" path
           | path "in" path
           | value ( "==" | "!=" ) value
           | NAME "(" [ value { "," value } ] ")"

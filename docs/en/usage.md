@@ -73,8 +73,8 @@ Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the resul
 - Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators and structures.
   Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
-- Loops which walk through a live parameter, such as `for n != nil { n = n.next }`. An invariant can't say that `n` is
-  still live, so accesses through it are reported as errors. Recursion works.
+- Procedures which return a pointer to memory of a live parameter, such as `return n.next`. `ensures` can't say it, so
+  the caller can't use the result.
 - Passing an owned slice whose elements contain pointers as a live parameter, or making it `in a`.
 - Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
 - Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number. When a procedure has

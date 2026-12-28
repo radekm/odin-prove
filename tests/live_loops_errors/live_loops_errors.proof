@@ -1,0 +1,80 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.name == "" and list(n.next, a))
+
+proc look:
+
+proc create:
+    ensures return in a
+
+proc bad_missing_invariant:
+
+proc bad_owned:
+    requires owns n from a
+    loop 1:
+        invariant live n
+
+proc bad_owned_list:
+    requires list(first, a)
+    loop 1:
+        invariant live n
+
+proc bad_in_arena:
+    requires arena(a) and first in a
+    loop 1:
+        invariant live n
+
+proc bad_in_parameter:
+    requires first in a
+    loop 1:
+        invariant live n
+
+proc bad_owned_in_iteration:
+    loop 1:
+        invariant live n
+
+proc bad_shared_in_iteration:
+    loop 1:
+        invariant live n
+
+proc bad_in_some_iteration:
+    requires other in a
+    loop 1:
+        invariant live n
+
+proc bad_inner_loop:
+    loop 1:
+        invariant live n
+
+proc bad_after_free:
+    requires owns first from a
+    loop 1:
+        invariant live n
+
+proc bad_store:
+    loop 1:
+        invariant live n
+
+proc bad_store_string:
+    loop 1:
+        invariant live n
+
+proc bad_free:
+    loop 1:
+        invariant live n
+
+proc bad_result:
+    ensures return in a
+    loop 1:
+        invariant live n
+
+proc bad_store_to_arena:
+    requires kept in a
+    loop 1:
+        invariant live n
+
+proc bad_takes_over:
+    loop 1:
+        invariant live n
+
+proc take:
+    requires owns n from a

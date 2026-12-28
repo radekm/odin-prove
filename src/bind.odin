@@ -56,7 +56,7 @@ Names :: struct {
 	params:      []Variable,
 	results:     []Variable,
 	has_results: bool, // otherwise they aren't known yet
-	in_loop:     bool, // unnamed results aren't known yet
+	in_loop:     bool, // it's an invariant, so unnamed results aren't known yet
 	locals:      []Variable, // later ones hide earlier ones, `entity` is -1 when it has no value outside of the loop's body
 	predicate:   ^Predicate, // the one whose body it is, or nil
 	is_guarded:  bool, // memory owned by `predicate` precedes
@@ -184,7 +184,11 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			bind_assertion(p, names, part) or_return
 		}
 
-	case .Owns, .In:
+	case .Owns, .In, .Live:
+		if assertion.kind == .Live && !names.in_loop {
+			report(p, .Error, assertion.pos, "`live` can be used only in invariants")
+			return
+		}
 		#partial switch path_kind(p, values[0]) {
 		case .Pointer, .Slice, .String:
 		case .Nil:
@@ -196,7 +200,9 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			report(p, .Error, values[0].pos, "expected a pointer, a slice or a string, found type `%s`", path_type(values[0]))
 			return
 		}
-		allocator = &values[1]
+		if assertion.kind != .Live {
+			allocator = &values[1]
+		}
 		names.is_guarded ||= assertion.kind == .Owns
 
 	case .Equal, .Not_Equal:

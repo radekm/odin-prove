@@ -1,0 +1,7 @@
+proc count:
+    loop 1:
+        invariant live n
+
+proc bad_last:
+    loop 1:
+        invariant live n

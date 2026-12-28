@@ -1,0 +1,64 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc count:
+    loop 1:
+        invariant live n
+
+proc count_hidden:
+    loop 1:
+        invariant live n
+
+proc alternate:
+    loop 1:
+        invariant live n and live m
+
+proc find:
+    loop 1:
+        invariant live n and live found
+
+proc walk_view:
+    loop 1:
+        invariant live n
+    loop 2:
+        invariant live view.node
+    loop 3:
+        invariant n == nil or live n
+
+proc nested:
+    loop 1:
+        invariant live n
+    loop 2:
+        invariant live child
+
+proc nested_same:
+    loop outer:
+        invariant live n
+    loop 2:
+        invariant live n and n != nil
+
+proc last_name:
+    ensures return in a
+    loop 1:
+        invariant live n
+        invariant live name and live names
+
+proc static_or_live:
+    loop 1:
+        invariant live n and live name
+
+proc copy_list:
+    borrows arena(scratch)
+    ensures return in out
+    loop 1:
+        invariant arena(scratch) and live n
+        invariant copied in out
+
+proc free_while_walking:
+    requires list(owned, a)
+    loop 1:
+        invariant live n and list(m, a)
+
+proc keyword:
+    loop 1:
+        invariant live live

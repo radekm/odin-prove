@@ -1,0 +1,4 @@
+proc g:
+    loop 1:
+        invariant live n and
+proc h: // ERROR: expected a value, found `proc`

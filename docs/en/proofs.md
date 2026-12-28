@@ -19,6 +19,8 @@ proc list_destroy:
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there.
+- `live p`: `p` belongs to memory which the caller keeps live during the whole call. It can be only in invariants, see
+  [below](#live-parameters-in-a-loop).
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
@@ -36,7 +38,7 @@ Memory has only one owner, so `owns p from a and owns q from a` also means that 
 it, `free(p, a)` followed by `free(q, a)` could free the same block twice. For the same reason
 `owns n from a and list(n.next, a)` means that `n` isn't in the rest of the list.
 
-This applies only to `owns`, `arena` and predicates which contain them. `in` and comparisons own nothing:
+This applies only to `owns`, `arena` and predicates which contain them. `in`, `live` and comparisons own nothing:
 
 - `p in a and q in a`: `p` and `q` can be equal.
 - `owns p from a and p != nil`: both parts are about `p`, only the first one owns it.
@@ -53,7 +55,8 @@ is owned, or `n` isn't `nil` and it's owned.
 
 The verifier continues separately for each possibility, so it must be able to tell them apart. A comparison can be
 decided, ownership can't: nothing in a running program says which part of `owns p from a or owns q from a` holds, so
-neither pointer could be freed. That's why `owns`, `in`, `arena`, predicates and `and` can't be on the left side.
+neither pointer could be freed. That's why `owns`, `in`, `live`, `arena`, predicates and `and` can't be on the left
+side.
 
 There can be more possibilities, all but the last one must be comparisons: `p == nil or p == q or owns p from a`.
 
@@ -150,6 +153,37 @@ slice up to the old length, possibly behind its end. That's why it's an error to
 loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
 through pointers. Otherwise iterate over a copy: `xs := p.xs`.
 
+### Live parameters in a loop
+
+```
+total_size :: proc(n: ^Node) -> int {
+	n := n
+	total := 0
+	for n != nil {
+		total += n.size
+		n = n.next
+	}
+	return total
+}
+```
+
+```
+proc total_size:
+    loop 1:
+        invariant live n
+```
+
+The verifier knows only what invariants say about a variable assigned in the loop. `live n` says that `n` belongs to the
+same memory as [live parameters](#live-parameters): it's `nil`, an empty string, immutable static data, or it points to
+memory which the caller keeps live during the whole call. Variables which don't change in the loop need no invariant.
+
+`live n` is in fact `n in x`, where `x` is an arena of the caller, which has no name and isn't reset during the call.
+Pointers read from this memory are `live` too. Unlike with `in a`, no pointers can be stored there, not even `live`
+ones.
+
+An owned block or memory which is `in a` can't become `live`, because the procedure can free it with `free` or
+`free_all`. Use invariants with `owns`, a predicate or `in` for them.
+
 ## Grammar
 
 Indentation and line breaks have no meaning and `//` starts a comment. Keywords are recognized by their position, so
@@ -165,6 +199,7 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 assertion = conjunct { "or" conjunct } .
 conjunct  = atom { "and" atom } .
 atom      = "owns" path "from" path
+          | "live" path
           | path "in" path
           | value ( "==" | "!=" ) value
           | NAME "(" [ value { "," value } ] ")"

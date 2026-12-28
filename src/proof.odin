@@ -46,7 +46,7 @@ Loop_Proof :: struct {
 Assertion_Kind :: enum {
 	Owns, // `values` are the memory and its allocator
 	In, // the same
-	Live, // only in invariants, memory which the caller keeps live during the call
+	Live, // memory which the caller keeps live during the call, `values[1]` is the parameter from which it came, if any
 	Equal,
 	Not_Equal,
 	Arena,
@@ -213,6 +213,10 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			next(q)
 			assertion.kind = .Live
 			append(&values, parse_path(q) or_return)
+			if peek(q) == "from" {
+				next(q)
+				append(&values, parse_path(q) or_return)
+			}
 
 		case is_name(peek(q)) && peek(q, 1) == "(":
 			assertion.predicate_name = next(q).text

@@ -133,8 +133,10 @@ Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the resul
 - Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators and structures.
   Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
-- Procedures which return a pointer to memory of a live parameter, such as `return n.next`. `ensures` can't say it, so
-  the caller can't use the result.
+- Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works
+  only for live parameters.
+- Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
+- Borrowing from a slice literal, such as `find_name({"a", "b"})` with `ensures live return`.
 - Passing an owned slice whose elements contain pointers as a live parameter, or making it `in a`.
 - Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
 - Contracts which can hold only after more than 16 predicates are unfolded, see

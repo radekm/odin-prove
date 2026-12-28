@@ -1,0 +1,136 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.other == nil and n.name in a and list(n.next, a))
+
+predicate named(n: ^Node, names: Allocator, a: Allocator):
+    owns n from a and n.next == nil and n.other == nil and n.name in names
+
+proc find:
+    ensures live return from first
+
+proc pick:
+    ensures live return
+
+proc name_of:
+    ensures live return from n
+
+proc names_of:
+    ensures live return from names
+
+proc look:
+
+proc look_at_name:
+
+proc keep:
+    requires n in a
+
+proc restore:
+    borrows list(n, a)
+
+proc take:
+    requires owns n from a
+
+proc bad_after_free:
+    requires list(first, a)
+
+proc bad_after_free_of_other:
+    requires list(first, a)
+
+proc bad_after_call:
+    requires owns first from a and first.next == nil and first.other == nil and first.name == ""
+
+proc bad_after_borrow:
+    requires list(first, a)
+
+proc bad_after_reset:
+    requires arena(a) and list(first, a)
+
+proc bad_shared_after_reset:
+    requires arena(a) and first in a
+
+proc bad_name_after_reset:
+    requires arena(scratch) and owns n from a
+    requires n.next == nil and n.other == nil and n.name in scratch
+
+proc bad_name_in_list_after_reset:
+    requires arena(scratch) and named(n, scratch, a)
+
+proc bad_other_source:
+    requires list(first, a) and list(second, a)
+
+proc bad_free:
+    requires list(first, a)
+
+proc bad_store:
+    requires list(first, a)
+
+proc bad_after_change:
+    requires list(first, a) and list(other, a) and first != nil and other != nil
+
+proc bad_read_after_free:
+    requires list(first, a)
+
+proc bad_number:
+    requires list(first, a) and first != nil
+
+proc bad_number_in_call:
+    requires list(first, a) and first != nil
+
+proc bad_number_in_loop:
+    requires list(first, a) and first != nil
+
+proc bad_store_to_arena:
+    requires list(first, a) and kept in a
+
+proc bad_moved_to_arena:
+    requires owns first from a and kept in a
+
+proc bad_return_owned:
+    ensures live return
+
+proc bad_return_shared:
+    requires kept in a
+    ensures live return
+
+proc bad_return_borrowed:
+    ensures live return
+
+proc bad_return_from_other:
+    ensures live return from first
+
+proc bad_return_from_any:
+    ensures live return from first
+
+proc bad_lost_source:
+    ensures live return from first
+    loop 1:
+        invariant live n
+
+proc bad_source_in_loop:
+    loop 1:
+        invariant live n from first
+
+proc bad_hidden_source:
+    ensures live return from first
+    loop 1:
+        invariant live first from first
+
+proc bad_hidden_before_loop:
+    loop 1:
+        invariant live first from first
+
+proc bad_after_loop:
+    requires list(first, a)
+    loop 1:
+        invariant list(first, a)
+
+proc bad_before_loop:
+    requires list(first, a)
+    loop 1:
+        invariant list(first, a)
+
+proc bad_reset_in_loop:
+    requires arena(scratch) and named(first, scratch, a)
+    loop 1:
+        invariant arena(scratch)
+
+proc literal_not_supported_yet:

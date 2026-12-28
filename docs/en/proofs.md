@@ -19,8 +19,9 @@ proc list_destroy:
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there.
-- `live p`: `p` belongs to memory which the caller keeps live during the whole call. It can be only in invariants, see
-  [below](#live-parameters-in-a-loop).
+- `live p from x`: `p` is `nil`, an empty string, immutable static data, or it points to memory reachable from the
+  [live parameter](#live-parameters) `x`, which the caller keeps live during the whole call. Without `from` it's from any
+  live parameter. It can be used only in `ensures` and invariants, see [below](#returning-a-pointer-from-a-live-parameter).
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
@@ -134,6 +135,61 @@ about all pointers in its memory that they are live. For `Node` with `next: ^Nod
 Each field of a structure passed by value is considered separately: with `requires owns pair.first from a` only
 `pair.second` is live.
 
+### Returning a pointer from a live parameter
+
+```
+find :: proc(first: ^Node, name: string) -> ^Node {
+	for n := first; n != nil; n = n.next {
+		if n.name == name {
+			return n
+		}
+	}
+	return nil
+}
+```
+
+```
+proc find:
+    ensures live return from first
+    loop 1:
+        invariant live n from first
+```
+
+`from` must be followed by a live parameter or its field, such as `view.node`. Without `from first` the result could be
+from `name` too, so the caller couldn't use it after memory of `name` is lost.
+
+A name after `from` always means the parameter, even when a local variable hides it. After `first := first` the
+invariant is `live first from first`, where only the first `first` is the local variable.
+
+What the caller knows about the result depends on where the argument `first` is:
+
+- With `first in a` the result is also `in a`.
+- When `first` is from a live parameter of the caller, the result is from the same one.
+- When `first` is owned, directly or by a predicate, the result is borrowed from that memory.
+
+A borrowed pointer can be read, passed as a live parameter, and numbers, booleans, enumerations and structures of them
+can be stored through it. Pointers read through it are borrowed too. It can't be freed and no pointers can be stored
+through it, not even `nil`.
+
+The verifier doesn't know which node was found, so the pointer can't be used after any part of the memory reachable from
+`first` at the time of the call
+
+- is freed or moved to an arena, or the arena it's from is reset,
+- is taken over by a call, even with `borrows`, or by invariants of a loop,
+- gets another pointer stored to it. Memory outside of the list could be read through `found.next` then.
+
+```
+found := find(first, "x")
+if found != nil {
+	found.value = 1
+	free(first, a)
+	found.value = 2 // error, `first` could have been found
+}
+```
+
+In a loop a borrowed pointer can be used without an invariant, unless the invariants own the memory from which it's
+borrowed.
+
 ### Contradictory assumptions
 
 Anything follows from a contradiction. With `requires p == nil and p != nil` even a procedure which frees `p` twice would
@@ -219,7 +275,7 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 assertion = conjunct { "or" conjunct } .
 conjunct  = atom { "and" atom } .
 atom      = "owns" path "from" path
-          | "live" path
+          | "live" path [ "from" path ]
           | path "in" path
           | value ( "==" | "!=" ) value
           | NAME "(" [ value { "," value } ] ")"

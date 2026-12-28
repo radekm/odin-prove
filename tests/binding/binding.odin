@@ -55,6 +55,21 @@ two_results :: proc() -> (int, int) {
 	return 1, 2
 }
 
+live_sources :: proc(first, second: ^Other, a: Allocator) -> ^Other {
+	return second
+}
+
+unknown_live_source :: proc(first: ^Other) -> ^Other {
+	return first
+}
+
+live_sources_in_loop :: proc(first: ^Other) {
+	n := first
+	for n != nil {
+		n = nil
+	}
+}
+
 unnamed_result :: proc(first: ^Other) -> ^Other {
 	for {
 	}

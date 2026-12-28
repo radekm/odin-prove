@@ -21,8 +21,9 @@ anything else (see [below](#what-isnt-verified-yet)) are reported as unproved.
 build/odin-prove <package directory> [-check-nil] [odin check flags]
 ```
 
-It runs `odin` from `PATH`, which must support `-export-semantics` (dev-2026-12). Only files which `odin check` uses for
-the given flags are checked.
+It runs `odin` from `PATH`, which must be dev-2026-12a or later. Older versions pass larger structures by reference, so
+a procedure could read its parameter after the original is freed. Only files which `odin check` uses for the given flags
+are checked.
 
 The solver [Z3](https://github.com/Z3Prover/z3) must be in `PATH` too (version 5.5.0 was tried).
 

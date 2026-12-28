@@ -123,6 +123,19 @@ check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Progr
 		return string(out), true
 	}
 
+	// Before dev-2026-12a larger structures were passed by reference, so the callee could change or free its parameter.
+	// The version is written as `odin version dev-2026-12-nightly:0cb00f8`, only the hash differs from dev-2026-12.
+	version := strings.trim_space(run_odin({"odin", "version"}) or_return)
+	date := version[max(strings.index(version, "dev-"), 0):]
+	if date < "dev-2026-12" || date >= "dev-3" || strings.contains(date, "709b1cf") {
+		fmt.eprintfln("%s is too old, dev-2026-12a is needed", version)
+		return nil, false
+	}
+	if slice.contains(flags, "-internal-by-reference") {
+		fmt.eprintln("-internal-by-reference isn't supported, parameters must be passed by value")
+		return nil, false
+	}
+
 	p = new(Program)
 	p.check_nil = check_nil
 	p.odin_root = strings.trim_right(strings.trim_space(run_odin({"odin", "root"}) or_return), "/\\")

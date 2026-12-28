@@ -877,8 +877,6 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				label = n.label
 			case ^ast.Range_Stmt:
 				label = n.label
-			case ^ast.Unroll_Range_Stmt:
-				label = n.label
 			case:
 				return v
 			}

@@ -20,8 +20,9 @@ něco dalšího (viz [níže](#co-se-zatím-neověřuje)), vypíše jako nedoká
 build/odin-prove <adresář balíčku> [-check-nil] [parametry pro odin check]
 ```
 
-Nástroj spouští `odin` z `PATH`, který musí umět `-export-semantics` (dev-2026-12). Kontrolují se jen soubory, které
-`odin check` s danými parametry použije.
+Nástroj spouští `odin` z `PATH`, musí to být dev-2026-12a nebo novější. Starší verze předávají větší struktury odkazem,
+takže by procedura mohla číst svůj parametr i po uvolnění originálu. Kontrolují se jen soubory, které `odin check`
+s danými parametry použije.
 
 V `PATH` musí být také řešič [Z3](https://github.com/Z3Prover/z3) (vyzkoušená je verze 5.5.0).
 

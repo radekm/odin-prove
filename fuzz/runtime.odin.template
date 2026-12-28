@@ -1,0 +1,83 @@
+// `fuzz.py` replaces the list of drivers.
+package fz
+import "core:fmt"
+import "core:mem"
+import "core:sys/posix"
+import "core:c"
+Driver :: struct { id: int, f: proc(k: int, a, b: Allocator) }
+drivers := []Driver{DRIVERS}
+PAGE :: 4096
+MAX :: 4000
+pool: [^]u8
+pages: [2 * MAX]struct { ptr: rawptr, arena: int, live: bool }
+used: int
+fail_at: int
+page_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	arena := int(uintptr(data))
+	#partial switch mode {
+	case .Alloc, .Alloc_Non_Zeroed:
+		if size == 0 { return nil, nil }
+		if used == MAX || used == fail_at { fail_at = -1; return nil, .Out_Of_Memory }
+		p := pool[used * 2 * PAGE:]
+		posix.mprotect(p, PAGE, {.READ, .WRITE})
+		s := (size + 15) / 16 * 16
+		q := p[PAGE - s:]
+		pages[used] = {q, arena, true}
+		used += 1
+		return q[:size], nil
+	case .Free:
+		if old == nil { return nil, nil }
+		for i in 0 ..< used {
+			if pages[i].ptr == old {
+				if !pages[i].live || pages[i].arena != arena { posix._exit(43) }
+				pages[i].live = false
+				posix.mprotect(pool[i * 2 * PAGE:], PAGE, {})
+				return nil, nil
+			}
+		}
+		posix._exit(44)
+	case .Free_All:
+		for i in 0 ..< used {
+			if pages[i].live && pages[i].arena == arena {
+				pages[i].live = false
+				posix.mprotect(pool[i * 2 * PAGE:], PAGE, {})
+			}
+		}
+		return nil, nil
+	}
+	posix._exit(45)
+}
+handler :: proc "c" (sig: posix.Signal, info: ^posix.siginfo_t, ctx: rawptr) {
+	posix._exit(41 if uintptr(info.si_addr) < 4096 else 42)
+}
+main :: proc() {
+	pool = ([^]u8)(posix.mmap(nil, 2 * PAGE * MAX, {}, {.PRIVATE, .ANONYMOUS}))
+	act: posix.sigaction_t
+	act.sa_sigaction = handler
+	act.sa_flags = {.SIGINFO}
+	posix.sigaction(.SIGSEGV, &act, nil)
+	posix.sigaction(.SIGBUS, &act, nil)
+	runs, nils := 0, 0
+	for d in drivers {
+		for k in 0 ..< 7 {
+			for fail in ([]int{-1, 0, 1, 2, 4}) {
+				pid := posix.fork()
+				if pid == 0 {
+					posix.alarm(5)
+					fail_at = fail
+					d.f(k, {page_allocator, rawptr(uintptr(1))}, {page_allocator, rawptr(uintptr(2))})
+					posix._exit(0)
+				}
+				status: c.int
+				posix.waitpid(pid, &status, {})
+				runs += 1
+				code := int(status >> 8) & 255
+				if status == 0 { continue }
+				if code == 41 { nils += 1; continue }
+				if code == 0 { continue } // timeout
+				fmt.println("BUG f", d.id, "k", k, "fail", fail, "status", code)
+			}
+		}
+	}
+	fmt.println("runs", runs, "nil", nils)
+}

@@ -7,7 +7,10 @@ checked.
 The result holds only for runs which don't access memory through `nil`. The verifier assumes that the program ends there,
 but the compiler can omit such an access or continue with a garbage value instead. An access which always goes through
 `nil` is an error. With `-check-nil` every access where `nil` can't be ruled out is an error too, and the result then
-holds for all runs. In that case the result of `new` must be compared with `nil` before it's used.
+holds for all runs. In that case the pointer or the error returned by `new` must be checked before the pointer is used.
+
+Allocators are assumed to make `new` return either a pointer or an error. It isn't true for the empty allocator
+`Allocator{}`, which returns `nil` without an error. It isn't assumed for types of size zero.
 
 **The tool isn't finished:** it can verify only memory described by `owns` and predicates. Procedures which need anything
 else (see [below](#what-isnt-verified-yet)) are reported as unproved.

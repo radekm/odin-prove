@@ -161,8 +161,15 @@ check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Progr
 		fmt.eprintfln("Semantics of %s weren't exported", target)
 		return nil, false
 	}
-	for i in 0 ..< len(p.semantics.entities) {
+	is_allocator_error_exported := false
+	for entity, i in p.semantics.entities {
 		add_type(p, i)
+		is_allocator_error_exported ||= entity.kind == .Type && entity.pkg == "runtime" && entity.name == "Allocator_Error"
+	}
+	if !is_allocator_error_exported {
+		// Only types named by the program are exported, but `new` returns this one. If the program has its own type of that
+		// name, it can't be told apart.
+		p.types["Allocator_Error"] = "" if "Allocator_Error" in p.types else "enum byte {}"
 	}
 
 	for library in LIBRARY_PROOFS {

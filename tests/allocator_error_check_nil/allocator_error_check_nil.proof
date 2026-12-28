@@ -1,0 +1,2 @@
+proc check_error:
+    ensures return == nil or owns return from a

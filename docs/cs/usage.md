@@ -6,7 +6,10 @@ alokátorem. Neuvolněná paměť není chyba. Meze polí, `nil`, vlákna a výs
 Výsledek platí jen pro běhy, které nesáhnou na paměť přes `nil`. Ověřovač předpokládá, že tam program skončí, ale
 překladač může takový přístup vynechat nebo místo něj použít nesmyslnou hodnotu a pokračovat. Přístup, který vede přes
 `nil` vždy, je chyba. S parametrem `-check-nil` je chyba i každý přístup, u kterého `nil` nejde vyloučit, a výsledek pak
-platí pro všechny běhy. Výsledek `new` se v tom případě musí před použitím porovnat s `nil`.
+platí pro všechny běhy. V tom případě se po `new` musí před použitím ukazatele zkontrolovat ukazatel, nebo chyba.
+
+O alokátorech se předpokládá, že `new` vrátí buď ukazatel, nebo chybu. Neplatí to pro prázdný alokátor `Allocator{}`,
+který vrátí `nil` bez chyby. U typů s nulovou velikostí se to nepředpokládá.
 
 **Nástroj není hotový:** ověřit zatím umí jen paměť popsanou pomocí `owns` a predikátů. Procedury, které potřebují něco
 dalšího (viz [níže](#co-se-zatím-neověřuje)), vypíše jako nedokázané.

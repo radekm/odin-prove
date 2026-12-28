@@ -477,7 +477,13 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		type := pointed_type(v.p, v.procedure.types[expr])
 		pointer := make_symbol(v.solver, .Int)
 		results[0] = {term = pointer}
-		if !decide(v, is_null(v, pointer)) {
+		if decide(v, is_null(v, pointer)) {
+			// Without this assumption about allocators the program would have to check the pointer instead of the error.
+			if has_size(v.p, type) {
+				assume(v, make_not(v.solver, is_null(v, results[1].term)))
+			}
+		} else {
+			results[1].term = make_integer(v.solver, 0)
 			block := Chunk{kind = .Block, pos = expr.pos, pointer = pointer, allocator = args[1].term, type = type}
 			block.value = make_value(v, type, is_zero = true)
 			add_block(v, block)

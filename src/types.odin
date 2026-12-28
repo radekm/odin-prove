@@ -125,6 +125,16 @@ field_type :: proc(p: ^Program, value_type, name: string) -> (type: string, ok: 
 	return "", false
 }
 
+// Whether values of the type surely take some memory.
+has_size :: proc(p: ^Program, type: string) -> bool {
+	_, kind := resolve_type(p, type)
+	if kind == .Struct {
+		index, found := p.type_entities[type]
+		return found && p.semantics.entities[index].size > 0
+	}
+	return kind != .Unknown && kind != .Nil
+}
+
 is_same_type :: proc(p: ^Program, a, b: string) -> bool {
 	if a == b {
 		return true

@@ -403,7 +403,7 @@ add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, po
 }
 
 // Checks that all pointers in the value are `in allocator`. Owned blocks are moved there for good, together with everything
-// they point to. `purpose` is for messages.
+// they point to. It never happens for `v.live`, because no block is from it. `purpose` is for messages.
 check_shared :: proc(
 	v: ^Verifier, value: Value, type: string, allocator: Term, pos: tokenizer.Pos, purpose: string,
 ) -> (ok: bool) {
@@ -668,7 +668,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 		}
 		for assertion, i in known {
 			switch assertion.kind {
-			case .Not_Equal, .Arena:
+			case .Not_Equal, .Arena, .Live:
 			case .Equal:
 				if says_empty(assertion, param, steps) {
 					return true
@@ -797,16 +797,19 @@ eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (
 	return make_not(v.solver, condition) if assertion.kind == .Not_Equal else condition, true
 }
 
-// Evaluates `owns` or `in`. The chunk has no `value`, it's returned separately.
+// Evaluates `owns`, `in` or `live`. The chunk has no `value`, it's returned separately.
 eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chunk: Chunk, value: Value, ok: bool) {
 	path := assertion.values[0]
 	value = eval_path(v, scope, path) or_return
-	allocator := eval_path(v, scope, assertion.values[1]) or_return
+	allocator := v.live
+	if assertion.kind != .Live {
+		allocator = (eval_path(v, scope, assertion.values[1]) or_return).term
+	}
 	chunk = {
 		kind      = .Block if assertion.kind == .Owns else .Shared,
 		pos       = v.pos,
 		pointer   = data_pointer(value),
-		allocator = allocator.term,
+		allocator = allocator,
 		type      = memory_type(v.p, path.types[len(path.steps)]),
 	}
 	if chunk.pointer == OPAQUE || chunk.allocator == OPAQUE {
@@ -863,7 +866,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		append(&scope.owned, block)
 	case .Predicate:
 		append(&v.chunks, eval_predicate(v, scope, assertion) or_return)
-	case .In:
+	case .In, .Live:
 		shared, _ := eval_memory(v, scope, assertion) or_return
 		if shared.pointer != make_integer(v.solver, 0) {
 			append(&v.shared, shared)
@@ -935,7 +938,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		}
 		inner := Scope{params = wanted.args, purpose = scope.purpose}
 		return consume(v, &inner, wanted.predicate.body)
-	case .In:
+	case .In, .Live:
 		wanted, value := eval_memory(v, scope, assertion) or_return
 		path := assertion.values[0]
 		type := path.types[len(path.steps)]
@@ -1144,7 +1147,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 	is_first := true
 	for chunk in v.shared {
 		if name := describe_term(v, chunk.pointer); chunk.allocator != v.static && name != "?" && name != "nil" {
-			strings.write_string(&b, "\n\tlive here: " if is_first else ", ")
+			strings.write_string(&b, "\n\tavailable here: " if is_first else ", ")
 			fmt.sbprintf(&b, "`%s` (from %d:%d)", describe_chunk(v, chunk), chunk.pos.line, chunk.pos.column)
 			is_first = false
 		}
@@ -1159,7 +1162,7 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 	case .Shared:
 		pointer := describe_term(v, chunk.pointer)
 		if chunk.allocator == v.live {
-			return fmt.aprintf("%s is live during the call", pointer)
+			return fmt.aprintf("live %s", pointer)
 		}
 		return fmt.aprintf("%s in %s", pointer, describe_term(v, chunk.allocator))
 	case .Arena:
@@ -1263,6 +1266,8 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 		return fmt.aprintf("owns %s from %s", path_text(values[0]), path_text(values[1]))
 	case .In:
 		return fmt.aprintf("%s in %s", path_text(values[0]), path_text(values[1]))
+	case .Live:
+		return fmt.aprintf("live %s", path_text(values[0]))
 	case .Equal:
 		return fmt.aprintf("%s == %s", path_text(values[0]), path_text(values[1]))
 	case .Not_Equal:

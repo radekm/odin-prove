@@ -70,8 +70,8 @@ a 3 (kontrola nešla spustit).
 - Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor a struktura. Paměť, která obsahuje
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
-- Cykly, které procházejí živý parametr, například `for n != nil { n = n.next }`. Invariant neumí říct, že `n` je pořád
-  živý, takže se přístupy přes něj hlásí jako chyby. Rekurze funguje.
+- Procedury, které vracejí ukazatel do paměti živého parametru, například `return n.next`. `ensures` to neumí říct,
+  takže volající výsledek nemůže použít.
 - Předání vlastněného řezu, jehož prvky obsahují ukazatele, jako živého parametru a jeho převod na `in a`.
 - Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
 - Procedury s více než 10 000 cestami. Každé `if`, o kterém nejde rozhodnout, může jejich počet zdvojnásobit. Když je

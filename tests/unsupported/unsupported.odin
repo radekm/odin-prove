@@ -17,6 +17,10 @@ Overlapping :: struct #raw_union {
 	b: int,
 }
 
+Pair :: struct {
+	a, b: int,
+}
+
 global: ^Node
 number := 5
 initialized := pure() // ERROR: call in a value of a global variable
@@ -52,10 +56,13 @@ uninitialized :: proc() {
 	n.value = 1
 }
 
-control_flow :: proc(x: int, xs: []int) {
-	defer x_is_used(x) // ERROR: statement isn't supported yet: `defer
-	switch x { // ERROR: statement isn't supported yet: `switch x { ...`
-	case 1:
+control_flow :: proc(x: int, xs: []int, u: union {int}, pair: Pair) {
+	defer x_is_used(x) // ERROR: `x_is_used` has no contract
+	switch n in u { // ERROR: statement isn't supported yet: `switch n in u { ...`
+	case int:
+	}
+	label: switch pair { // ERROR: `switch` over type `Pair` isn't supported yet
+	case {}: // ERROR: expression isn't supported yet
 	}
 	when ODIN_DEBUG { // ERROR: statement isn't supported yet
 	}

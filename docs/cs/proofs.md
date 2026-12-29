@@ -99,7 +99,8 @@ výsledek potřebuje kontrakt. Alokátor do takové paměti uložit jde, ale po 
 
 ## Procedury
 
-- `requires` musí platit při volání procedury, `ensures` při návratu a `borrows` v obou případech.
+- `requires` musí platit při volání procedury, `ensures` při návratu a `borrows` v obou případech. Příkazy
+  odložené pomocí `defer` se provedou ještě před návratem.
 - `return` je jediný výsledek, pojmenované výsledky mají svá jména. Výsledky jde použít v `ensures` a v invariantech.
 - Ukazatele, řetězce a řezy v parametrech, které nejsou v `owns`, `in` ani v predikátu v `requires` nebo `borrows`, musí
   být živé po celé volání, viz [níže](#živé-parametry).

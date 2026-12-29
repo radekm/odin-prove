@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:odin/ast"
+import "core:odin/tokenizer"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -38,13 +39,14 @@ Flow_Kind :: enum {
 	Next,
 	Break,
 	Continue,
+	Fallthrough,
 	Return,
 }
 
 // How a statement was left.
 Flow :: struct {
 	kind:    Flow_Kind,
-	label:   string, // of `break` and `continue`, empty for the innermost loop
+	label:   string, // of `break` and `continue`, empty for the innermost loop or `switch`
 	results: []Value, // of `return`
 }
 
@@ -401,6 +403,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		}
 		return make_value(v, type), true
 
+	case ^ast.Implicit_Selector_Expr:
+		return constant_value(v, find_entity(v.p, v.procedure.file, e.field.pos.offset), type), true
+
 	case ^ast.Selector_Expr:
 		if e.expr not_in v.procedure.types {
 			return constant_value(v, find_entity(v.p, v.procedure.file, e.field.pos.offset), type), true
@@ -446,52 +451,56 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			return eval(v, e.right)
 		}
 		right := eval(v, e.right) or_return
-		for side in ([]^ast.Expr{e.left, e.right}) {
-			definition, kind := resolve_type(v.p, v.procedure.types[side])
-			switch definition {
-			case "f16", "f32", "f64", "untyped float":
-				return make_value(v, type), true // NaN isn't equal to itself
-			}
-			if kind == .Slice && (e.op.kind == .Cmp_Eq || e.op.kind == .Not_Eq) { // the other side is `nil`
-				condition := make_equal(s, data_pointer(left), data_pointer(right))
-				return {term = condition if e.op.kind == .Cmp_Eq else make_not(s, condition)}, true
-			}
-			if kind == .String {
-				left_empty, right_empty := is_empty(v, left), is_empty(v, right)
-				if left_empty == TRUE || right_empty == TRUE {
-					condition := right_empty if left_empty == TRUE else left_empty
-					#partial switch e.op.kind {
-					case .Cmp_Eq:
-						return {term = condition}, true
-					case .Not_Eq:
-						return {term = make_not(s, condition)}, true
-					}
-				}
-				return make_value(v, type), true
-			}
-		}
-		if left.term == OPAQUE || right.term == OPAQUE {
-			return make_value(v, type), true
-		}
 		#partial switch e.op.kind {
-		case .Cmp_Eq:
-			return {term = make_equal(s, left.term, right.term)}, true
-		case .Not_Eq:
-			return {term = make_not(s, make_equal(s, left.term, right.term))}, true
-		case .Lt:
-			return {term = make_less(s, left.term, right.term)}, true
-		case .Gt:
-			return {term = make_less(s, right.term, left.term)}, true
-		case .Lt_Eq:
-			return {term = make_not(s, make_less(s, right.term, left.term))}, true
-		case .Gt_Eq:
-			return {term = make_not(s, make_less(s, left.term, right.term))}, true
+		case .Cmp_Eq, .Not_Eq, .Lt, .Gt, .Lt_Eq, .Gt_Eq:
+			return compare(v, e.op.kind, left, right, v.procedure.types[e.left], v.procedure.types[e.right]), true
 		}
 		return make_value(v, type), true
 
 	case ^ast.Call_Expr:
 		results := eval_call(v, e) or_return
 		return results[0] if len(results) > 0 else Value{term = OPAQUE}, true
+	}
+	unreachable()
+}
+
+// The result is a new symbol when it isn't known.
+compare :: proc(
+	v: ^Verifier, operator: tokenizer.Token_Kind, left, right: Value, left_type, right_type: string,
+) -> Value {
+	s := v.solver
+	negate_if :: proc(s: ^Solver, term: Term, condition: bool) -> Value {
+		return {term = make_not(s, term) if condition else term}
+	}
+
+	is_equality := operator == .Cmp_Eq || operator == .Not_Eq
+	for type in ([]string{left_type, right_type}) {
+		definition, kind := resolve_type(v.p, type)
+		switch definition {
+		case "f16", "f32", "f64", "untyped float":
+			return make_value(v, "bool") // NaN isn't equal to itself
+		}
+		if kind == .Slice && is_equality { // the other side is `nil`
+			return negate_if(s, make_equal(s, data_pointer(left), data_pointer(right)), operator == .Not_Eq)
+		}
+		if kind == .String {
+			left_empty, right_empty := is_empty(v, left), is_empty(v, right)
+			if is_equality && (left_empty == TRUE || right_empty == TRUE) {
+				return negate_if(s, right_empty if left_empty == TRUE else left_empty, operator == .Not_Eq)
+			}
+			return make_value(v, "bool")
+		}
+	}
+	if left.term == OPAQUE || right.term == OPAQUE {
+		return make_value(v, "bool")
+	}
+	#partial switch operator {
+	case .Cmp_Eq, .Not_Eq:
+		return negate_if(s, make_equal(s, left.term, right.term), operator == .Not_Eq)
+	case .Lt, .Gt_Eq:
+		return negate_if(s, make_less(s, left.term, right.term), operator == .Gt_Eq)
+	case .Gt, .Lt_Eq:
+		return negate_if(s, make_less(s, right.term, left.term), operator == .Lt_Eq)
 	}
 	unreachable()
 }
@@ -521,7 +530,7 @@ constant_value :: proc(v: ^Verifier, entity: int, type: string) -> Value {
 		if e.value == "true" || e.value == "false" {
 			return {term = TRUE if e.value == "true" else FALSE}
 		}
-	case .Number:
+	case .Number, .Enum:
 		if number, ok := strconv.parse_i128(e.value); ok {
 			return {term = make_integer(v.solver, number)}
 		}
@@ -828,6 +837,31 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 	return true
 }
 
+// Its variables stay in `v.locals` after `return`, there they are useful for messages.
+exec_block :: proc(v: ^Verifier, stmts: []^ast.Stmt) -> (flow: Flow, ok: bool) {
+	visible := len(v.locals)
+	deferred: [dynamic]^ast.Stmt
+	for stmt in stmts {
+		if defer_stmt, is_defer := stmt.derived_stmt.(^ast.Defer_Stmt); is_defer {
+			append(&deferred, defer_stmt.stmt)
+			continue
+		}
+		flow = exec_stmt(v, stmt) or_return
+		if flow.kind != .Next {
+			break
+		}
+	}
+	pos := v.pos
+	#reverse for stmt in deferred {
+		exec_stmt(v, stmt) or_return // it can't jump out
+	}
+	v.pos = pos
+	if flow.kind != .Return {
+		resize(&v.locals, visible)
+	}
+	return flow, true
+}
+
 exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	if stmt == nil {
 		return {}, true
@@ -845,12 +879,7 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	case ^ast.Empty_Stmt:
 
 	case ^ast.Block_Stmt:
-		for inner in s.stmts {
-			flow = exec_stmt(v, inner) or_return
-			if flow.kind != .Next {
-				break
-			}
-		}
+		flow = exec_block(v, s.stmts) or_return
 
 	case ^ast.Expr_Stmt:
 		eval(v, s.expr) or_return
@@ -895,6 +924,56 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		condition := eval(v, s.cond) or_return
 		flow = exec_stmt(v, s.body if decide(v, condition.term) else s.else_stmt) or_return
 
+	case ^ast.Switch_Stmt:
+		exec_stmt(v, s.init) or_return
+		tag := Value{term = TRUE}
+		tag_type := "bool"
+		if s.cond != nil {
+			tag = eval(v, s.cond) or_return
+			tag_type = v.procedure.types[s.cond]
+		}
+		clauses := s.body.derived_stmt.(^ast.Block_Stmt).stmts
+		selected, default := -1, -1
+		search: for clause_stmt, i in clauses {
+			clause := clause_stmt.derived_stmt.(^ast.Case_Clause)
+			if len(clause.list) == 0 {
+				default = i // it's used only when no other case matches
+			}
+			for expr in clause.list { // they are evaluated until one matches
+				condition: Term
+				if low, high, includes_high, is_range := range_bounds(expr); is_range {
+					low_value, high_value := eval(v, low) or_return, eval(v, high) or_return
+					low_type, high_type := v.procedure.types[low], v.procedure.types[high]
+					above := compare(v, .Gt_Eq, tag, low_value, tag_type, low_type)
+					below := compare(v, .Lt_Eq if includes_high else .Lt, tag, high_value, tag_type, high_type)
+					condition = make_and(v.solver, above.term, below.term)
+				} else {
+					value := eval(v, expr) or_return
+					condition = compare(v, .Cmp_Eq, tag, value, tag_type, v.procedure.types[expr]).term
+				}
+				if decide(v, condition) {
+					selected = i
+					break search
+				}
+			}
+		}
+		if selected < 0 {
+			selected = default
+		}
+		for i := selected; i >= 0; i += 1 {
+			flow = exec_block(v, clauses[i].derived_stmt.(^ast.Case_Clause).body) or_return
+			if flow.kind != .Fallthrough {
+				break
+			}
+			flow = {}
+		}
+		if flow.kind == .Break {
+			label := s.label.derived_expr.(^ast.Ident).name if s.label != nil else ""
+			if flow.label == "" || flow.label == label {
+				flow = {}
+			}
+		}
+
 	case ^ast.For_Stmt:
 		exec_stmt(v, s.init) or_return
 		flow = exec_loop(v, s) or_return
@@ -909,12 +988,23 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		values, types := eval_list(v, s.results, len(v.procedure.results)) or_return
 		for &value, i in values {
 			value = convert(v, value, types[i], v.procedure.results[i].type)
+			// Deferred statements can see it, but they can't change what is returned.
+			if result := v.procedure.results[i]; result.name != "" {
+				find_local(v, result.entity).value = value
+			}
 		}
 		v.pos = s.pos
 		return {kind = .Return, results = values}, true
 
 	case ^ast.Branch_Stmt:
-		flow.kind = .Break if s.tok.kind == .Break else .Continue
+		#partial switch s.tok.kind {
+		case .Break:
+			flow.kind = .Break
+		case .Continue:
+			flow.kind = .Continue
+		case .Fallthrough:
+			flow.kind = .Fallthrough
+		}
 		if s.label != nil {
 			flow.label = s.label.derived_expr.(^ast.Ident).name
 		}
@@ -923,7 +1013,7 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		unreachable()
 	}
 	if _, is_decl := stmt.derived_stmt.(^ast.Value_Decl); !is_decl && flow.kind != .Return {
-		resize(&v.locals, visible) // after `return` they are useful for messages
+		resize(&v.locals, visible)
 	}
 	return flow, true
 }

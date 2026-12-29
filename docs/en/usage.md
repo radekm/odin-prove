@@ -168,11 +168,11 @@ Tracing changes neither the result nor the queries.
 
 ## Supported code
 
-- Statements: declarations of variables, assignments, `if`, `for` with a condition or `for x in slice` (also
-  with `#unroll`), `break`, `continue`, `return`, blocks and calls. Constants, types and nested procedures can be declared
-  too.
-- Expressions: variables, constants, literals, fields, `p^`, arithmetic, comparisons and calls. A slice literal can be
-  only an argument of a call.
+- Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition
+  or `for x in slice` (also with `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, blocks and calls.
+  Constants, types and nested procedures can be declared too.
+- Expressions: variables, constants, values of enumerations, literals, fields, `p^`, arithmetic, comparisons and calls.
+  A slice literal can be only an argument of a call.
 - Allocators must be passed explicitly: `new(T, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
   `free_all`, `strings.clone` and `strings.concatenate`. Contracts for other packages can't be written yet.
@@ -193,5 +193,6 @@ Tracing changes neither the result nor the queries.
 - Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
 - Contracts which can hold only after more than 16 predicates are unfolded, see
   [contradictory assumptions](proofs.md#contradictory-assumptions).
-- Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number. When a procedure has
-  an error, only the first 50 paths are searched for other errors.
+- Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number, a `switch`
+  may multiply it by the number of its cases. When a procedure has an error, only the first 50 paths are searched for
+  other errors.

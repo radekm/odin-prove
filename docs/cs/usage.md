@@ -165,10 +165,11 @@ Výpis nemění výsledek ani dotazy.
 
 ## Podporovaný kód
 
-- Příkazy: deklarace proměnných, přiřazení, `if`, `for` s podmínkou nebo `for x in slice` (i s `#unroll`), `break`,
-  `continue`, `return`, bloky a volání. Deklarovat jde i konstanty, typy a vnořené procedury.
-- Výrazy: proměnné, konstanty, literály, pole struktur, `p^`, aritmetika, porovnání a volání. Literál řezu smí být jen
-  argumentem volání.
+- Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo
+  `for x in slice` (i s `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde
+  i konstanty, typy a vnořené procedury.
+- Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, aritmetika, porovnání a volání. Literál řezu
+  smí být jen argumentem volání.
 - Alokátor se musí předat výslovně: `new(T, a)`, ne `new(T)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `strings.clone`
   a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.
@@ -190,5 +191,6 @@ Výpis nemění výsledek ani dotazy.
 - Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
 - Kontrakty, které mohou platit až po rozbalení více než 16 predikátů, viz
   [rozporné předpoklady](proofs.md#rozporné-předpoklady).
-- Procedury s více než 10 000 cestami. Každé `if`, o kterém nejde rozhodnout, může jejich počet zdvojnásobit. Když je
-  v proceduře chyba, hledají se další chyby jen na prvních 50 cestách.
+- Procedury s více než 10 000 cestami. Každé `if`, o kterém nejde rozhodnout, může jejich počet zdvojnásobit,
+  `switch` ho může vynásobit počtem svých větví. Když je v proceduře chyba, hledají se další chyby jen na prvních
+  50 cestách.

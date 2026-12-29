@@ -11,17 +11,18 @@ Modes:
   focused  live parameters and predicates, slow
   tiny     short procedures which read, create, pass and walk through memory, it finds most bugs
   borrowed like `tiny`, but procedures return pointers from live parameters and callers use them
+  walking  like `tiny`, but callers often walk through owned memory and use the pointers after the loop
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -45,7 +46,7 @@ def ch(*xs): return R.choice(xs)
 def clause(f,t,name):
     c=R.random()
     e={'N':'nil','S':'""','X':'nil'}[t]
-    if c<(.12 if mode=='general' else .35): return None
+    if c<(.12 if mode=='general' else .06 if mode=='walking' else .35): return None
     if c<.4: return f'n.{f} == {e}'
     if c<.55: return f'n.{f} in a'
     if t=='N' and c<.85 and (mode!='tiny' or f=='next'): return f'{name}(n.{f}, a)'
@@ -293,7 +294,7 @@ def gen_tiny(i):
     L=lambda x: p.lines.append(chr(9)+x)
     F=['next','other','other','name','names']
     def pool(k): return [q for q in procs if q.kind==k]
-    kind='A' if i<2*NP else 'B' if i<4*NP else 'C'; p.kind=kind
+    kind='A' if i<(1 if mode=='walking' else 2)*NP else 'B' if i<4*NP else 'C'; p.kind=kind
     if mode=='borrowed' and (4*NP<=i<7*NP or i>=7*NP and R.random()<.1): return gen_returning(p)
     def val(f,vs,al='a'):
         v=R.choice(vs)
@@ -321,7 +322,8 @@ def gen_tiny(i):
         L(f'f{q.i}({", ".join(args+["k","a","b"])})')
     def walk(vs):  # through a list, the pointer can be used after the loop too
         p.n+=1; w=f'w{p.n}'; x=R.choice(vs)
-        inv=[f'live {w}'] if R.random()<(.85 if p.kind=='A' else .4) else [f'{w} in a'] if R.random()<.7 else []
+        borrows=p.kind!='A' and R.random()<.8 or p.kind=='A' and R.random()<.2
+        inv=[f'live {w} from {R.choice([x,x,x,w,R.choice(vs)])}'] if borrows else [f'live {w}'] if R.random()<(.85 if p.kind=='A' else .4) else [f'{w} in a'] if R.random()<.7 else []
         if p.arena and R.random()<.5: inv.append('arena(a)')
         p.loops.append(inv)
         L(f'{w} := {x}'); L(f'for i{p.n} := 0; i{p.n} < 3; i{p.n} += 1 {{'); L(f'if {w} == nil {{ break }}')
@@ -400,8 +402,28 @@ def gen_tiny(i):
         elif c<.8: L(f'if {b} == {v} {{ {ch(f"free({v}, a)",f"free({b}, a)",f"{v}.next = nil")} }}')
         elif c<.9: p.n+=1; L(f'c{p.n} := {b}.{ch("next","other")}'); L(f'if c{p.n} == nil {{ return }}'); borrowed.append(f'c{p.n}')
         else: f=R.choice(F); L(f'{ch(b,v,v)}.{f} = {val(f,[b,v])}')
-    if mode=='borrowed' and returning:
-        for _ in range(R.randint(1,2)): borrow()
+    if mode=='borrowed' and returning or mode=='walking':
+        for _ in range(R.randint(1,2)):
+            if mode=='borrowed': borrow(); continue
+            # the loop does little, so that the prover accepts it often
+            p.n+=1; w=f'w{p.n}'; x=R.choice(borrowed or vs) if R.random()<.2 else R.choice(vs)
+            source=ch(x,x,x,x,x,w,R.choice(vs)); inv=[f'live {w} from {source}']; inner=f'u{p.n}'
+            if R.random()<.12: inv.insert(R.randrange(2),ch('arena(a)',f'owns {R.choice(vs)} from a',f'q{R.randrange(4)}({R.choice(vs)}, a)'))
+            is_nested=R.random()<.25; p.loops.append(inv)
+            if is_nested: p.loops.append([f'live {inner} from {ch(w,w,source,R.choice(vs))}'])
+            if R.random()<.3: L(f'{R.choice(vs)}.value = 1')
+            L(f'{w} := {x}'+ch('','','.next','.other')); L(f'for i{p.n} := 0; i{p.n} < 3; i{p.n} += 1 {{'); L(f'if {w} == nil {{ break }}')
+            c=R.random()
+            if c<.4: L(f'{w}.value += 1')
+            elif c<.5: L(f'if k == i{p.n} {{ break }}; {w}.value = 2')
+            elif c<.6: call([w,w,x])
+            elif c<.7: L(f'if {R.choice(vs)} == {w} {{ {w}.value += 1 }}')
+            elif c<.73: L(ch(f'free({w}, a)',f'free({x}, a)','free_all(a)',f'{w}.next = {x}'))
+            if is_nested:
+                L(f'{inner} := {ch(w,w,x)}'); L(f'for j{p.n} := 0; j{p.n} < 3 && {inner} != nil; j{p.n} += 1 {{')
+                L(f'{inner}.value += 1; {inner} = {inner}.{ch("next","other")}'); L('}')
+            L(f'{w} = {ch(w+".next",w+".next",w+".other",w+".other",x,R.choice(vs),"new(Node, a)")}'); L('}')
+            L(f'if {w} == nil {{ return }}'); borrowed.append(w)
         if borrowed and R.random()<.6:  # something may end the loan just before the pointer is used
             b=borrowed[-1]; v=R.choice(vs); f=ch('next','other'); c=R.random()
             if c<.35: L(ch(f'free({v}, a)',f'free({v}, a)','free_all(a)'))
@@ -469,7 +491,7 @@ nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):
     old=list(procs); new=[]
     for _ in range(NP):
-        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny}[mode](nxt); nxt+=1; fix(p); new.append(p)
+        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny}[mode](nxt); nxt+=1; fix(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:

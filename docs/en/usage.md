@@ -1,15 +1,16 @@
 # Usage
 
 odin-prove verifies that every access of an Odin program goes to live memory and that nothing is freed twice or with a
-wrong allocator. Memory which is never freed is not an error. Bounds, `nil`, threads and results of procedures are not
-checked.
+wrong allocator. Memory which is never freed is not an error. `nil`, threads and results of procedures are not
+checked. Bounds of slices are checked by the program when it runs, so `#no_bounds_check` and `-no-bounds-check` can't be
+used.
 
 The result holds only for runs which don't access memory through `nil`. The verifier assumes that the program ends there,
 but the compiler can omit such an access or continue with a garbage value instead. An access which always goes through
 `nil` is an error. With `-check-nil` every access where `nil` can't be ruled out is an error too, and the result then
 holds for all runs. In that case the pointer or the error returned by `new` must be checked before the pointer is used.
 
-Allocators are assumed to make `new` return either a pointer or an error. It isn't true for the empty allocator
+Allocators are assumed to make `new` and `make` return either memory or an error. It isn't true for the empty allocator
 `Allocator{}`, which returns `nil` without an error. It isn't assumed for types of size zero.
 
 The result also relies on the compiler, on Z3 and on contracts of procedures which aren't proved. When procedures of the
@@ -178,12 +179,13 @@ Tracing changes neither the result nor the queries.
 - Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition
   or `for x in slice` (also with `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, blocks and calls.
   Constants, types and nested procedures can be declared too.
-- Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, arithmetic,
-  comparisons and calls. A slice literal can be only an argument of a call.
+- Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, `xs[i]`,
+  `&xs[i]`, `xs[i:j]`, `len(xs)`, arithmetic, comparisons and calls. A slice literal can be only an argument of a call.
 - Global variables of the checked package whose values contain no calls.
-- Allocators must be passed explicitly: `new(T, a)`, not `new(T)`.
+- Allocators must be passed explicitly: `new(T, a)`, `make([]T, n, a)` and `delete(xs, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
-  `free_all`, `strings.clone` and `strings.concatenate`. Contracts for other packages can't be written yet.
+  `free_all`, `make` and `delete` for slices and strings, `strings.clone` and `strings.concatenate`.
+  Contracts for other packages can't be written yet.
 - Types are exported without names of packages. When two different types have the same name, using their fields is refused.
 
 ## What isn't verified yet
@@ -193,7 +195,8 @@ Tracing changes neither the result nor the queries.
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
 - Structures with more than 16 fields are supported, but their fields aren't known to be zero after `new` or a declaration
   without a value.
-- Addresses of elements, such as `&xs[0]`, and addresses of variables and fields whose size may be zero.
+- Fixed arrays, dynamic arrays and maps, `for i in 0 ..< n`, `for x, i in xs` and `for &x in xs`.
+- Addresses of variables and fields and elements of slices whose size may be zero.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
 - Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works
@@ -202,7 +205,8 @@ Tracing changes neither the result nor the queries.
 - Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and live n from first`.
   A loop therefore can't go through a list and store pointers to it or remove its nodes.
 - Borrowing from a slice literal, such as `find_name({"a", "b"})` with `ensures live return`.
-- Passing an owned slice whose elements contain pointers as a live parameter, or making it `in a`.
+- Passing an owned slice as a live parameter or making it `in a`, when nothing is known about its
+  [elements](proofs.md#pointers-in-elements) and they can contain pointers.
 - Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
 - Contracts which can hold only after more than 16 predicates are unfolded, see
   [contradictory assumptions](proofs.md#contradictory-assumptions).

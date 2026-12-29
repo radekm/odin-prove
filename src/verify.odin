@@ -38,10 +38,10 @@ Changed_Variable :: struct {
 	entity: int,
 }
 
-// An access through a pointer or a call of a `trusted proc`.
+// An access through a pointer, an index or a call of a `trusted proc`.
 Checkpoint :: struct {
 	expr:     ^ast.Expr,
-	can_pass: bool, // on some path the pointer wasn't proved to be `nil`, or the contract didn't contradict the state
+	can_pass: bool, // on some path it wasn't proved that the program ends there
 }
 
 Flow_Kind :: enum {
@@ -61,11 +61,12 @@ Flow :: struct {
 
 // Memory or a variable.
 Place :: struct {
-	entity:  int, // -1 for memory
-	pointer: Term,
-	type:    string, // of the memory
-	fields:  []Place_Field, // they lead from the memory or the variable to the place
-	expr:    ^ast.Expr, // nil for `_`
+	entity:     int, // -1 for memory
+	pointer:    Term,
+	type:       string, // of the memory or of the element
+	is_element: bool, // it's in an element of the slice whose pointer is `pointer`
+	fields:     []Place_Field, // they lead from the memory, the element or the variable to the place
+	expr:       ^ast.Expr, // nil for `_`
 }
 
 Place_Field :: struct {
@@ -163,11 +164,14 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 					continue
 				}
 				text := expr_text(v, checkpoint.expr)
-				if call, is_call := checkpoint.expr.derived_expr.(^ast.Call_Expr); is_call {
-					add_diagnostic(v, .Error, call.pos,
+				#partial switch e in checkpoint.expr.derived_expr {
+				case ^ast.Call_Expr:
+					add_diagnostic(v, .Error, e.pos,
 					               "`%s` can never return, because `ensures` of `%s` contradict what is known here", text,
-					               procedure.calls[call].callee.name)
-				} else {
+					               procedure.calls[e].callee.name)
+				case ^ast.Index_Expr, ^ast.Slice_Expr:
+					add_diagnostic(v, .Error, checkpoint.expr.pos, "`%s` is always out of bounds", text)
+				case:
 					add_diagnostic(v, .Error, checkpoint.expr.pos, "`%s` always accesses memory through `nil`", text)
 				}
 			}
@@ -432,15 +436,20 @@ convert :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
 }
 
 // Finds memory for an access. The path ends when the pointer is `nil`. Contents of shared memory aren't tracked, so the
-// result is then a new `Shared` chunk with an unknown value. `fields` lead from the result to the place, there are fewer of
-// them when some fields were taken out of the block. With `is_address` only the address of the place is needed.
+// result is then a new `Shared` chunk with an unknown value. An owned slice is returned without a value, its
+// `type` is then from `memory_type`. `fields` lead from the result to the place, there are fewer of them when some fields
+// were taken out of the block. With `is_address` only the address of the place is needed.
 access :: proc(
 	v: ^Verifier, place: Place, is_address := false,
 ) -> (block: ^Chunk, fields: []Place_Field, ok: bool) {
 	pointer, type, expr := place.pointer, place.type, place.expr
+	fields = place.fields
+	if place.is_element { // it isn't `nil`, because the index was checked
+		type = strings.concatenate({ELEMENTS, type})
+	}
 	null := is_null(v, pointer)
 	not_null := make_not(v.solver, null)
-	if v.p.check_nil && !proves(v, not_null) {
+	if !place.is_element && v.p.check_nil && !proves(v, not_null) {
 		if find_shared(v, pointer) < 0 {
 			find_block(v, pointer, type, is_whole = false) // unfolding a predicate can prove it
 		}
@@ -451,18 +460,24 @@ access :: proc(
 			return
 		}
 	}
-	is_null := proves(v, null)
-	if is_null && proves(v, FALSE) {
-		return // the path can't happen
-	}
-	add_checkpoint(v, expr, !is_null)
-	if is_null {
-		return
+	if !place.is_element {
+		is_null := proves(v, null)
+		if is_null && proves(v, FALSE) {
+			return // the path can't happen
+		}
+		add_checkpoint(v, expr, !is_null)
+		if is_null {
+			return
+		}
 	}
 	assume(v, not_null)
-	fields = place.fields
 	shared := find_shared(v, pointer)
 	index := -1
+	if shared < 0 || find_loan(v, v.shared[shared].allocator) >= 0 {
+		if slice_index := find_owned_slice(v, pointer, type); slice_index >= 0 {
+			return &v.chunks[slice_index], fields, true
+		}
+	}
 	if shared < 0 {
 		index = find_block(v, pointer, type, is_whole = false)
 		if index < 0 {
@@ -473,7 +488,7 @@ access :: proc(
 		index = find_block(v, pointer, type, can_split = false, is_whole = false)
 	}
 	if index >= 0 {
-		if is_address {
+		if is_address || place.is_element {
 			return &v.chunks[index], fields, true
 		}
 		for index >= 0 && len(fields) > 0 && slice.contains(v.chunks[index].split, fields[0].index) {
@@ -494,7 +509,7 @@ access :: proc(
 		return
 	}
 	block = new_clone(v.shared[shared])
-	block.type, block.value = type, make_value(v, type)
+	block.type, block.value = place.type, make_value(v, place.type)
 	return block, fields, true
 }
 
@@ -502,7 +517,7 @@ is_in_memory :: proc(v: ^Verifier, place: ^ast.Expr) -> bool {
 	#partial switch e in place.derived_expr {
 	case ^ast.Paren_Expr:
 		return is_in_memory(v, e.expr)
-	case ^ast.Deref_Expr:
+	case ^ast.Deref_Expr, ^ast.Index_Expr:
 		return true
 	case ^ast.Selector_Expr:
 		return e.expr in v.procedure.types && (pointed_type(v.p, v.procedure.types[e.expr]) != "" || is_in_memory(v, e.expr))
@@ -520,6 +535,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 	if is_in_memory(v, expr) {
 		place := eval_place(v, expr) or_return
 		block, fields := access(v, place) or_return
+		if block.kind == .Block && is_elements(block.type) {
+			return read_element(v, block^, type, expr.pos), true
+		}
 		value = block.value
 		for field in fields {
 			value = value.fields[field.index] if field.index < len(value.fields) else Value{term = OPAQUE}
@@ -571,11 +589,16 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 	case ^ast.Unary_Expr:
 		if e.op.kind == .And {
 			place := eval_place(v, e.expr) or_return
-			if len(place.fields) == 0 {
+			if len(place.fields) == 0 && !place.is_element {
 				return {term = place.pointer}, true
 			}
 			access(v, place, is_address = true) or_return
 			pointer, struct_type := place.pointer, place.type
+			if place.is_element {
+				memory := strings.concatenate({ELEMENTS, place.type})
+				pointer = add_part(v, pointer, memory, place.type, expr_text(v, expr))
+				assume(v, make_not(s, is_null(v, pointer)))
+			}
 			for field in place.fields {
 				base := pointer
 				pointer = make_field(s, base, field.index)
@@ -584,7 +607,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 					is_known ||= address.pointer == pointer
 				}
 				if !is_known {
-					append(&v.addresses, Field_Address{pointer, field.type, base, struct_type, field.index})
+					append(&v.addresses, Field_Address{pointer, field.type, base, struct_type, field.index, ""})
 					assume(v, make_not(s, is_null(v, pointer)))
 				}
 				struct_type = field.type
@@ -612,11 +635,84 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		}
 		return make_value(v, type), true
 
+	case ^ast.Slice_Expr:
+		value = eval(v, e.expr) or_return
+		pointer, length := data_pointer(value), value.fields[1].term
+		low, high := make_integer(s, 0), length
+		if e.low != nil {
+			low = index_term(v, eval(v, e.low) or_return, v.procedure.types[e.low])
+		}
+		if e.high != nil {
+			high = index_term(v, eval(v, e.high) or_return, v.procedure.types[e.high])
+		}
+		is_ordered := make_and(s, make_not(s, make_less(s, low, make_integer(s, 0))), make_not(s, make_less(s, high, low)))
+		check_bounds(v, expr, make_and(s, is_ordered, make_not(s, make_less(s, length, high)))) or_return
+		starts_at_zero := proves(v, make_equal(s, low, make_integer(s, 0)))
+		if starts_at_zero && proves(v, make_equal(s, high, length)) {
+			return value, true
+		}
+		memory := memory_type(v.p, type)
+		part := Value{OPAQUE, make([]Value, 2)}
+		part.fields[0].term = add_part(v, pointer, memory, memory, expr_text(v, expr))
+		assume(v, make_equal(s, is_null(v, part.fields[0].term), is_null(v, pointer)))
+		if starts_at_zero {
+			part.fields[1].term = high
+			return part, true
+		}
+		// The solver doesn't know subtraction.
+		part_length := make_symbol(s, .Int)
+		part.fields[1].term = part_length
+		assume(v, make_not(s, make_less(s, part_length, make_integer(s, 0))))
+		assume(v, make_not(s, make_less(s, length, part_length)))
+		assume(v, make_equal(s, is_empty(v, part), make_equal(s, low, high)))
+		return part, true
+
 	case ^ast.Call_Expr:
+		if e not_in v.procedure.calls { // `len`
+			value = eval(v, e.args[0]) or_return
+			assume(v, make_not(s, make_less(s, value.fields[1].term, make_integer(s, 0))))
+			return value.fields[1], true
+		}
 		results := eval_call(v, e) or_return
 		return results[0] if len(results) > 0 else Value{term = OPAQUE}, true
 	}
 	unreachable()
+}
+
+// Remembers that the new pointer is inside of the slice.
+add_part :: proc(v: ^Verifier, base: Term, memory, type, text: string) -> Term {
+	pointer := make_symbol(v.solver, .Int)
+	append(&v.addresses, Field_Address{pointer, type, base, memory, -1, text})
+	return pointer
+}
+
+// The index as the program checks it. Larger types could be truncated before the check.
+index_term :: proc(v: ^Verifier, value: Value, type: string) -> Term {
+	definition, _ := resolve_type(v.p, type)
+	is_exact := value.term != OPAQUE && definition != "i128" && definition != "u128"
+	return value.term if is_exact else make_symbol(v.solver, .Int)
+}
+
+// The path ends when the index is out of bounds, because the program does too.
+check_bounds :: proc(v: ^Verifier, expr: ^ast.Expr, is_inside: Term) -> (ok: bool) {
+	can_pass := !proves(v, make_not(v.solver, is_inside))
+	if !can_pass && proves(v, FALSE) {
+		return // the path can't happen
+	}
+	add_checkpoint(v, expr, can_pass)
+	assume(v, is_inside)
+	return can_pass
+}
+
+// Values of elements aren't tracked, but it can be known where their pointers are. `type` is of the element or of its field.
+read_element :: proc(v: ^Verifier, block: Chunk, type: string, pos: tokenizer.Pos) -> Value {
+	value := make_value(v, type)
+	if !is_plain(v.p, type) {
+		if region, is_known := elements_region(v, block); is_known {
+			add_shared(v, value, type, region, pos)
+		}
+	}
+	return value
 }
 
 // The result is a new symbol when it isn't known.
@@ -636,6 +732,8 @@ compare :: proc(
 			return make_value(v, "bool") // NaN isn't equal to itself
 		}
 		if kind == .Slice && is_equality { // the other side is `nil`
+			assume_nil_is_empty(v, left, left_type)
+			assume_nil_is_empty(v, right, right_type)
 			return negate_if(s, make_equal(s, data_pointer(left), data_pointer(right)), operator == .Not_Eq)
 		}
 		if kind == .String {
@@ -731,7 +829,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 		index, _ := slice.linear_search(call.args, value)
 		param_type := callee.params[index].type
-		if callee.builtin == .New && index == 0 {
+		if (callee.builtin == .New || callee.builtin == .Make) && index == 0 {
 			continue
 		}
 		if literal, is_literal := value.derived_expr.(^ast.Comp_Lit); is_literal {
@@ -803,9 +901,30 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			add_block(v, block)
 		}
 
-	case .Free:
+	case .Make:
 		check_allocators(v, expr, call, args) or_return
-		pointer, allocator := args[0].term, args[1].term
+		type := v.procedure.types[expr]
+		length := index_term(v, args[1], v.procedure.types[call.args[1]])
+		is_zero := make_equal(v.solver, length, make_integer(v.solver, 0))
+		assume(v, make_not(v.solver, make_less(v.solver, length, make_integer(v.solver, 0)))) // otherwise it panics
+		pointer := make_symbol(v.solver, .Int)
+		assume(v, make_or(v.solver, make_not(v.solver, is_zero), is_null(v, pointer)))
+		if decide(v, is_null(v, pointer)) {
+			results[0] = make_value(v, type, is_zero = true)
+			assume(v, make_or(v.solver, is_zero, make_not(v.solver, is_null(v, results[1].term))))
+		} else {
+			results[0] = Value{OPAQUE, make([]Value, 2)}
+			results[0].fields[0].term, results[0].fields[1].term = pointer, length
+			results[1].term = make_integer(v.solver, 0)
+			block := Chunk{kind = .Block, pos = expr.pos, pointer = pointer, allocator = args[2].term, knows_elements = true}
+			block.type = memory_type(v.p, type)
+			block.value = {term = OPAQUE}
+			add_block(v, block)
+		}
+
+	case .Free, .Delete:
+		check_allocators(v, expr, call, args) or_return
+		pointer, allocator := data_pointer(args[0]), args[1].term
 		if pointer == OPAQUE {
 			stop_unsupported(v, expr.pos, "`%s`", expr_text(v, expr))
 			return
@@ -814,7 +933,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			break
 		}
 		wanted := describe_chunk(v, {kind = .Block, pointer = pointer, allocator = allocator})
-		index := find_block(v, pointer, pointed_type(v.p, v.procedure.types[call.args[0]]))
+		index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))
 		if index < 0 {
 			fail(v, expr.pos, "`%s` needs `%s`, which isn't proved%s", expr_text(v, expr), wanted,
 			     explain_missing(v, .Block, pointer))
@@ -934,6 +1053,14 @@ eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 	case ^ast.Deref_Expr:
 		pointer := eval(v, e.expr) or_return
 		return {entity = -1, pointer = pointer.term, type = v.procedure.types[expr], expr = expr}, true
+	case ^ast.Index_Expr:
+		value := eval(v, e.expr) or_return
+		index := index_term(v, eval(v, e.index) or_return, v.procedure.types[e.index])
+		is_negative := make_less(v.solver, index, make_integer(v.solver, 0))
+		is_inside := make_and(v.solver, make_not(v.solver, is_negative), make_less(v.solver, index, value.fields[1].term))
+		check_bounds(v, expr, is_inside) or_return
+		pointer, type := data_pointer(value), v.procedure.types[expr]
+		return {entity = -1, pointer = pointer, type = type, is_element = true, expr = expr}, true
 	case ^ast.Selector_Expr:
 		struct_type := v.procedure.types[e.expr]
 		if pointed := pointed_type(v.p, struct_type); pointed != "" {
@@ -994,7 +1121,15 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			}
 			return check_shared(v, value, v.procedure.types[place.expr], block.allocator, place.expr.pos, purpose)
 		}
-		block.value = replace(v, block.value, block.type, fields, value)
+		if !is_elements(block.type) {
+			block.value = replace(v, block.value, block.type, fields, value)
+		} else if element_type := block.type[len(ELEMENTS):]; !is_same_type(v.p, place.type, element_type) {
+			block.knows_elements = false // it's stored through an address of a field
+		} else if block.knows_elements && !is_plain(v.p, v.procedure.types[place.expr]) {
+			elements := slice.clone_to_dynamic(block.elements)
+			append(&elements, replace(v, make_value(v, element_type, is_zero = true), element_type, fields, value))
+			block.elements = elements[:]
+		}
 		if !is_plain(v.p, v.procedure.types[place.expr]) {
 			end_loans(v, block^, fmt.aprintf("`%s` was changed", expr_text(v, place.expr)))
 		}
@@ -1279,7 +1414,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			case ^ast.Proc_Lit:
 				return nil
 			case ^ast.Call_Expr:
-				finder.changes_memory = true
+				finder.changes_memory ||= n in finder.v.procedure.calls
 			case ^ast.Assign_Stmt:
 				for lhs in n.lhs {
 					entity := root_entity(finder.v, lhs)
@@ -1414,8 +1549,10 @@ root_entity :: proc(v: ^Verifier, place: ^ast.Expr) -> int {
 next_element :: proc(
 	v: ^Verifier, slice_expr: ^ast.Expr, value: Value, variables: []^ast.Expr, assigned: []int, changes_memory: bool,
 ) -> (ok: bool) {
-	// The compiler remembers only the length. The pointer is read again before each iteration, unless it's from a call.
-	if _, is_call := ast.unparen_expr(slice_expr).derived_expr.(^ast.Call_Expr); !is_call {
+	// The compiler remembers only the length. The pointer is read again before each iteration, unless it's a new slice.
+	_, is_call := ast.unparen_expr(slice_expr).derived_expr.(^ast.Call_Expr)
+	_, is_part := ast.unparen_expr(slice_expr).derived_expr.(^ast.Slice_Expr)
+	if !is_call && !is_part {
 		entity := root_entity(v, slice_expr)
 		is_in_memory := entity < 0 || entity in v.p.changed_globals || slice.contains(v.procedure.pointed[:], entity)
 		if is_in_memory && changes_memory || slice.contains(assigned, entity) {
@@ -1431,12 +1568,20 @@ next_element :: proc(
 	element := make_value(v, definition[2:])
 	if !proves(v, is_null(v, pointer)) { // otherwise elements have no size
 		shared := find_shared(v, pointer)
-		if shared < 0 && find_block(v, pointer, memory_type(v.p, type)) < 0 {
-			shared = find_shared(v, pointer) // a predicate could have been unfolded
-			if shared < 0 {
-				fail(v, slice_expr.pos, "elements of `%s` aren't proved to be in live memory%s",
-				     expr_text(v, slice_expr), explain_missing(v, .Block, pointer))
-				return
+		if shared < 0 {
+			index := find_owned_slice(v, pointer, memory_type(v.p, type))
+			if index < 0 {
+				index = find_block(v, pointer, memory_type(v.p, type))
+			}
+			if index < 0 {
+				shared = find_shared(v, pointer) // a predicate could have been unfolded
+				if shared < 0 {
+					fail(v, slice_expr.pos, "elements of `%s` aren't proved to be in live memory%s",
+					     expr_text(v, slice_expr), explain_missing(v, .Block, pointer))
+					return
+				}
+			} else {
+				element = read_element(v, v.chunks[index], definition[2:], slice_expr.pos)
 			}
 		}
 		if shared >= 0 {

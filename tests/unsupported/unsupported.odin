@@ -50,8 +50,10 @@ pointers :: proc(xs: []int, p: rawptr) {
 	pair: Pair
 	x := 1
 	q := &pair.empty // ERROR: address of a value with type `Empty` isn't supported yet: `&pair.empty`
-	r := &xs[0] // ERROR: expression isn't supported yet: `xs[0]`
-	y := xs[0] // ERROR: expression isn't supported yet: `xs[0]`
+	empty: []Empty
+	r := &empty[0] // ERROR: elements with type `Empty` aren't supported yet: `empty[0]`
+	pointer_to_slice: ^[]int
+	y := pointer_to_slice[0] // ERROR: elements of type `^[]int` aren't supported yet: `pointer_to_slice[0]`
 	n := (^Node)(p) // ERROR: call isn't supported yet: `(^Node)(p)`
 	m := cast(^Node)p // ERROR: expression isn't supported yet
 	_, _, _, _, _ = q, r, y, n, m
@@ -92,14 +94,28 @@ calls :: proc(f: proc(), a: Allocator, s: string) {
 	f() // ERROR: call isn't supported yet
 	x_is_used(1) // ERROR: `x_is_used` has no contract
 	n := new(Node) // ERROR: argument `allocator` must be passed explicitly
-	xs := make([]int, 3, a) // ERROR: has no contract
+	xs := make([dynamic]int, 3, a) // ERROR: has no contract
+	arrays := make([][4]int, 3, a) // ERROR: allocating this type isn't supported yet
+	empty := make([]Empty, 3, a) // ERROR: elements with type `Empty` aren't supported yet
+	ys := make([]int, 3) // ERROR: argument `allocator` must be passed explicitly
 	t := strings.to_upper(s, a) // ERROR: `strings.to_upper` has no contract
 	_ = strings.clone(s) // ERROR: argument `allocator` must be passed explicitly // UNPROVED: `strings.clone` is trusted
-	_, _, _ = n, xs, t
+	_, _, _, _, _, _ = n, xs, t, arrays, empty, ys
 }
 
 generic :: proc(x: $T) -> T { // ERROR: generic procedures aren't supported yet
 	return x
+}
+
+without_bounds_checks :: proc(xs: []int, i: int) -> int #no_bounds_check { // ERROR: `#no_bounds_check` isn't supported yet
+	return xs[i]
+}
+
+without_some_bounds_checks :: proc(xs: []int, i: int) {
+	#no_bounds_check { // ERROR: `#no_bounds_check` isn't supported yet
+		xs[i] = 1
+	}
+	#no_bounds_check xs[i] = 1 // ERROR: `#no_bounds_check` isn't supported yet
 }
 
 anonymous :: proc() {

@@ -1,0 +1,144 @@
+proc sum:
+
+proc look:
+
+proc look_at_node:
+
+proc take_node:
+    requires owns n
+
+proc keep_part:
+    requires owns xs from a
+
+proc after_delete:
+
+proc part_after_delete:
+    requires owns xs from a
+
+proc prefix_after_delete:
+    requires owns xs from a
+
+proc element_after_delete:
+    requires owns xs from a
+
+proc iterated_part_after_delete:
+    requires owns xs from a
+
+proc delete_twice:
+    requires owns s from a
+
+proc delete_part:
+    requires owns xs from a
+
+proc delete_prefix:
+    requires owns xs from a
+
+proc delete_empty_part:
+    requires owns xs from a
+
+proc delete_empty_string:
+    requires s == "" or owns s from a
+
+proc failed_make:
+    requires owns n from a
+
+proc delete_with_wrong_allocator:
+    requires owns xs from a
+
+proc delete_literal:
+
+proc free_element:
+    requires owns xs from a
+
+proc own_part:
+    requires owns xs from a
+
+proc own_element:
+    requires owns nodes from a
+
+proc empty_part_in_loop:
+    requires xs in a
+    borrows arena(a)
+    loop 1:
+        invariant arena(a) and part in b
+
+proc empty_part_after_call:
+    requires xs in a
+    borrows arena(a)
+
+proc keep_in:
+    requires xs in a
+    ensures xs in a
+
+proc always_outside:
+
+proc always_outside_part:
+
+proc large_index:
+    requires owns n from a
+
+proc elements_without_size:
+    requires owns n from a
+
+proc always_outside_empty:
+
+proc store_dead_element:
+    requires names in a and s in b
+
+proc store_through_element:
+    requires nodes in a
+
+proc store_to_live:
+
+proc store_to_live_part:
+
+proc element_of:
+    ensures live return from nodes
+
+proc part_of:
+    ensures live return from nodes
+
+proc borrowed_element_after_delete:
+
+proc borrowed_part_after_store:
+
+proc borrowed_part_after_store_through_element:
+
+proc pass_freed_element:
+
+proc pass_freed_field:
+
+proc pass_unknown_elements:
+    requires owns names from a
+
+proc move_unknown_elements:
+    requires owns names from a
+    ensures return in a
+
+proc stored_through_field:
+
+proc read_owned_element:
+
+proc element_from_other_arena:
+    ensures return in a
+
+proc part_from_other_arena:
+    ensures return in a
+
+proc moved_with_part:
+
+proc not_empty_result:
+    ensures return == nil
+
+proc not_nil_string:
+    ensures return == nil
+
+proc unknown_contents_in_loop:
+    requires owns names from a
+    loop 1:
+        invariant owns names from a
+
+proc changed_part:
+    requires owns xs from a
+    loop 1:
+        invariant owns xs from a

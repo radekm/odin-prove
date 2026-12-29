@@ -191,6 +191,10 @@ check :: proc(
 		fmt.eprintln("-internal-by-reference isn't supported, parameters must be passed by value")
 		return nil, false
 	}
+	if slice.contains(flags, "-no-bounds-check") {
+		fmt.eprintln("-no-bounds-check isn't supported, the program must end when an index is out of bounds")
+		return nil, false
+	}
 
 	p = new(Program)
 	p.check_nil, p.trace = check_nil, trace_options

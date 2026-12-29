@@ -67,9 +67,11 @@ resolve_type :: proc(p: ^Program, type: string) -> (definition: string, kind: Ty
 			return t, .Nil
 		case "bool", "b8", "b16", "b32", "b64", "untyped bool", "untyped boolean":
 			return t, .Boolean
+		case "byte":
+			return "u8", .Number
 		case "string", "untyped string":
 			return t, .String
-		case "int", "uint", "uintptr", "rune", "byte", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
+		case "int", "uint", "uintptr", "rune", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128",
 		     "f16", "f32", "f64", "untyped integer", "untyped float", "untyped rune":
 			return t, .Number
 		}
@@ -151,13 +153,34 @@ is_plain :: proc(p: ^Program, type: string) -> bool {
 	return false
 }
 
-is_same_type :: proc(p: ^Program, a, b: string) -> bool {
-	if a == b {
-		return true
+is_same_type :: proc(p: ^Program, a, b: string, depth := 16) -> bool {
+	if a == b || depth == 0 { // `A :: ^B` and `B :: ^A` never differ
+		return a == b
+	}
+	if is_elements(a) && is_elements(b) {
+		return is_same_type(p, a[len(ELEMENTS):], b[len(ELEMENTS):], depth - 1)
 	}
 	a_definition, a_kind := resolve_type(p, a)
 	b_definition, b_kind := resolve_type(p, b)
-	return a_kind != .Unknown && a_kind == b_kind && a_definition == b_definition
+	if a_kind != b_kind {
+		return false
+	}
+	#partial switch a_kind {
+	case .Unknown:
+		return false
+	case .Pointer:
+		return is_same_type(p, a_definition[1:], b_definition[1:], depth - 1)
+	case .Slice:
+		return is_same_type(p, a_definition[2:], b_definition[2:], depth - 1)
+	}
+	return a_definition == b_definition
+}
+
+// Memory of a slice or a string has a type like `[..]int`, which `resolve_type` doesn't know.
+ELEMENTS :: "[..]"
+
+is_elements :: proc(type: string) -> bool {
+	return strings.has_prefix(type, ELEMENTS)
 }
 
 // Parameters and results of a procedure type.

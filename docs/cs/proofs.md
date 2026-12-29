@@ -14,8 +14,8 @@ proc list_destroy:
 
 ## Tvrzení
 
-- `owns p from a`: `p` není `nil`, vznikl v `a` a nikdo jiný ho nevlastní. Jde uvolnit pomocí `free(p, a)`. Řetězec ani
-  řez není prázdný. O ukazatelích v prvcích vlastněného řezu se neví nic.
+- `owns p from a`: `p` není `nil`, vznikl v `a` a nikdo jiný ho nevlastní. Jde uvolnit pomocí `free(p, a)`, řetězec
+  nebo řez pomocí `delete(p, a)`. Řetězec ani řez není prázdný a je to celý blok, ne jeho [část](#řezy-a-řetězce).
 - `owns p`: totéž, ale není znám alokátor, takže `p` nejde uvolnit. Může to být i adresa
   [lokální proměnné](#adresy-proměnných) nebo [pole struktury](#adresy-polí).
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
@@ -29,7 +29,8 @@ proc list_destroy:
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání, viz [níže](#or).
-- `==`, `!=`: ukazatel nebo řez s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`. Prázdný řez nemusí být `nil`.
+- `==`, `!=`: ukazatel, řez nebo řetězec s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`. Prázdný řez nebo
+  řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
   tomu použití předcházet `owns`. Alokátory v predikátu musí být jeho parametry.
 
@@ -291,7 +292,76 @@ V tvrzení `&` být nemůže. Cyklus, který volá `push(&state.list, 1, a)`, m�
 `owns state and nodes(state.list.first, a)`. Invariant, který vlastní jen pole, potřebuje proměnnou: `list := &state.list`
 a `invariant owns list`. Zbytek `state` pak cyklus používat nemůže, ledaže je `state` lokální proměnná.
 
-### Globální proměnné
+## Řezy a řetězce
+
+```
+create :: proc(count: int, a: Allocator) -> []int {
+	xs := make([]int, count, a)
+	if len(xs) > 0 {
+		xs[0] = 1
+	}
+	return xs
+}
+
+use :: proc(a: Allocator) {
+	xs := create(5, a)
+	sort(xs[1:])
+	delete(xs, a)
+}
+```
+
+```
+proc create:
+    ensures return == nil or owns return from a
+
+proc sort:
+
+proc use:
+```
+
+`make` vrátí `nil`, nebo celý vlastněný řez. `delete` uvolní jen celý řez, `nil` neudělá nic. Totéž platí pro řetězce, které
+vrátí například `strings.clone`.
+
+- `xs[i]`, `&xs[i]` a `xs[i:j]` se nevlastní samostatně. Jsou živé, dokud je živý `xs`: když se `xs` uvolní, nejde je použít,
+  a když je `xs` `in a` nebo živý parametr, jsou i ony. Nejde je uvolnit ani předat přes `owns`.
+- Když se část nebo adresa prvku uloží do paměti, která je `in a`, musí být `in a` celý řez. Pokud je vlastněný, převede se.
+- Prázdná část nemusí být `nil`: `delete(xs[:0], a)` by uvolnil celý blok. Kontrakt procedury, jejíž výsledek má jít předat
+  `delete`, proto musí říkat `return == nil or owns return from a`, `return == ""` nestačí.
+- Za `xs[i]` ověřovač předpokládá, že `i` je v mezích, protože program by jinak skončil. Index, který je mimo meze vždy, je
+  chyba.
+- `xs[i:j]` paměť nečte, takže `xs` tam živý být nemusí.
+
+### Ukazatele v prvcích
+
+Hodnoty prvků si ověřovač nepamatuje. O ukazatelích v nich ví jen to, kde mohou být:
+
+- V řezu, který je `in a`, živý nebo vypůjčený, jsou ukazatele stejného druhu a platí pro ně stejná pravidla jako
+  pro pole struktur.
+- V řezu z `make` jsou nejdřív všechny `nil` a ověřovač si pamatuje, co se do nich uložilo. Řez tedy jde předat jako
+  [živý parametr](#živé-parametry) nebo převést na `in a`, když totéž platí pro vše, co se do něj uložilo.
+- V řezu z `owns` v kontraktu nebo invariantu se o ukazatelích neví nic. Přečíst je jde, použít ne.
+
+Ukazatel na vlastněný blok, který se do řezu uložil, nejde použít poté, co se z něj zase přečte. Řez vlastněných ukazatelů
+zatím popsat nejde. V aréně nic z toho nevadí, stačí invariant `parts in a`:
+
+```
+split :: proc(s: string, count: int, a: Allocator) -> []string {
+	parts := make([]string, count, a)
+	for i := 0; i < len(parts); i += 1 {
+		parts[i] = strings.clone(s[i:], a)
+	}
+	return parts
+}
+```
+
+```
+proc split:
+    ensures return in a
+    loop 1:
+        invariant parts in a
+```
+
+## Globální proměnné
 
 Globální proměnnou může změnit kterákoliv procedura, takže si ověřovač její hodnotu nepamatuje. Kontrolovat je potřeba
 lokální kopii: `if n := first; n != nil`.
@@ -322,7 +392,7 @@ smí cyklus z `a` jen alokovat.
 ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl by nový řez až do staré délky, třeba i za
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
 nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když se používá adresa `xs` nebo když je to
-globální proměnná, kterou něco v balíčku mění. Jinak je potřeba procházet kopii: `xs := p.xs`.
+globální proměnná, kterou něco v balíčku mění. Jinak je potřeba procházet kopii: `xs := p.xs`. Část jako v `for x in p.xs[1:]` kopie je.
 
 [Proměnné, jejichž adresa se používá](#adresy-proměnných), jde v cyklu používat i bez invariantu, pokud je invarianty
 nevlastní. Každá iterace musí jejich vlastnictví zachovat. Když cyklus mění ukazatele v takové proměnné, musí invarianty

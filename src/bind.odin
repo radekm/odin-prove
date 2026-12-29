@@ -613,8 +613,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				lit := b.procedure.lit
 				is_local := entity.file >= 0 && p.semantics.files[entity.file] == file.fullpath &&
 				            lit.pos.offset <= entity.offset && entity.offset < lit.end.offset
-				if !is_local {
-					reject(b, e, "global variable isn't supported yet")
+				if !is_local && index not_in p.globals {
+					reject(b, e, "this global variable isn't supported yet")
 					return ""
 				}
 				return type
@@ -701,11 +701,14 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				#partial switch operand in ast.unparen_expr(e.expr).derived_expr {
 				case ^ast.Ident:
-					if !has_size(p, type) { // different variables could have the same address
-						reject(b, e, fmt.aprintf("address of a variable with type `%s` isn't supported yet", type))
-						return ""
+					index := find_entity(p, file, operand.pos.offset)
+					if index not_in p.globals {
+						if !has_size(p, type) { // different variables could have the same address
+							reject(b, e, fmt.aprintf("address of a variable with type `%s` isn't supported yet", type))
+							return ""
+						}
+						append(&b.procedure.pointed, index)
 					}
-					append(&b.procedure.pointed, find_entity(p, file, operand.pos.offset))
 					return strings.concatenate({"^", type})
 				case ^ast.Deref_Expr:
 					return strings.concatenate({"^", type})

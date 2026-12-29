@@ -12,7 +12,8 @@ O alokátorech se předpokládá, že `new` vrátí buď ukazatel, nebo chybu. N
 který vrátí `nil` bez chyby. U typů s nulovou velikostí se to nepředpokládá.
 
 Výsledek stojí také na překladači, na Z3 a na kontraktech procedur, které nejsou dokázané. Když procedury balíčku volá
-jiný balíček, jejich `requires` tam nikdo nekontroluje.
+jiný balíček, jejich `requires` tam nikdo nekontroluje. Nikdo nekontroluje ani to, co jiné balíčky uloží do globálních
+proměnných balíčku.
 
 Procedury, které potřebují něco, co zatím nejde ověřit (viz [níže](#co-se-zatím-neověřuje)), nástroj vypíše jako
 nedokázané.
@@ -153,8 +154,8 @@ Tělo se ověřuje po jednotlivých cestách. `split` znamená, že jsou možné
 některá pozdější s opačnou. Co mají cesty společné, se vypíše jen jednou.
 
 `t12` je hodnota, pro kterou program právě nemá jméno, například předchozí hodnota proměnné. `f()` je výsledek
-posledního volání. `static`, `live` a `stack` ve `facts` zastupují alokátor statických dat, živé paměti a lokálních
-proměnných.
+posledního volání. `static`, `live`, `stack` a `forever` ve `facts` zastupují alokátor statických dat, živé paměti,
+lokálních proměnných a globálních proměnných.
 
 Ověřovač nejdřív předpokládá, že cykly nemění ukazatele v [proměnných, jejichž adresa se
 používá](proofs.md#adresy-proměnných). Když zjistí, že je některý cyklus mění, napíše to do průběhu a ověří proceduru
@@ -175,6 +176,7 @@ Výpis nemění výsledek ani dotazy.
   i konstanty, typy a vnořené procedury.
 - Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, aritmetika, porovnání a volání. Literál
   řezu smí být jen argumentem volání.
+- Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují volání.
 - Alokátor se musí předat výslovně: `new(T, a)`, ne `new(T)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `strings.clone`
   a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.
@@ -186,6 +188,8 @@ Výpis nemění výsledek ani dotazy.
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
 - Adresy polí a prvků, například `&p.next`, a adresy proměnných, které mohou mít nulovou velikost.
+- Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
+  mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
 - Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)`. `live` v `ensures`
   funguje jen pro živé parametry.
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam

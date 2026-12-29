@@ -77,6 +77,11 @@ Local :: struct {
 	has_ended: bool, // the block doesn't exist anymore
 }
 
+Global :: struct {
+	entity:  int,
+	pointer: Term,
+}
+
 // State of the current path.
 State :: struct {
 	step:       int, // number of used `steps`
@@ -91,6 +96,8 @@ State :: struct {
 	allocators: [dynamic]Term, // parameters which the caller doesn't reset during the call
 	static:     Term, // stands for an allocator of immutable static data
 	stack:      Term, // likewise, for local variables
+	forever:    Term, // likewise, for global variables and everything reachable from them
+	globals:    [dynamic]Global, // already used ones
 	live:       Term, // likewise, for memory which the caller only keeps live during the call
 	places:     []Live_Place, // live parameters of the procedure
 	regions:    []Term, // likewise, stand for their allocators, memory from all of them is `live`
@@ -754,11 +761,15 @@ find_shared :: proc(v: ^Verifier, pointer: Term, allocator := OPAQUE) -> int {
 
 // Pointers in the value are `in allocator`.
 add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, pos: tokenizer.Pos) {
+	allocator := allocator
 	#partial switch _, kind := resolve_type(v.p, type); kind {
 	case .Pointer, .String, .Slice:
 		pointer := data_pointer(value)
 		if pointer == OPAQUE {
 			return
+		}
+		if kind == .String && allocator == v.forever {
+			allocator = v.static // strings can't be changed
 		}
 		for chunk in v.shared {
 			if chunk.pointer == pointer && chunk.allocator == allocator {
@@ -1698,7 +1709,9 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 	}
 	is_first := true
 	for chunk in v.shared {
-		if name := describe_term(v, chunk.pointer); chunk.allocator != v.static && name != "?" && name != "nil" {
+		name := describe_term(v, chunk.pointer)
+		is_global := chunk.allocator == v.forever && strings.has_prefix(name, "&")
+		if chunk.allocator != v.static && !is_global && name != "?" && name != "nil" {
 			strings.write_string(&b, "\n\tavailable here: " if is_first else ", ")
 			fmt.sbprintf(&b, "`%s` (from %d:%d)", describe_chunk(v, chunk), chunk.pos.line, chunk.pos.column)
 			is_first = false
@@ -1722,6 +1735,9 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 				return fmt.aprintf("live %s from %s", pointer, v.places[index].name)
 			}
 			return fmt.aprintf("live %s", pointer)
+		}
+		if chunk.allocator == v.forever {
+			return fmt.aprintf("%s is never freed", pointer)
 		}
 		return fmt.aprintf("%s in %s", pointer, describe_term(v, chunk.allocator))
 	case .Arena:
@@ -1778,6 +1794,11 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 	for local in v.locals {
 		if local.pointer == term {
 			return strings.concatenate({"&", v.p.semantics.entities[local.entity].name})
+		}
+	}
+	for global in v.globals {
+		if global.pointer == term {
+			return strings.concatenate({"&", v.p.semantics.entities[global.entity].name})
 		}
 	}
 	#reverse for local in v.locals {

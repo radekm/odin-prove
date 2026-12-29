@@ -179,8 +179,8 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	is_trusted := procedure.proof != nil && procedure.proof.trusted
 	v.pos = lit.pos
 	v.static, v.live = make_symbol(v.solver, .Int), make_symbol(v.solver, .Int)
-	v.stack = make_symbol(v.solver, .Int)
-	append(&v.allocators, v.static, v.live, v.stack)
+	v.stack, v.forever = make_symbol(v.solver, .Int), make_symbol(v.solver, .Int)
+	append(&v.allocators, v.static, v.live, v.stack, v.forever)
 	v.params = make([]Value, len(procedure.params))
 	for param, i in procedure.params {
 		if _, kind := resolve_type(v.p, param.type); !is_trusted && kind == .Unknown && param.type != "Source_Code_Location" {
@@ -318,6 +318,21 @@ add_local :: proc(v: ^Verifier, entity: int, value: Value) {
 	append(&v.locals, Local{entity = entity, value = {term = OPAQUE}, pointer = pointer})
 	type := v.p.semantics.types[v.p.semantics.entities[entity].type]
 	add_block(v, {kind = .Block, pos = v.pos, pointer = pointer, allocator = v.stack, type = type, value = value})
+}
+
+// Returns a pointer to the global variable. It's `Shared` and its contents aren't tracked, because any procedure can
+// change them.
+find_global :: proc(v: ^Verifier, entity: int) -> Term {
+	for global in v.globals {
+		if global.entity == entity {
+			return global.pointer
+		}
+	}
+	pointer := make_symbol(v.solver, .Int)
+	append(&v.globals, Global{entity, pointer})
+	assume(v, make_not(v.solver, is_null(v, pointer)))
+	append(&v.shared, Chunk{kind = .Shared, pos = v.pos, pointer = pointer, allocator = v.forever})
+	return pointer
 }
 
 // Returns an index to `chunks`, -1 when the variable isn't in memory or it isn't owned.
@@ -469,11 +484,11 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 	case ^ast.Ident:
 		entity := find_entity(v.p, v.procedure.file, e.pos.offset)
 		if kind := v.p.semantics.entities[entity].kind; kind == .Parameter || kind == .Variable {
-			local := find_local(v, entity)
-			if local.pointer == OPAQUE {
-				return local.value, true
+			pointer := find_global(v, entity) if entity in v.p.globals else find_local(v, entity).pointer
+			if pointer == OPAQUE {
+				return find_local(v, entity).value, true
 			}
-			block := access(v, local.pointer, type, expr) or_return
+			block := access(v, pointer, type, expr) or_return
 			if block.kind == .Shared {
 				add_shared(v, block.value, type, block.allocator, expr.pos)
 			}
@@ -864,7 +879,8 @@ eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 			return {}, true
 		}
 		entity := find_entity(v.p, v.procedure.file, e.pos.offset)
-		if pointer := find_local(v, entity).pointer; pointer != OPAQUE {
+		pointer := find_global(v, entity) if entity in v.p.globals else find_local(v, entity).pointer
+		if pointer != OPAQUE {
 			return {entity = -1, pointer = pointer, type = v.procedure.types[expr], expr = expr}, true
 		}
 		return {entity = entity, expr = expr}, true
@@ -921,6 +937,10 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			allocator := describe_term(v, block.allocator)
 			purpose := fmt.aprintf("`%s` is in memory from `%s`, so it can contain only pointers `in %s`",
 			                       expr_text(v, place.expr), allocator, allocator)
+			if block.allocator == v.forever {
+				purpose = fmt.aprintf("`%s` is in a global variable, so it can contain only pointers to memory which is " +
+				                      "never freed", expr_text(v, place.expr))
+			}
 			return check_shared(v, value, v.procedure.types[place.expr], block.allocator, place.expr.pos, purpose)
 		}
 		block.value = replace(block.value, place.fields, value)
@@ -1309,7 +1329,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	return flow, true
 }
 
-// The variable of a place, -1 when the place is in memory or it isn't a place.
+// The local variable of a place, -1 when the place is in memory or it isn't a place.
 root_entity :: proc(v: ^Verifier, place: ^ast.Expr) -> int {
 	expr := place
 	for {
@@ -1322,7 +1342,8 @@ root_entity :: proc(v: ^Verifier, place: ^ast.Expr) -> int {
 			}
 			expr = e.expr
 		case ^ast.Ident:
-			return find_entity(v.p, v.procedure.file, e.pos.offset)
+			entity := find_entity(v.p, v.procedure.file, e.pos.offset)
+			return entity if entity not_in v.p.globals else -1
 		case:
 			return -1
 		}

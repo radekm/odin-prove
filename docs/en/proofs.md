@@ -20,7 +20,8 @@ proc list_destroy:
   [local variable](#addresses-of-variables).
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
-  memory are `in a` too, and only pointers which are `in a` can be stored there.
+  memory are `in a` too, and only pointers which are `in a` can be stored there. The address of a global variable isn't
+  `in a`.
 - `live p from x`: `p` is `nil`, an empty string, immutable static data, or it points to memory reachable from the
   [live parameter](#live-parameters) `x`, which the caller keeps live during the whole call. Without `from` it's from any
   live parameter. It can be used only in `ensures` and invariants, see [below](#returning-a-pointer-from-a-live-parameter).
@@ -253,7 +254,7 @@ has no allocator, so only `owns list` without `from` can take it over, and nobod
 - When the block of code ends, even by `return` or `break`, the variable must be owned. If `push` had only `requires`, the
   end of `two_values` would be an error. Statements deferred in the same block are executed before that.
 - Pointers to the variable can't be used afterwards. They can be stored to owned memory, but not to memory which is
-  `in a`.
+  `in a` or to a global variable.
 - `&list` can be passed as a [live parameter](#live-parameters) without any contract. Then only numbers can be stored
   through it.
 - Results can be used in the same way, `push(&result, 1, a)` followed by `return` is fine.
@@ -261,6 +262,18 @@ has no allocator, so only `owns list` without `from` can take it over, and nobod
 `owns p` can be used for memory from any allocator, so `push` can also get a `List` allocated by `new`. The caller has its
 allocator again when the ownership returns and it's certain that the pointer is the same. In a loop with
 `invariant owns p` the allocator is forgotten.
+
+### Global variables
+
+Any procedure can change a global variable, so the verifier doesn't remember its value. Checks should use a local copy:
+`if n := first; n != nil`.
+
+Global variables, and memory reachable from them, can contain only pointers to memory which is never freed: string
+literals, other global variables and `nil`. Storing anything else is an error, even memory from an arena which is never
+reset. That's why pointers from global variables can always be used and contracts don't mention them.
+
+`&config` can be passed as a [live parameter](#live-parameters), but nobody can own it. Pointers read from global
+variables can't be stored to memory which is `in a`, except for strings.
 
 ## Loops
 
@@ -279,7 +292,7 @@ don't, the loop can only allocate from `a`.
 length of `xs`, but it reads the pointer again before each iteration. If the loop changed `xs`, it would read the new
 slice up to the old length, possibly behind its end. That's why it's an error to assign to the variable `xs` in the
 loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
-through pointers. The same is true when the address of `xs` is used. Otherwise iterate over
+through pointers. The same is true when `xs` is a global variable or when its address is used. Otherwise iterate over
 a copy: `xs := p.xs`.
 
 [Variables whose address is used](#addresses-of-variables) can be used in a loop without an invariant, unless invariants

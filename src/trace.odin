@@ -155,6 +155,10 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 	names[v.static] = {"static", true}
 	names[v.live] = {"live", true}
 	names[v.stack] = {"stack", true}
+	names[v.forever] = {"forever", true}
+	for global in v.globals {
+		names[global.pointer] = {strings.concatenate({"&", v.p.semantics.entities[global.entity].name}), true}
+	}
 	for place, i in v.places {
 		if v.regions[i] not_in names {
 			names[v.regions[i]] = {fmt.aprintf("live %s", place.name), true}

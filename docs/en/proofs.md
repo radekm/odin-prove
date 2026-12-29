@@ -101,7 +101,8 @@ a contract needs the result. An allocator can be stored to such memory, but it c
 
 ## Procedures
 
-- `requires` must hold when the procedure is called, `ensures` when it returns and `borrows` in both cases.
+- `requires` must hold when the procedure is called, `ensures` when it returns and `borrows` in both cases. Statements
+  deferred by `defer` are executed before the return.
 - `return` is the only result, named results have their names. Results can be used in `ensures` and invariants.
 - Pointers, strings and slices in parameters which aren't mentioned by `owns`, `in` or a predicate in `requires` or
   `borrows` must be live during the whole call, see [below](#live-parameters).

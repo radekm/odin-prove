@@ -1,0 +1,59 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc always_freed:
+    requires owns p from a
+
+proc not_freed_by_default:
+    requires owns p from a
+
+proc ranges:
+
+proc impossible:
+    requires p == nil
+
+proc correlated:
+    requires owns p from a
+
+proc all_named:
+    requires owns p from a
+
+proc fallthroughs:
+    requires owns p from a and owns q from a
+
+proc freed_after_fallthrough:
+    requires owns p from a
+
+proc without_tag:
+    requires p == nil or owns p from a
+
+proc pointers:
+    requires p == nil or owns p from a
+
+proc take:
+    requires owns p from a
+
+proc evaluation_order:
+    requires owns p from a
+
+proc evaluated_twice:
+    requires owns p from a
+
+proc strings_and_floats:
+    requires owns p from a
+
+proc breaks:
+    requires list(first, a)
+    loop loop:
+        invariant list(n, a)
+
+proc break_leaves_only_switch:
+    requires owns p from a
+    loop 1:
+        invariant owns p from a
+
+proc destroy:
+    requires list(first, a)
+
+proc constants:
+    requires owns p from a

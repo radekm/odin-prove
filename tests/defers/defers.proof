@@ -1,0 +1,80 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc on_every_path:
+    requires owns p from a
+
+proc freed_twice:
+    requires owns p from a
+
+proc only_after_defer:
+    requires owns p from a
+
+proc not_reached:
+    requires owns p from a
+    ensures return == nil or owns return from a
+
+proc returned_and_freed:
+    requires owns p from a
+    ensures owns return from a
+
+proc reverse_order:
+    requires owns p from a
+
+proc wrong_order:
+    requires owns p from a
+
+proc at_end_of_block:
+    requires owns p from a
+
+proc do_is_a_block:
+    requires owns p from a
+
+proc last_value:
+    requires owns p from a and owns q from a
+
+proc nested:
+    requires owns p from a and owns q from a
+
+proc destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc freed_before_post:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc deferred_loop:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc breaks:
+    requires owns p from a
+    loop 1:
+        invariant owns p from a
+
+proc written_after_free:
+    requires owns p from a
+    loop 1:
+        invariant owns p from a
+
+proc before_fallthrough:
+    requires owns p from a
+
+proc sees_result:
+    requires owns p from a
+    ensures return == nil or owns return from a
+
+proc wrong_result:
+    requires owns p from a
+    ensures return == nil or owns return from a
+
+proc resets:
+    borrows arena(a)
+
+proc returned_after_reset:
+    borrows arena(a)
+    ensures return in a

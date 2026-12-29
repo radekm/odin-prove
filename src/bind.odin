@@ -547,6 +547,18 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 	return callee
 }
 
+COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice}
+
+// Bounds of a range in `case`.
+range_bounds :: proc(expr: ^ast.Expr) -> (low, high: ^ast.Expr, includes_high, ok: bool) {
+	binary := ast.unparen_expr(expr).derived_expr.(^ast.Binary_Expr) or_return
+	#partial switch binary.op.kind {
+	case .Range_Half, .Range_Full, .Ellipsis:
+		return binary.left, binary.right, binary.op.kind != .Range_Half, true
+	}
+	return
+}
+
 // Binds the body: finds types and callees of its expressions, binds invariants and refuses unsupported code.
 bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 	Binder :: struct {
@@ -640,6 +652,15 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					return type
 				}
 			}
+			type_ident, _ := e.expr.derived_expr.(^ast.Ident)
+			if selector, is_selector := e.expr.derived_expr.(^ast.Selector_Expr); is_selector {
+				type_ident = selector.field
+			}
+			if type_ident != nil && entity.kind == .Constant {
+				if base := find_entity(p, file, type_ident.pos.offset); base >= 0 && p.semantics.entities[base].kind == .Type {
+					return type
+				}
+			}
 			value_type := bind_expr(b, e.expr)
 			if value_type == "" {
 				return ""
@@ -649,6 +670,14 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				return ""
 			}
 			return type
+
+		case ^ast.Implicit_Selector_Expr:
+			index := find_entity(p, file, e.field.pos.offset)
+			if index < 0 || p.semantics.entities[index].kind != .Constant {
+				reject(b, e, UNSUPPORTED)
+				return ""
+			}
+			return p.semantics.types[p.semantics.entities[index].type]
 
 		case ^ast.Deref_Expr:
 			type := bind_expr(b, e.expr)
@@ -693,11 +722,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			_, left_kind := resolve_type(p, left)
 			_, right_kind := resolve_type(p, right)
 			for kind in ([]Type_Kind{left_kind, right_kind}) {
-				is_supported := kind == .Number || kind == .Boolean
-				if is_comparison {
-					is_supported ||= kind == .Nil || kind == .Enum || kind == .Pointer || kind == .Slice || kind == .String
-				}
-				if !is_supported {
+				if kind != .Number && kind != .Boolean && !(is_comparison && kind in COMPARABLE_KINDS) {
 					reject(b, e, fmt.aprintf("operation on types `%s` and `%s` isn't supported yet", left, right))
 					return ""
 				}
@@ -906,6 +931,36 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			resize(&b.locals, visible)
 			return
 
+		case ^ast.Switch_Stmt:
+			bind_stmt(b, s.init)
+			if s.cond != nil {
+				type := bind_expr(b, s.cond)
+				if _, kind := resolve_type(b.p, type); type != "" && kind not_in COMPARABLE_KINDS {
+					reject(b, s, fmt.aprintf("`switch` over type `%s` isn't supported yet", type))
+				}
+			}
+			for clause_stmt in s.body.derived_stmt.(^ast.Block_Stmt).stmts {
+				clause := clause_stmt.derived_stmt.(^ast.Case_Clause)
+				for expr in clause.list {
+					if low, high, _, is_range := range_bounds(expr); is_range {
+						bind_expr(b, low)
+						bind_expr(b, high)
+						continue
+					}
+					type := bind_expr(b, expr)
+					if _, kind := resolve_type(b.p, type); type != "" && kind not_in COMPARABLE_KINDS {
+						reject(b, expr, fmt.aprintf("`case` of type `%s` isn't supported yet", type))
+					}
+				}
+				visible_in_clause := len(b.locals)
+				for inner in clause.body {
+					bind_stmt(b, inner)
+				}
+				resize(&b.locals, visible_in_clause)
+			}
+			resize(&b.locals, visible)
+			return
+
 		case ^ast.For_Stmt:
 			bind_stmt(b, s.init)
 			bind_loop(b, s, nil)
@@ -936,6 +991,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			resize(&b.locals, visible)
 			return
 
+		case ^ast.Defer_Stmt:
+			bind_stmt(b, s.stmt)
+			return
+
 		case ^ast.Return_Stmt:
 			for result in s.results {
 				bind_expr(b, result)
@@ -943,7 +1002,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return
 
 		case ^ast.Branch_Stmt:
-			if s.tok.kind == .Break || s.tok.kind == .Continue {
+			if s.tok.kind == .Break || s.tok.kind == .Continue || s.tok.kind == .Fallthrough {
 				return
 			}
 		}

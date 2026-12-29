@@ -65,7 +65,7 @@ resolve_type :: proc(p: ^Program, type: string) -> (definition: string, kind: Ty
 		switch t {
 		case "untyped nil":
 			return t, .Nil
-		case "bool", "b8", "b16", "b32", "b64", "untyped boolean":
+		case "bool", "b8", "b16", "b32", "b64", "untyped bool", "untyped boolean":
 			return t, .Boolean
 		case "string", "untyped string":
 			return t, .String

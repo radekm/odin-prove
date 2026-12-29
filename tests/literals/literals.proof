@@ -1,0 +1,78 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc push:
+    requires list(first, a)
+    ensures list(return, a)
+
+proc push_without_type:
+    requires list(first, a)
+    ensures list(return, a)
+
+proc single:
+    borrows owns n
+    ensures n.next == nil
+
+proc clear_node:
+    borrows owns n
+    ensures n.next == nil
+
+proc swap:
+    borrows owns t
+
+proc free_swapped:
+    requires owns x from a
+    requires owns y from b
+
+proc order:
+    requires owns p from a
+
+proc free_node:
+    requires owns p from a
+
+proc two_results:
+    ensures node.next == nil
+
+proc three_results:
+    ensures two.x == nil
+
+proc named_result:
+    ensures result.x == nil and live result.y from n
+
+proc use_results:
+    requires owns p from a
+
+proc greet:
+    ensures return == nil or owns return from a
+
+proc arguments:
+
+proc add:
+
+proc number:
+
+proc nested:
+
+proc embedded:
+    requires owns n from a
+
+proc large:
+    requires owns n from a
+
+proc in_arena:
+    borrows arena(a)
+
+proc insert:
+    requires n in a
+
+proc insert_person:
+    requires p in a
+
+proc zeros:
+
+proc operators:
+
+proc elements:
+    borrows owns nodes
+    loop 1:
+        invariant owns nodes

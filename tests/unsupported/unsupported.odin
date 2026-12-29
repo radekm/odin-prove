@@ -75,7 +75,7 @@ control_flow :: proc(x: int, xs: []int, u: union {int}, pair: Pair) {
 	case int:
 	}
 	label: switch pair { // ERROR: `switch` over type `Pair` isn't supported yet
-	case {}: // ERROR: expression isn't supported yet
+	case {}: // ERROR: `case` of type `Pair` isn't supported yet
 	}
 	when ODIN_DEBUG { // ERROR: statement isn't supported yet
 	}
@@ -99,13 +99,41 @@ x_is_used :: proc(x: int) {
 arrays :: proc(by_kind: [Kind]int, vector: [3]f32) {
 	_ = by_kind[.A] // ERROR: elements of type `[Kind]int` aren't supported yet: `by_kind[.A]`
 	_ = vector.x // ERROR: field of type `[3]f32` isn't supported yet
-	pair := Pair{1, 2, {}} // ERROR: expression isn't supported yet
 	names: [2]string
-	same := names == {"a", "b"} // ERROR: expression isn't supported yet
+	same := names == {"a", "b"} // ERROR: operation on types `[2]string` and `[2]string` isn't supported yet
 	also_same := names == names // ERROR: operation on types `[2]string` and `[2]string` isn't supported yet
 	nothing: [0]int
 	part := nothing[:] // ERROR: address of a value with type `[0]int` isn't supported yet
-	_, _, _, _ = pair, same, also_same, part
+	_, _, _ = same, also_same, part
+}
+
+literals :: proc(a: Allocator) {
+	Counts :: struct {
+		using _:    struct {
+			first: int,
+		},
+		using base: Base,
+		by_kind:    [Kind]int,
+		names:      []string,
+	}
+	n := &Node{value = 1} // ERROR: this address isn't supported yet: `&Node{value = 1}`
+	names := []string{"a"} // ERROR: literal of type `[]string` isn't supported yet
+	by_kind := [Kind]int{.A = 1, .B = 2} // ERROR: expression isn't supported yet
+	no_name := Counts{first = 1} // ERROR: field of type `Counts` isn't supported yet: `first = 1`
+	promoted := Counts{next = nil} // ERROR: field of type `Counts` isn't supported yet: `next = nil`
+	unknown := Counts{by_kind = {}} // ERROR: literal of type `[Kind]int` isn't supported yet: `{}`
+	inner := Counts{names = {"a"}} // ERROR: literal of type `[]string` isn't supported yet: `{"a"}`
+	anonymous := struct{x: int}{1} // ERROR: expression isn't supported yet
+	kinds: bit_set[Kind] = {.A} // ERROR: literal of type `bit_set[Kind]` isn't supported yet: `{.A}`
+	allocator := Allocator{data = nil} // ERROR: literal of type `Allocator` isn't supported yet
+	conditional: Pair = {} if ODIN_DEBUG else {a = 1} // ERROR: expression isn't supported yet
+	_, _, _, _, _, _ = n, names, by_kind, no_name, promoted, unknown
+	_, _, _, _, _ = inner, anonymous, kinds, allocator, conditional
+}
+
+no_allocator :: proc() {
+	n, _ := new(int, {}) // UNPROVED: allocator `{}`, which isn't a parameter, isn't supported yet
+	_ = n
 }
 
 calls :: proc(f: proc(), a: Allocator, s: string) {

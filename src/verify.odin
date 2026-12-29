@@ -603,15 +603,16 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		}
 		return make_value(v, type), true
 
-	case ^ast.Comp_Lit: // of an array
+	case ^ast.Comp_Lit:
 		value = make_value(v, type, is_zero = true)
-		for elem in e.elems {
-			elem := elem
-			if field, is_field := elem.derived_expr.(^ast.Field_Value); is_field {
-				elem = field.value
+		for elem, i in e.elems { // evaluated in this order, even when they are named
+			index, part_type, part_expr, _ := literal_part(v.p, v.procedure.file, type, elem, i)
+			part := convert(v, eval(v, part_expr) or_return, v.procedure.types[part_expr], part_type)
+			if index < 0 {
+				value = add_element(v, value, part_type, part)
+			} else {
+				value.fields[index] = part // `make_value` returned a new slice
 			}
-			element := element_type(v.p, type)
-			value = add_element(v, value, element, convert(v, eval(v, elem) or_return, v.procedure.types[elem], element))
 		}
 		return value, true
 
@@ -950,7 +951,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		if (callee.builtin == .New || callee.builtin == .Make) && index == 0 {
 			continue
 		}
-		if literal, is_literal := value.derived_expr.(^ast.Comp_Lit); is_literal && literal.type == nil {
+		if literal := slice_literal(v.p, value, param_type); literal != nil {
 			definition, _ := resolve_type(v.p, param_type)
 			elements[index] = make([]Value, len(literal.elems))
 			for elem, i in literal.elems {
@@ -1116,7 +1117,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			purpose := fmt.aprintf("`%s` needs live memory in `%s` and everything reachable from it", callee.name,
 			                       place.name)
 			trace(v, "check: %s", purpose)
-			if literal, is_literal := arg.derived_expr.(^ast.Comp_Lit); is_literal && literal.type == nil {
+			if literal := slice_literal(v.p, arg, callee.params[place.param].type); literal != nil {
 				for contract in callee.proof.contracts {
 					if len(literal.elems) > 0 && returns_from(contract.assertion, place) {
 						stop_unsupported(v, arg.pos, "borrowing from slice literal `%s`", expr_text(v, arg)) // it's on the stack

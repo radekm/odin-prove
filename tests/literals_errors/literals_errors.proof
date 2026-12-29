@@ -1,0 +1,59 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.other == nil and list(n.next, a))
+
+proc wrong_field:
+    requires list(first, a)
+    ensures list(return, a)
+
+proc keeps_old_pointer:
+    requires owns first from a
+    requires owns rest from a
+
+proc lost_field:
+    requires owns first from a
+    requires first.next == nil or owns first.next from a
+
+proc freed_twice:
+    requires owns x from a
+
+proc wrong_order:
+    requires owns x from a
+    requires owns y from a
+
+proc positions:
+    requires owns x from a
+    requires owns y from a
+
+proc swapped:
+    requires owns x from a
+    requires owns y from a
+
+proc evaluation_order:
+    requires owns p from a
+
+proc free_node:
+    requires owns p from a
+
+proc freed_in_nested:
+    requires owns x from a
+
+proc freed_in_large:
+    requires owns x from a
+
+proc unknown_in_large:
+
+proc other_arena:
+    requires n in a
+    requires m in b
+
+proc stored_to_live:
+
+proc look:
+
+proc freed_argument:
+    requires owns x from a
+
+proc local_address:
+    ensures live return.x
+
+proc changed_in_loop:

@@ -1,0 +1,34 @@
+proc numbers:
+
+proc unknown_value:
+    requires owns p from a
+
+proc Config_of:
+    ensures live return.node and live return.name
+
+proc passed:
+    borrows arena(a)
+
+proc sum:
+    loop 1:
+        invariant live n
+
+proc last:
+    ensures live return
+
+proc in_loop:
+
+proc walked:
+    loop 1:
+        invariant live n from n
+
+proc strings_in_arena:
+    requires n in a
+
+proc pointer_from_global:
+    requires n in a
+
+proc take:
+    borrows owns p
+
+proc clear_names:

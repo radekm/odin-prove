@@ -55,6 +55,7 @@ Program :: struct {
 	odin_root:      string,
 	types:          map[string]string, // definitions by names, empty when ambiguous
 	type_entities:  map[string]int, // the first entity of that name
+	globals:        map[int]struct{}, // entities of supported global variables
 	library_proofs: map[string]^Proofs, // by directory relative to `odin_root`
 	procs:          [dynamic]^Procedure, // of the checked package
 	callees:        map[int]^Procedure, // by entity, contains `procs` too
@@ -290,8 +291,9 @@ check :: proc(
 			exported: ^tool_format.Exported_File,
 			outer:    string, // name of the procedure being visited
 			known:    map[^ast.Proc_Lit]struct{}, // those with a name
+			foreign_end: int, // offset where the last `foreign` block ends
 		}
-		collector := Collector{p, file, &exported, "", nil}
+		collector := Collector{p, file, &exported, "", nil, 0}
 		visitor := ast.Visitor {
 			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 				if node == nil {
@@ -311,21 +313,48 @@ check :: proc(
 						return nil
 					}
 
+				case ^ast.Foreign_Block_Decl:
+					c.foreign_end = n.end.offset
+
 				case ^ast.Value_Decl:
 					if n.is_mutable && c.outer == "" {
+						// Their values can contain only pointers to memory which is never freed.
+						Checker :: struct {
+							using c:  ^Collector,
+							is_valid: bool,
+						}
+						checker := Checker{c, !n.is_using && n.pos.offset >= c.foreign_end}
+						for attribute in n.attributes {
+							for elem in attribute.elems {
+								ident, is_ident := elem.derived_expr.(^ast.Ident)
+								checker.is_valid &&= is_ident && (ident.name == "private" || ident.name == "rodata")
+							}
+						}
 						for value in n.values {
-							Call_Finder :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
-								if node != nil {
-									if _, is_call := node.derived.(^ast.Call_Expr); is_call {
-										(^bool)(v.data)^ = true
+							visit :: proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+								if node == nil {
+									return nil
+								}
+								checker := (^Checker)(v.data)
+								#partial switch n in node.derived {
+								case ^ast.Call_Expr:
+									report(checker.p, .Error, n.pos, "call in a value of a global variable isn't supported yet")
+									checker.is_valid = false
+								case ^ast.Ident:
+									entity := find_entity(checker.p, checker.file, n.pos.offset)
+									if entity >= 0 && checker.p.semantics.entities[entity].kind == .Variable {
+										path := checker.p.semantics.files[checker.p.semantics.entities[entity].file]
+										checker.is_valid &&= filepath.dir(path) == filepath.dir(checker.file.fullpath)
 									}
 								}
 								return v
 							}
-							has_call := false
-							ast.walk(&ast.Visitor{Call_Finder, &has_call}, value)
-							if has_call {
-								report(c.p, .Error, value.pos, "call in a value of a global variable isn't supported yet")
+							ast.walk(&ast.Visitor{visit, &checker}, value)
+						}
+						for name in n.names {
+							entity := find_entity(c.p, c.file, name.pos.offset, is_definition = true)
+							if checker.is_valid && entity >= 0 {
+								c.p.globals[entity] = {}
 							}
 						}
 						return v

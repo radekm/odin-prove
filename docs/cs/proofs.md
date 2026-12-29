@@ -20,7 +20,8 @@ proc list_destroy:
   [lokální proměnné](#adresy-proměnných).
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
-  přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`.
+  přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`. Adresa globální
+  proměnné `in a` není.
 - `live p from x`: `p` je `nil`, prázdný řetězec, neměnná statická data, nebo ukazuje do paměti dosažitelné
   z [živého parametru](#živé-parametry) `x`, kterou volající drží živou po celé volání. Bez `from` je z kteréhokoliv
   živého parametru. Smí být jen v `ensures` a v invariantech, viz [níže](#vrácení-ukazatele-ze-živého-parametru).
@@ -246,13 +247,26 @@ alokátor, takže ji převezme jen `owns list` bez `from` a nikdo ji nemůže uv
 
 - Když blok kódu skončí, třeba i přes `return` nebo `break`, musí být proměnná vlastněná. Kdyby `push` mělo jen
   `requires`, byl by konec `two_values` chyba. Příkazy odložené ve stejném bloku se provedou ještě předtím.
-- Ukazatele na proměnnou potom nejde použít. Uložit je jde do vlastněné paměti, ale ne do paměti, která je `in a`.
+- Ukazatele na proměnnou potom nejde použít. Uložit je jde do vlastněné paměti, ale ne do paměti, která je `in a`, ani do
+  globální proměnné.
 - `&list` jde předat jako [živý parametr](#živé-parametry) bez jakéhokoliv kontraktu. Pak přes něj jde ukládat jen čísla.
 - Stejně jde používat i výsledky, `push(&result, 1, a)` a pak `return` je v pořádku.
 
 `owns p` jde použít pro paměť z libovolného alokátoru, takže `push` může dostat i `List` vytvořený pomocí `new`. Volající
 zná jeho alokátor znovu, jakmile se vlastnictví vrátí a je jisté, že jde o stejný ukazatel. V cyklu
 s `invariant owns p` se alokátor zapomene.
+
+### Globální proměnné
+
+Globální proměnnou může změnit kterákoliv procedura, takže si ověřovač její hodnotu nepamatuje. Kontrolovat je potřeba
+lokální kopii: `if n := first; n != nil`.
+
+Globální proměnné a paměť, která je z nich dosažitelná, smí obsahovat jen ukazatele na paměť, která se nikdy neuvolní:
+řetězcové literály, jiné globální proměnné a `nil`. Uložit cokoliv jiného je chyba, i kdyby šlo o paměť z arény, která se
+nikdy neresetuje. Ukazatele z globálních proměnných proto jde použít vždy a kontrakty o nich nemluví.
+
+`&config` jde předat jako [živý parametr](#živé-parametry), ale nikdo ho nemůže vlastnit. Ukazatele přečtené
+z globálních proměnných nejde uložit do paměti, která je `in a`, s výjimkou řetězců.
 
 ## Cykly
 
@@ -269,8 +283,8 @@ smí cyklus z `a` jen alokovat.
 `for x in xs` čte prvky v každé iteraci, takže paměť `xs` musí být živá před každou z nich. Odin si pamatuje délku `xs`,
 ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl by nový řez až do staré délky, třeba i za
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
-nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když se používá
-adresa `xs`. Jinak je potřeba procházet kopii: `xs := p.xs`.
+nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když je `xs` globální proměnná nebo když se
+používá její adresa. Jinak je potřeba procházet kopii: `xs := p.xs`.
 
 [Proměnné, jejichž adresa se používá](#adresy-proměnných), jde v cyklu používat i bez invariantu, pokud je invarianty
 nevlastní. Každá iterace musí jejich vlastnictví zachovat. Když cyklus mění ukazatele v takové proměnné, musí invarianty

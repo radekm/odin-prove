@@ -13,7 +13,8 @@ Allocators are assumed to make `new` return either a pointer or an error. It isn
 `Allocator{}`, which returns `nil` without an error. It isn't assumed for types of size zero.
 
 The result also relies on the compiler, on Z3 and on contracts of procedures which aren't proved. When procedures of the
-package are called from another package, nobody checks their `requires` there.
+package are called from another package, nobody checks their `requires` there. Neither does anybody check what other
+packages store to global variables of the package.
 
 Procedures which need something that can't be verified yet (see [below](#what-isnt-verified-yet)) are reported as
 unproved.
@@ -156,8 +157,8 @@ The body is verified path by path. `split` means that both answers are possible:
 and a later path with the opposite. What the paths have in common is printed only once.
 
 `t12` is a value for which the program has no name now, for example the previous value of a variable. `f()` is a result
-of the last call. `static`, `live` and `stack` in `facts` stand for allocators of static data, of live memory
-and of local variables.
+of the last call. `static`, `live`, `stack` and `forever` in `facts` stand for allocators of static data, of live memory,
+of local variables and of global ones.
 
 At first the verifier supposes that loops don't change pointers in [variables whose address is
 used](proofs.md#addresses-of-variables). When it finds out that a loop does, it says so in the trace and verifies the
@@ -178,6 +179,7 @@ Tracing changes neither the result nor the queries.
   Constants, types and nested procedures can be declared too.
 - Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, arithmetic, comparisons
   and calls. A slice literal can be only an argument of a call.
+- Global variables of the checked package whose values contain no calls.
 - Allocators must be passed explicitly: `new(T, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
   `free_all`, `strings.clone` and `strings.concatenate`. Contracts for other packages can't be written yet.
@@ -189,6 +191,8 @@ Tracing changes neither the result nor the queries.
   Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
 - Addresses of fields and elements, such as `&p.next`, and addresses of variables whose size may be zero.
+- Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
+  those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
 - Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works
   only for live parameters.
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.

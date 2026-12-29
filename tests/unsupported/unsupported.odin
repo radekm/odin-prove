@@ -31,7 +31,8 @@ pure :: proc "contextless" () -> int {
 }
 
 globals :: proc() {
-	global = nil // ERROR: global variable isn't supported yet: `global`
+	initialized = 1 // ERROR: this global variable isn't supported yet: `initialized`
+	global = nil
 }
 
 promoted_field :: proc(n: ^Node) -> ^Node {

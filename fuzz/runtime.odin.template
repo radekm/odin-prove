@@ -9,7 +9,7 @@ drivers := []Driver{DRIVERS}
 PAGE :: 4096
 MAX :: 4000
 pool: [^]u8
-pages: [2 * MAX]struct { ptr: rawptr, arena: int, live: bool }
+pages: [2 * MAX]struct { ptr: rawptr, size, arena: int, live: bool }
 used: int
 fail_at: int
 page_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
@@ -22,7 +22,7 @@ page_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: 
 		posix.mprotect(p, PAGE, {.READ, .WRITE})
 		s := (size + 15) / 16 * 16
 		q := p[PAGE - s:]
-		pages[used] = {q, arena, true}
+		pages[used] = {q, size, arena, true}
 		used += 1
 		return q[:size], nil
 	case .Free:
@@ -30,6 +30,7 @@ page_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: 
 		for i in 0 ..< used {
 			if pages[i].ptr == old {
 				if !pages[i].live || pages[i].arena != arena { posix._exit(43) }
+				if old_size != 0 && old_size != pages[i].size { posix._exit(46) } // `free` doesn't know it
 				pages[i].live = false
 				posix.mprotect(pool[i * 2 * PAGE:], PAGE, {})
 				return nil, nil

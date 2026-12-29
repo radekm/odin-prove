@@ -8,8 +8,8 @@ With `-tests` it runs only the tests, which is much faster.
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken), names starting with `loan`, `walk`, `vars` and `field` use the modes `borrowed`, `walking`,
-# `variables` and `fields`
+# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field` and `slice` use the modes
+# `borrowed`, `walking`, `variables`, `fields` and `slices`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -91,6 +91,27 @@ M={
 'fieldkept':('verify','						is_kept &&= slice.contains(variable.split, field)\n','						_ = field\n'),
 'fieldchanged':('verify','block.type, block.split)','block.type, {0, 1, 2, 3} if len(block.split) > 0 else nil)'),
 'fieldread':('heap','		if !is_found {\n			fail(v, v.pos, "`%s` can\'t be read, because its','		if false {\n			fail(v, v.pos, "`%s` can\'t be read, because its'),
+'slicesame':('verify','	part.fields[0].term = add_part(','	part.fields[0].term = pointer if starts_at_zero else add_part('),
+'slicedelete':('verify','	index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n','	index := find_owned_slice(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n'),
+'sliceempty':('verify','		if decide(v, is_null(v, pointer)) {\n			break','		if decide(v, is_empty(v, args[0])) {\n			break'),
+'sliceown':('heap','		index := find_block(v, wanted.pointer, wanted.type)\n','		index := find_owned_slice(v, wanted.pointer, wanted.type)\n'),
+'slicepartempty':('verify','		assume(v, make_equal(s, is_empty(v, part), make_equal(s, low, high)))\n','		assume(v, is_empty(v, part))\n'),
+'slicehigh':('verify','			part.fields[1].term = high\n','			part.fields[1].term = make_integer(s, 0)\n'),
+'slicemoved':('heap','				return check_shared(v, base, base_type, allocator, pos, base_purpose)\n','				_, _, _ = base, base_type, base_purpose\n				return true\n'),
+'slicemovedelements':('heap','				check_shared(v, element, block.type[len(ELEMENTS):], allocator, pos, inner_purpose) or_return\n','				_ = element\n'),
+'sliceliveelements':('heap','				check_live(v, visited, element, definition[2:], pos, purpose) or_return\n','				_ = element\n'),
+'slicelivepart':('heap','				return check_live(v, visited, base, base_type, pos, purpose)\n','				_, _ = base, base_type\n				return true\n'),
+'slicestored':('verify','			block.elements = elements[:]\n','			_ = elements\n'),
+'slicestoredfield':('verify','			block.knows_elements = false //','			_ = block //'),
+'sliceloan':('verify','		if !is_plain(v.p, v.procedure.types[place.expr]) {\n			end_loans','		if !is_elements(block.type) && !is_plain(v.p, v.procedure.types[place.expr]) {\n			end_loans'),
+'sliceunknown':('heap','	if !block.knows_elements {\n		return\n	}\n',''),
+'sliceunknownmoved':('heap','		if kind == .Slice && !block.knows_elements && !is_plain(v.p, block.type','		if false && !is_plain(v.p, block.type'),
+'sliceunknownlive':('heap','			if kind == .Slice && !block.knows_elements && !is_plain','			if false && !is_plain'),
+'sliceread':('heap','			return index >= 0\n		case .Unknown:','			return true\n		case .Unknown:'),
+'slicemake':('verify','		if decide(v, is_null(v, pointer)) {\n			results[0] = make_value(','		if proves(v, is_null(v, pointer)) {\n			results[0] = make_value('),
+'slicenilsize':('heap',' && has_size(v.p, memory[len(ELEMENTS):]) {',' {'),
+'slicetruncated':('verify',' && definition != "i128" && definition != "u128"\n','\n	_ = definition\n'),
+'sliceoutside':('verify','	add_checkpoint(v, expr, can_pass)\n	assume','	add_checkpoint(v, expr, true)\n	assume'),
 }
 only_tests='-tests' in sys.argv
 for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
@@ -105,7 +126,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

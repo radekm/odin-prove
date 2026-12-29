@@ -15,7 +15,8 @@ proc list_destroy:
 ## Assertions
 
 - `owns p from a`: `p` isn't `nil`, was allocated from `a` and nobody else owns it. It can be freed with `free(p, a)`.
-  A string or a slice isn't empty. Nothing is known about pointers in elements of an owned slice.
+  A string or a slice is freed by `delete(p, a)`. It isn't empty and it's the whole block, not a
+  [part](#slices-and-strings) of it.
 - `owns p`: the same from an unknown allocator, so `p` can't be freed. It can also be the address of a
   [local variable](#addresses-of-variables) or of a [field](#addresses-of-fields).
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
@@ -29,7 +30,7 @@ proc list_destroy:
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
-- `==`, `!=`: a pointer or a slice with `nil`, two pointers of the same type, or a string with `""`. An empty slice
+- `==`, `!=`: a pointer, a slice or a string with `nil`, two pointers of the same type, or a string with `""`. An empty slice
   doesn't have to be `nil`.
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
   precede that use. Allocators in a predicate must be its parameters.
@@ -298,7 +299,77 @@ Assertions can't contain `&`. A loop which calls `push(&state.list, 1, a)` can h
 `owns state and nodes(state.list.first, a)`. An invariant which owns only the field needs a variable: `list := &state.list`
 and `invariant owns list`. The loop then can't use the rest of `state`, unless `state` is a local variable.
 
-### Global variables
+## Slices and strings
+
+```
+create :: proc(count: int, a: Allocator) -> []int {
+	xs := make([]int, count, a)
+	if len(xs) > 0 {
+		xs[0] = 1
+	}
+	return xs
+}
+
+use :: proc(a: Allocator) {
+	xs := create(5, a)
+	sort(xs[1:])
+	delete(xs, a)
+}
+```
+
+```
+proc create:
+    ensures return == nil or owns return from a
+
+proc sort:
+
+proc use:
+```
+
+`make` returns `nil` or a whole owned slice. `delete` frees only a whole slice, it does nothing for `nil`. The same holds
+for strings, which are returned for example by `strings.clone`.
+
+- `xs[i]`, `&xs[i]` and `xs[i:j]` aren't owned separately. They are live as long as `xs` is: they can't be used after `xs` is
+  freed, and when `xs` is `in a` or a live parameter, so are they. They can't be freed or passed through `owns`.
+- When a part or an address of an element is stored to memory which is `in a`, the whole slice must be `in a`. If it's owned,
+  it's moved there.
+- An empty part doesn't have to be `nil`: `delete(xs[:0], a)` would free the whole block. When a result should be passed to
+  `delete`, the contract must therefore say `return == nil or owns return from a`, `return == ""` isn't enough.
+- After `xs[i]` the verifier assumes that `i` is in bounds, because the program would end otherwise. An index which is always
+  out of bounds is an error.
+- `xs[i:j]` doesn't read memory, so `xs` doesn't have to be live there.
+
+### Pointers in elements
+
+The verifier doesn't remember values of elements. It only knows where pointers in them can be:
+
+- In a slice which is `in a`, live or borrowed, the pointers are of the same kind and the same rules hold for them as for
+  fields of structures.
+- In a slice from `make` all of them are `nil` at first and the verifier remembers what was stored there. The slice can be
+  passed as a [live parameter](#live-parameters) or made `in a` when the same holds for everything stored there.
+- In a slice from `owns` in a contract or an invariant nothing is known about them. They can be read, but not used.
+
+A pointer to an owned block which was stored to a slice can't be used after it's read back. A slice of owned pointers can't
+be described yet. None of it matters in an arena, where the invariant `parts in a` is enough:
+
+```
+split :: proc(s: string, count: int, a: Allocator) -> []string {
+	parts := make([]string, count, a)
+	for i := 0; i < len(parts); i += 1 {
+		parts[i] = strings.clone(s[i:], a)
+	}
+	return parts
+}
+```
+
+```
+proc split:
+    ensures return in a
+    loop 1:
+        invariant parts in a
+```
+
+## Global variables
 
 Any procedure can change a global variable, so the verifier doesn't remember its value. Checks should use a local copy:
 `if n := first; n != nil`.

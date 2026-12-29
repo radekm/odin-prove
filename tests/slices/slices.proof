@@ -1,0 +1,86 @@
+predicate table(t: ^Table, a: Allocator):
+    owns t and (t.sizes == nil or owns t.sizes from a)
+
+proc sum:
+
+proc swap:
+
+proc sort:
+
+proc create_and_delete:
+    loop 1:
+        invariant live xs from xs
+
+proc create:
+    ensures return == nil or owns return from a
+
+proc pass_created:
+
+proc set:
+
+proc empty_result_can_be_deleted:
+
+proc delete_owned:
+    requires owns s from a and owns xs from a
+
+proc call_delete_owned:
+
+proc whole_slice:
+    requires owns xs from a
+
+proc after_prefix:
+    ensures live return from s
+
+proc borrowed_part:
+
+proc static_part:
+    ensures live return
+
+proc element_of:
+    ensures live return from nodes
+
+proc borrowed_element:
+
+proc split:
+    ensures return in a
+    loop 1:
+        invariant parts in a
+
+proc in_arena:
+    ensures return in a
+
+proc use_arena:
+    borrows arena(a)
+
+proc count_names:
+
+proc known_elements:
+
+proc read_known_elements:
+    loop 1:
+        invariant live nodes from nodes
+
+proc slice_in_structure:
+    borrows table(table, a)
+    loop 1:
+        invariant live table from table and live sizes from sizes
+
+proc slice_of_slices:
+    requires arena(a)
+
+proc share:
+    requires rows in a
+    ensures rows in a
+
+proc owned_in_loop:
+    requires owns xs from a
+    loop 1:
+        invariant live rest from xs
+
+proc walk_owned:
+    requires owns xs from a
+    loop 1:
+        invariant owns xs from a
+
+proc find:
+    ensures live return from xs

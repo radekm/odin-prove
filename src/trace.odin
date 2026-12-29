@@ -192,6 +192,12 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 	named: map[Term]struct{} // pointers to blocks whose contents have names
 	search: for {
 		for address in v.addresses {
+			if address.field < 0 {
+				if address.pointer not_in names {
+					names[address.pointer] = {address.text, true}
+				}
+				continue
+			}
 			if base, is_known := names[address.base]; is_known && address.pointer not_in names {
 				field := struct_fields(v.p, address.struct_type)[address.field].name
 				names[address.pointer] = {fmt.aprintf("&%s.%s", strings.trim_prefix(base.text, "&"), field), true}

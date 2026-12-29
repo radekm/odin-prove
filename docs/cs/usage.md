@@ -1,14 +1,15 @@
 # Použití
 
 odin-prove ověřuje, že každý přístup programu v Odinu míří do živé paměti a že se nic neuvolní dvakrát ani špatným
-alokátorem. Neuvolněná paměť není chyba. Meze polí, `nil`, vlákna a výsledky procedur se nekontrolují.
+alokátorem. Neuvolněná paměť není chyba. `nil`, vlákna a výsledky procedur se nekontrolují. Meze řezů kontroluje program za
+běhu, proto nejde použít `#no_bounds_check` ani `-no-bounds-check`.
 
 Výsledek platí jen pro běhy, které nesáhnou na paměť přes `nil`. Ověřovač předpokládá, že tam program skončí, ale
 překladač může takový přístup vynechat nebo místo něj použít nesmyslnou hodnotu a pokračovat. Přístup, který vede přes
 `nil` vždy, je chyba. S parametrem `-check-nil` je chyba i každý přístup, u kterého `nil` nejde vyloučit, a výsledek pak
 platí pro všechny běhy. V tom případě se po `new` musí před použitím ukazatele zkontrolovat ukazatel, nebo chyba.
 
-O alokátorech se předpokládá, že `new` vrátí buď ukazatel, nebo chybu. Neplatí to pro prázdný alokátor `Allocator{}`,
+O alokátorech se předpokládá, že `new` a `make` vrátí buď paměť, nebo chybu. Neplatí to pro prázdný alokátor `Allocator{}`,
 který vrátí `nil` bez chyby. U typů s nulovou velikostí se to nepředpokládá.
 
 Výsledek stojí také na překladači, na Z3 a na kontraktech procedur, které nejsou dokázané. Když procedury balíčku volá
@@ -174,12 +175,12 @@ Výpis nemění výsledek ani dotazy.
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo
   `for x in slice` (i s `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde
   i konstanty, typy a vnořené procedury.
-- Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, aritmetika, porovnání
-  a volání. Literál řezu smí být jen argumentem volání.
+- Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, `xs[i]`, `&xs[i]`,
+  `xs[i:j]`, `len(xs)`, aritmetika, porovnání a volání. Literál řezu smí být jen argumentem volání.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují volání.
-- Alokátor se musí předat výslovně: `new(T, a)`, ne `new(T)`.
-- Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `strings.clone`
-  a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.
+- Alokátor se musí předat výslovně: `new(T, a)`, `make([]T, n, a)` a `delete(xs, a)`, ne `new(T)`.
+- Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `make`
+  a `delete` pro řezy a řetězce, `strings.clone` a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.
 - Typy se exportují bez jména balíčku. Když mají dva různé typy stejné jméno, použití jejich polí se odmítne.
 
 ## Co se zatím neověřuje
@@ -189,7 +190,8 @@ Výpis nemění výsledek ani dotazy.
   paměti, která je `in a`, také nejde.
 - Struktury s více než 16 poli jsou podporované, ale po `new` nebo deklaraci bez hodnoty se neví, že jsou jejich pole
   nulová.
-- Adresy prvků, například `&xs[0]`, a adresy proměnných a polí struktur, které mohou mít nulovou velikost.
+- Pole pevné délky, dynamická pole a mapy, `for i in 0 ..< n`, `for x, i in xs` a `for &x in xs`.
+- Adresy proměnných a polí struktur a prvky řezů, které mohou mít nulovou velikost.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
 - Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)`. `live` v `ensures`
@@ -199,7 +201,8 @@ Výpis nemění výsledek ani dotazy.
 - Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and live n from first`. Cyklus
   proto nemůže seznam procházet a zároveň do něj ukládat ukazatele nebo z něj uzly vyjímat.
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.
-- Předání vlastněného řezu, jehož prvky obsahují ukazatele, jako živého parametru a jeho převod na `in a`.
+- Předání vlastněného řezu, o jehož [prvcích](proofs.md#ukazatele-v-prvcích) se nic neví a mohou obsahovat ukazatele, jako
+  živého parametru a jeho převod na `in a`.
 - Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
 - Kontrakty, které mohou platit až po rozbalení více než 16 predikátů, viz
   [rozporné předpoklady](proofs.md#rozporné-předpoklady).

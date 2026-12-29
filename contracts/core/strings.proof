@@ -1,5 +1,5 @@
 trusted proc clone:
-    ensures res == "" or owns res from allocator
+    ensures res == nil or owns res from allocator
 
 trusted proc concatenate:
-    ensures res == "" or owns res from allocator
+    ensures res == nil or owns res from allocator

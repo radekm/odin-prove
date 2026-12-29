@@ -39,18 +39,26 @@ Chunk :: struct {
 	value:     Value,
 	split:     []int, // fields which were taken out, they are in their own blocks or lost
 
+	// block with elements of a slice, they have no `value`
+	knows_elements: bool, // each pointer in an element is `nil` or it's in the same field of one of `elements`
+	elements:       []Value,
+
 	// predicate
 	predicate: ^Predicate,
 	args:      []Value,
 }
 
-// `&base.field` was used. Blocks are split only on fields from here.
+// `&base.field` was used. Blocks are split only on fields from here. It's also used for `&base[i]` and `base[i:j]`, their
+// pointers are new symbols. A part never has the same pointer as the whole slice, even when it's known to start there,
+// because an empty part can be used and described by contracts after the memory is freed. Slices with the same pointer
+// therefore have the same length too.
 Field_Address :: struct {
 	pointer:     Term,
-	type:        string, // of the field
+	type:        string, // of the field, see `memory_type` for parts of slices
 	base:        Term,
-	struct_type: string,
-	field:       int,
+	struct_type: string, // likewise
+	field:       int, // -1 for elements and parts of slices
+	text:        string, // for them, how it was written
 }
 
 // The allocator of an owned block whose ownership was given away by `owns` without `from`. Whoever has it can't free the
@@ -377,22 +385,29 @@ is_empty :: proc(v: ^Verifier, value: Value) -> Term {
 	return make_equal(v.solver, size, make_integer(v.solver, 0))
 }
 
+// Nothing is assumed for elements without a size, `make` returns `nil` with the wanted length for them.
+assume_nil_is_empty :: proc(v: ^Verifier, value: Value, type: string) {
+	memory := memory_type(v.p, type)
+	if len(value.fields) == 2 && is_elements(memory) && has_size(v.p, memory[len(ELEMENTS):]) {
+		assume(v, make_or(v.solver, make_not(v.solver, is_null(v, data_pointer(value))), is_empty(v, value)))
+	}
+}
+
 // Whether the value refers to no memory.
 proves_no_memory :: proc(v: ^Verifier, value: Value) -> bool {
 	return proves(v, is_empty(v, value)) || proves(v, is_null(v, data_pointer(value)))
 }
 
-// The type of memory to which a pointer, a string or a slice refers. Elements aren't tracked, so their type has a form
-// which `resolve_type` doesn't know.
+// The type of memory to which a pointer, a string or a slice refers.
 memory_type :: proc(p: ^Program, type: string) -> string {
 	definition, kind := resolve_type(p, type)
 	#partial switch kind {
 	case .Pointer:
 		return definition[1:]
 	case .String:
-		return "[..]u8"
+		return ELEMENTS + "u8"
 	case .Slice:
-		return strings.concatenate({"[..]", definition[2:]})
+		return strings.concatenate({ELEMENTS, definition[2:]})
 	}
 	return ""
 }
@@ -400,6 +415,14 @@ memory_type :: proc(p: ^Program, type: string) -> string {
 pointed_type :: proc(p: ^Program, type: string) -> string {
 	definition, kind := resolve_type(p, type)
 	return definition[1:] if kind == .Pointer else ""
+}
+
+// The whole slice which owns the block, with an unknown length.
+owned_slice :: proc(v: ^Verifier, block: Chunk) -> (value: Value, type: string) {
+	type = strings.concatenate({"[]", block.type[len(ELEMENTS):]})
+	value = make_value(v, type)
+	value.fields[0].term = block.pointer
+	return
 }
 
 proves_same :: proc(v: ^Verifier, a, b: Value) -> bool {
@@ -845,6 +868,13 @@ check_shared :: proc(
 		index := find_block(v, pointer, memory_type(v.p, type))
 		wanted := describe_chunk(v, {kind = .Shared, pointer = pointer, allocator = allocator})
 		if index < 0 {
+			if slice_index := find_owned_slice(v, pointer, memory_type(v.p, type)); slice_index >= 0 {
+				base, base_type := owned_slice(v, v.chunks[slice_index])
+				base_purpose := fmt.aprintf("`%s` needs the same for the whole slice", wanted)
+				return check_shared(v, base, base_type, allocator, pos, base_purpose)
+			}
+		}
+		if index < 0 {
 			// Unfolding could have helped.
 			if proves_no_memory(v, value) || find_shared(v, pointer, allocator) >= 0 {
 				return true
@@ -866,16 +896,20 @@ check_shared :: proc(
 				}
 			}
 		}
-		if definition, _ := resolve_type(v.p, type); kind == .Slice && !is_plain(v.p, definition[2:]) {
-			stop_unsupported(v, pos, "`%s` where elements of the owned slice have type `%s`", wanted, definition[2:])
+		if kind == .Slice && !block.knows_elements && !is_plain(v.p, block.type[len(ELEMENTS):]) {
+			stop_unsupported(v, pos, "`%s` where elements of the owned slice have type `%s` and unknown values", wanted,
+			                 block.type[len(ELEMENTS):])
 			return
 		}
 		lose_chunk(v, index, fmt.aprintf("only `%s` is left", wanted))
 		add_shared(v, value, type, allocator, pos) // first, because blocks can point to each other
+		inner_purpose := fmt.aprintf("`%s` needs the same for all its pointers", wanted)
 		if kind != .Pointer {
+			for element in block.elements {
+				check_shared(v, element, block.type[len(ELEMENTS):], allocator, pos, inner_purpose) or_return
+			}
 			return true
 		}
-		inner_purpose := fmt.aprintf("`%s` needs the same for all its pointers", wanted)
 		return check_shared(v, block.value, block.type, allocator, pos, inner_purpose)
 	case .Unknown:
 	}
@@ -1041,6 +1075,10 @@ check_live :: proc(
 			if proves_no_memory(v, value) || add_shared_reach(v, visited, pointer) {
 				return true
 			}
+			if slice_index := find_owned_slice(v, pointer, memory_type(v.p, type)); slice_index >= 0 {
+				base, base_type := owned_slice(v, v.chunks[slice_index])
+				return check_live(v, visited, base, base_type, pos, purpose)
+			}
 			fail(v, pos, "%s, but `%s` isn't proved to be in live memory%s", purpose, describe_term(v, pointer),
 			     explain_missing(v, .Block, pointer))
 			return
@@ -1048,9 +1086,13 @@ check_live :: proc(
 		append(&visited.pointers, pointer)
 		add_owned_reach(v, visited, v.chunks[index])
 		if kind != .Pointer {
-			if kind == .Slice && !is_plain(v.p, definition[2:]) {
-				stop_unsupported(v, pos, "passing an owned slice with elements of type `%s`", definition[2:])
+			block := v.chunks[index]
+			if kind == .Slice && !block.knows_elements && !is_plain(v.p, definition[2:]) {
+				stop_unsupported(v, pos, "passing an owned slice with unknown elements of type `%s`", definition[2:])
 				return
+			}
+			for element in block.elements {
+				check_live(v, visited, element, definition[2:], pos, purpose) or_return
 			}
 			return true
 		}
@@ -1342,6 +1384,10 @@ field_value :: proc(v: ^Verifier, value: Value, struct_type, name: string) -> Va
 eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (condition: Term, ok: bool) {
 	a := eval_path(v, scope, assertion.values[0]) or_return
 	b := eval_path(v, scope, assertion.values[1]) or_return
+	for value, i in ([]Value{a, b}) {
+		path := assertion.values[i]
+		assume_nil_is_empty(v, value, path.types[len(path.steps)])
+	}
 	if assertion.values[0].root == .Empty_String {
 		condition = is_empty(v, b)
 	} else if assertion.values[1].root == .Empty_String {
@@ -1723,8 +1769,13 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 				continue search
 			}
 		}
+		is_in_slice := false
 		for address in v.addresses {
 			if !is_same_type(v.p, address.type, type) || !proves(v, make_equal(v.solver, address.pointer, pointer)) {
+				continue
+			}
+			if address.field < 0 { // slices can't be split
+				is_in_slice = true
 				continue
 			}
 			index := find_block(v, address.base, address.struct_type, can_split, is_whole = false)
@@ -1756,7 +1807,7 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 			}
 			continue search
 		}
-		if find_shared(v, pointer) >= 0 || !can_split {
+		if find_shared(v, pointer) >= 0 || !can_split || is_in_slice {
 			break
 		}
 
@@ -1779,6 +1830,69 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 		break
 	}
 	return -1
+}
+
+// Returns an index to `chunks` of an owned slice when the pointer is known to be inside of it or at its start, otherwise -1.
+// Unfolds predicates.
+find_owned_slice :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
+	pointer, type := pointer, type
+	search: for {
+		if is_elements(type) {
+			if index := find_block(v, pointer, type, can_split = false); index >= 0 {
+				return index
+			}
+		}
+		for address in v.addresses {
+			if !is_same_type(v.p, address.type, type) || !proves(v, make_equal(v.solver, address.pointer, pointer)) {
+				continue
+			}
+			if proves(v, FALSE) { // all pointers are the same, so it could go on forever
+				return -1
+			}
+			pointer, type = address.base, address.struct_type
+			continue search
+		}
+		return -1
+	}
+}
+
+// Returns where pointers read from the owned slice are, if all of them are in shared memory.
+elements_region :: proc(v: ^Verifier, block: Chunk) -> (region: Term, ok: bool) {
+	add_pointers :: proc(v: ^Verifier, reach: ^Reach, value: Value, type: string) -> bool {
+		switch _, kind := resolve_type(v.p, type); kind {
+		case .Nil, .Boolean, .Number, .Enum, .Allocator:
+			return true
+		case .Struct:
+			fields := struct_fields(v.p, type)
+			for field, i in fields {
+				add_pointers(v, reach, value.fields[i] if i < len(value.fields) else {term = OPAQUE}, field.type) or_return
+			}
+			return len(fields) > 0
+		case .Pointer, .String, .Slice:
+			pointer := data_pointer(value)
+			if pointer == OPAQUE {
+				return false
+			}
+			if proves_no_memory(v, value) {
+				return true
+			}
+			index := find_shared(v, pointer)
+			if index >= 0 {
+				reach^ = join_reach(reach^, reach_of(v, v.shared[index].allocator))
+			}
+			return index >= 0
+		case .Unknown:
+		}
+		return false
+	}
+	if !block.knows_elements {
+		return
+	}
+	reach: Reach
+	for element in block.elements {
+		add_pointers(v, &reach, element, block.type[len(ELEMENTS):]) or_return
+	}
+	return region_of(v, reach), true
 }
 
 // Returns all fields to the block. The result is its new index, or -1 when some of them aren't owned.
@@ -2006,6 +2120,9 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 	}
 	for address in v.addresses {
 		if address.pointer == term {
+			if address.field < 0 {
+				return address.text
+			}
 			base := describe_term(v, address.base, depth - 1)
 			field := struct_fields(v.p, address.struct_type)[address.field].name
 			return fmt.aprintf("&%s.%s", strings.trim_prefix(base, "&"), field) if base != "?" else "?"

@@ -54,11 +54,11 @@ change_through_pointers :: proc() {
 }
 
 change_elements :: proc() {
-	elements_changed[0] = "c" // ERROR: expression isn't supported yet
+	elements_changed[0] = "c"
 	for &x in elements_changed { // ERROR: only `for x in slice` is supported yet
 		x = "d"
 	}
-	_ = elements_changed[1:] // ERROR: expression isn't supported yet
+	_ = elements_changed[1:]
 }
 
 change_trusted :: proc() {

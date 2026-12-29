@@ -26,6 +26,8 @@ Builtin :: enum {
 	New,
 	Free,
 	Free_All,
+	Make,
+	Delete,
 }
 
 Procedure :: struct {
@@ -42,7 +44,7 @@ Procedure :: struct {
 	// Set by `bind_proc`, only for the checked package.
 	loops:   [dynamic]Loop, // in the order of the source code
 	types:   map[^ast.Expr]string, // of all expressions which are values
-	calls:   map[^ast.Call_Expr]Call,
+	calls:   map[^ast.Call_Expr]Call, // calls of `len` aren't there
 	pointed: [dynamic]int, // entities of local variables whose address is used
 }
 
@@ -216,14 +218,15 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 
 	case .Equal, .Not_Equal:
 		a, b := path_kind(p, values[0]), path_kind(p, values[1])
-		is_nil_comparison := a == .Nil && (b == .Pointer || b == .Slice) || b == .Nil && (a == .Pointer || a == .Slice)
+		CAN_BE_NIL :: bit_set[Type_Kind]{.Pointer, .Slice, .String}
+		is_nil_comparison := a == .Nil && b in CAN_BE_NIL || b == .Nil && a in CAN_BE_NIL
 		is_pointer_comparison := a == .Pointer && b == .Pointer &&
 		                         is_same_type(p, path_type(values[0]), path_type(values[1]))
 		is_empty_comparison := a == .String && b == .String &&
 		                       (values[0].root == .Empty_String || values[1].root == .Empty_String)
 		if !is_nil_comparison && !is_pointer_comparison && !is_empty_comparison {
 			report(p, .Error, assertion.pos,
-			       "only pointers and slices with `nil`, pointers of the same type and strings with `\"\"` can be compared, " +
+			       "only pointers, slices and strings with `nil`, pointers of the same type and strings with `\"\"` can be compared, " +
 			       "found types `%s` and `%s`", path_type(values[0]), path_type(values[1]))
 			return
 		}
@@ -457,6 +460,10 @@ make_procedure :: proc(
 			procedure.builtin = .Free
 		case "mem_free_all":
 			procedure.builtin = .Free_All
+		case "make_slice":
+			procedure.builtin = .Make
+		case "delete_slice", "delete_string":
+			procedure.builtin = .Delete
 		}
 	}
 	return procedure, true
@@ -686,6 +693,55 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		report(b.p, .Error, node.pos, "%s: `%s`", what, first_line)
 	}
 
+	// The type the way it's exported, empty when it isn't supported.
+	type_text :: proc(expr: ^ast.Expr) -> string {
+		inner: string
+		#partial switch e in expr.derived_expr {
+		case ^ast.Paren_Expr:
+			return type_text(e.expr)
+		case ^ast.Ident:
+			return e.name
+		case ^ast.Selector_Expr:
+			return e.field.name
+		case ^ast.Pointer_Type:
+			inner = type_text(e.elem)
+			return strings.concatenate({"^", inner}) if inner != "" else ""
+		case ^ast.Array_Type:
+			inner = type_text(e.elem) if e.len == nil && e.tag == nil else ""
+			return strings.concatenate({"[]", inner}) if inner != "" else ""
+		}
+		return ""
+	}
+
+	// Returns the type of elements of a slice or a string, empty after an error.
+	bind_elements :: proc(b: ^Binder, node: ^ast.Node, type: string) -> string {
+		if type == "" {
+			return ""
+		}
+		element := strings.trim_prefix(memory_type(b.p, type), ELEMENTS)
+		if _, kind := resolve_type(b.p, type); kind != .Slice && kind != .String {
+			reject(b, node, fmt.aprintf("elements of type `%s` aren't supported yet", type))
+			return ""
+		}
+		if !has_size(b.p, element) { // they could be outside of any memory
+			reject(b, node, fmt.aprintf("elements with type `%s` aren't supported yet", element))
+			return ""
+		}
+		return element
+	}
+
+	bind_index :: proc(b: ^Binder, expr: ^ast.Expr) -> bool {
+		if expr == nil {
+			return true
+		}
+		type := bind_expr(b, expr)
+		if _, kind := resolve_type(b.p, type); type != "" && kind != .Number {
+			reject(b, expr, fmt.aprintf("index of type `%s` isn't supported yet", type))
+			return false
+		}
+		return type != ""
+	}
+
 	// Returns an empty type after an error.
 	bind_expr :: proc(b: ^Binder, expr: ^ast.Expr) -> string {
 		type := bind_expr_type(b, expr)
@@ -799,6 +855,17 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			return definition[1:]
 
+		case ^ast.Index_Expr:
+			element := bind_elements(b, e, bind_expr(b, e.expr))
+			return element if bind_index(b, e.index) else ""
+
+		case ^ast.Slice_Expr:
+			type := bind_expr(b, e.expr)
+			is_valid := bind_elements(b, e, type) != ""
+			is_valid &= bind_index(b, e.low)
+			is_valid &= bind_index(b, e.high)
+			return "" if !is_valid else "string" if type == "untyped string" else type
+
 		case ^ast.Unary_Expr:
 			#partial switch e.op.kind {
 			case .And:
@@ -822,7 +889,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				#partial switch r in root.derived_expr {
 				case ^ast.Ident:
 					variable = find_entity(p, file, r.pos.offset)
-				case ^ast.Selector_Expr, ^ast.Deref_Expr:
+				case ^ast.Selector_Expr, ^ast.Deref_Expr, ^ast.Index_Expr:
 				case:
 					reject(b, e, "this address isn't supported yet")
 					return ""
@@ -887,6 +954,14 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 			}
 			index := find_entity(p, file, ident.pos.offset) if ident != nil else -1
+			if index >= 0 && p.semantics.entities[index].kind == .Builtin && ident.name == "len" && len(e.args) == 1 {
+				type := bind_expr(b, e.args[0])
+				if _, kind := resolve_type(p, type); type != "" && kind != .Slice && kind != .String {
+					reject(b, e, fmt.aprintf("`len` of type `%s` isn't supported yet", type))
+					return ""
+				}
+				return "int" if type != "" else ""
+			}
 			if index < 0 || p.semantics.entities[index].kind != .Procedure || e.ellipsis.kind == .Ellipsis {
 				reject(b, e, "call isn't supported yet")
 				return ""
@@ -928,18 +1003,20 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					}
 					continue
 				}
-				if callee.builtin == .New && i == 0 {
-					type_expr := arg
-					if selector, is_selector := type_expr.derived_expr.(^ast.Selector_Expr); is_selector {
-						type_expr = selector.field
-					}
-					type_name, is_ident := type_expr.derived_expr.(^ast.Ident)
-					if !is_ident {
-						reject(b, arg, "allocating a type without a name isn't supported yet")
+				if (callee.builtin == .New || callee.builtin == .Make) && i == 0 {
+					result = type_text(arg)
+					if result == "" {
+						reject(b, arg, "allocating this type isn't supported yet")
 						ok = false
-						continue
+					} else if callee.builtin == .New {
+						result = strings.concatenate({"^", result})
+					} else {
+						ok &&= bind_elements(b, arg, result) != ""
 					}
-					result = strings.concatenate({"^", type_name.name})
+					continue
+				}
+				if callee.builtin == .Delete && i == 0 {
+					ok &&= bind_elements(b, arg, bind_expr(b, arg)) != ""
 					continue
 				}
 				if strings.contains(param.type, "$") || strings.has_prefix(param.type, "..") {
@@ -1010,6 +1087,9 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		UNSUPPORTED :: "statement isn't supported yet"
 		if stmt == nil {
 			return
+		}
+		if .No_Bounds_Check in stmt.state_flags {
+			reject(b, stmt, "`#no_bounds_check` isn't supported yet")
 		}
 		visible := len(b.locals)
 		#partial switch s in stmt.derived_stmt {
@@ -1214,6 +1294,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		b.procedure.failed = true
 		report(p, .Error, lit.pos, "generic procedures aren't supported yet")
 		return
+	}
+	if .No_Bounds_Check in lit.tags || .No_Bounds_Check in lit.type.tags {
+		b.procedure.failed = true
+		report(p, .Error, lit.pos, "`#no_bounds_check` isn't supported yet")
 	}
 	for fields in ([]^ast.Field_List{lit.type.params, lit.type.results}) {
 		if fields == nil {

@@ -345,14 +345,31 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 	return
 }
 
-// Checks that `from` in all `live p from x` is a live parameter. It must be called after all contracts are bound.
-check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion) -> (ok: bool) {
+// Checks `x` in all `live p from x`. In contracts it must be a live parameter, invariants can borrow from any variable. It
+// must be called after all contracts are bound.
+check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion, in_loop := false) -> (ok: bool) {
 	ok = true
 	for part in assertion.parts {
-		ok &= check_live_sources(p, procedure, part)
+		ok &= check_live_sources(p, procedure, part, in_loop)
 	}
 	if assertion.kind == .Live && len(assertion.values) > 1 {
 		source := assertion.values[1]
+		if in_loop {
+			for type in source.types[:len(source.steps)] {
+				if pointed_type(p, type) != "" {
+					report(p, .Error, source.pos, "`%s` is read through a pointer, `from` needs a variable or its field",
+					       path_text(source))
+					return false
+				}
+			}
+			type := source.types[len(source.steps)]
+			_, kind := resolve_type(p, type)
+			if kind == .Nil || kind == .Allocator || is_plain(p, type) {
+				report(p, .Error, source.pos, "`%s` has type `%s`, which contains no pointers", path_text(source), type)
+				return false
+			}
+			return
+		}
 		for place in live_places(p, procedure) {
 			if is_place_in(place, source) {
 				return
@@ -799,7 +816,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				locals      = visible[:],
 			}
 			for invariant in loop.proof.invariants {
-				if !bind_assertion(b.p, &names, invariant) || !check_live_sources(b.p, b.procedure, invariant) {
+				if !bind_assertion(b.p, &names, invariant) || !check_live_sources(b.p, b.procedure, invariant, in_loop = true) {
 					b.procedure.failed = true
 				}
 			}

@@ -22,6 +22,7 @@ proc list_destroy:
 - `live p from x`: `p` je `nil`, prázdný řetězec, neměnná statická data, nebo ukazuje do paměti dosažitelné
   z [živého parametru](#živé-parametry) `x`, kterou volající drží živou po celé volání. Bez `from` je z kteréhokoliv
   živého parametru. Smí být jen v `ensures` a v invariantech, viz [níže](#vrácení-ukazatele-ze-živého-parametru).
+  V invariantu smí být `x` i vlastněné, viz [níže](#vlastněná-paměť-v-cyklu).
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání, viz [níže](#or).
@@ -152,10 +153,10 @@ proc find:
         invariant live n from first
 ```
 
-Za `from` musí být živý parametr nebo jeho pole, například `view.node`. Bez `from first` by výsledek mohl být
+V `ensures` musí být za `from` živý parametr nebo jeho pole, například `view.node`. Bez `from first` by výsledek mohl být
 i z `name`, takže by ho volající nemohl použít po ztrátě paměti, ve které je `name`.
 
-Jméno za `from` znamená vždy parametr, i když ho zakrývá lokální proměnná. Po `first := first` se invariant píše
+Jméno parametru za `from` znamená vždy parametr, i když ho zakrývá lokální proměnná. Po `first := first` se invariant píše
 `live first from first`, kde jen první `first` je lokální proměnná.
 
 Co ví volající o výsledku, záleží na tom, kde je argument `first`:
@@ -210,7 +211,8 @@ rozporné, procedura se opravdu nikdy nevrátí.
 Cyklus se označí labelem, nebo pořadím v proceduře od 1. Vnořené procedury se počítají zvlášť. Invariant platí před
 každým vyhodnocením podmínky. Smí používat lokální proměnné, které jsou tam vidět, ale ne proměnnou z `for x in xs`.
 
-Podmínka a tělo cyklu smí používat jen paměť, kterou vlastní invarianty. Ostatní vlastnictví se vrátí až za cyklem.
+Podmínka a tělo cyklu smí používat jen paměť, kterou vlastní invarianty, nebo kterou si
+[vypůjčí](#vlastněná-paměť-v-cyklu). Ostatní vlastnictví se vrátí až za cyklem.
 
 Ukazatele, které jsou `in a`, jde v cyklu používat i bez invariantu, pokud invarianty nevlastní `arena(a)`. Jinak může
 některá iterace arénu resetovat, takže z ní zůstane živé jen to, co invarianty zmiňují. Bez `arena(a)` v invariantech
@@ -248,8 +250,48 @@ paměti, kterou volající drží živou po celé volání. Pro proměnné, kter
 `live n` je vlastně `n in x`, kde `x` je aréna volajícího, která nemá jméno a během volání se neresetuje. Ukazatele
 přečtené z této paměti jsou také `live`. Na rozdíl od `in a` tam nejde uložit žádný ukazatel, ani když je `live`.
 
-Vlastněný blok ani paměť, která je `in a`, na `live` převést nejde. Procedura je totiž může uvolnit pomocí `free` nebo
-`free_all`. Pro ně slouží invarianty s `owns`, predikátem nebo `in`.
+O vlastněném bloku ani o paměti, která je `in a`, `live n` bez `from` neplatí. Procedura je totiž může uvolnit pomocí
+`free` nebo `free_all`. Pro ně slouží invarianty s `owns`, predikátem, `in`, nebo `live … from`.
+
+### Vlastněná paměť v cyklu
+
+```
+sum_and_destroy :: proc(first: ^Node, a: Allocator) -> int {
+	total := 0
+	for n := first; n != nil; n = n.next {
+		total += n.value
+	}
+	list_destroy(first, a)
+	return total
+}
+```
+
+```
+proc sum_and_destroy:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+```
+
+S invariantem `list(n, a)` by cyklus uzly, které už prošel, ztratil, a `list_destroy` by nešlo zavolat. `live n from first`
+nic nevlastní, jen si paměť dosažitelnou z `first` po dobu cyklu vypůjčí. Za cyklem je `list(first, a)` stále vlastněný.
+
+`n` se chová jako [vypůjčený ukazatel](#vrácení-ukazatele-ze-živého-parametru), který vrátila procedura: jde přes něj číst
+a ukládat čísla, ale ne ukazatele, a nejde ho uvolnit. Použít ho jde i za cyklem, dokud se s vypůjčenou pamětí nic
+nestane. V cyklu jde stejně používat i samotný `first`.
+
+- Za `from` může být parametr, výsledek, lokální proměnná, nebo jejich pole. Nesmí se číst přes ukazatel: pro
+  `list: ^List` se místo `live n from list.first` píše `live n from list`.
+- Myslí se hodnota, kterou měla proměnná před cyklem, i když ji cyklus změní. Parametr má vždy svou původní hodnotu.
+- Vše, co je z `first` dosažitelné, musí být před cyklem živé. Predikát proto musí mluvit o všech ukazatelích ve své
+  paměti, stejně jako když se `first` předává jako [živý parametr](#živé-parametry).
+- Invarianty nesmí tutéž paměť zároveň vlastnit, takže `list(first, a) and live n from first` je chyba. Totéž platí pro
+  `arena(a)`, když je z `a` něco, co je z `first` dosažitelné.
+- Když platí `first in a`, je i `n` v cyklu `in a`, takže přes něj jde ukládat ukazatele `in a`.
+
+Vnořený cyklus si může vypůjčit jen to, co smí používat tělo vnějšího cyklu. Když vnější cyklus prochází seznam pomocí
+`live n from first`, stačí ve vnitřním `live m from first` nebo `live m from n`. Když vnější cyklus seznam neprochází,
+potřebuje invariant `live first from first`.
 
 ## Gramatika
 

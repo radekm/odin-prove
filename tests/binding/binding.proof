@@ -82,7 +82,11 @@ proc unknown_live_source:
 
 proc live_sources_in_loop:
     loop 1:
-        invariant live n from n // ERROR: `n` isn't a live parameter
+        invariant live n from a // ERROR: `a` has type `Allocator`, which contains no pointers
+        invariant live n from nil // ERROR: contains no pointers
+        invariant live n from first^ // ERROR: `first^` is read through a pointer
+        invariant live n from return // ERROR: `return`
+        invariant live n from n
         invariant live n from first
 
 proc unnamed_result:

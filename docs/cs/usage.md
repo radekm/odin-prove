@@ -134,6 +134,8 @@ a 3 (kontrola nešla spustit).
   funguje jen pro živé parametry.
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam
   vlastněný.
+- Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and live n from first`. Cyklus
+  proto nemůže seznam procházet a zároveň do něj ukládat ukazatele nebo z něj uzly vyjímat.
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.
 - Předání vlastněného řezu, jehož prvky obsahují ukazatele, jako živého parametru a jeho převod na `in a`.
 - Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.

@@ -22,6 +22,7 @@ proc list_destroy:
 - `live p from x`: `p` is `nil`, an empty string, immutable static data, or it points to memory reachable from the
   [live parameter](#live-parameters) `x`, which the caller keeps live during the whole call. Without `from` it's from any
   live parameter. It can be used only in `ensures` and invariants, see [below](#returning-a-pointer-from-a-live-parameter).
+  In an invariant `x` can also be owned, see [below](#owned-memory-in-a-loop).
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
@@ -155,11 +156,11 @@ proc find:
         invariant live n from first
 ```
 
-`from` must be followed by a live parameter or its field, such as `view.node`. Without `from first` the result could be
-from `name` too, so the caller couldn't use it after memory of `name` is lost.
+In `ensures` `from` must be followed by a live parameter or its field, such as `view.node`. Without `from first` the
+result could be from `name` too, so the caller couldn't use it after memory of `name` is lost.
 
-A name after `from` always means the parameter, even when a local variable hides it. After `first := first` the
-invariant is `live first from first`, where only the first `first` is the local variable.
+The name of a parameter after `from` always means the parameter, even when a local variable hides it. After
+`first := first` the invariant is `live first from first`, where only the first `first` is the local variable.
 
 What the caller knows about the result depends on where the argument `first` is:
 
@@ -216,8 +217,8 @@ A loop is identified by its label or by its order in the procedure, starting fro
 separately. An invariant holds before each evaluation of the condition. It can use local variables visible there, but not
 the variable of `for x in xs`.
 
-The condition and the body of a loop can use only memory owned by the invariants. Everything else owned before the loop
-is available again after it.
+The condition and the body of a loop can use only memory which the invariants own or
+[borrow](#owned-memory-in-a-loop). Everything else owned before the loop is available again after it.
 
 Pointers which are `in a` can be used in the loop without an invariant, unless the invariants own `arena(a)`. If they
 do, an iteration can reset the arena, so nothing from it stays live except for what the invariants mention. If they
@@ -257,8 +258,50 @@ memory which the caller keeps live during the whole call. Variables which don't 
 Pointers read from this memory are `live` too. Unlike with `in a`, no pointers can be stored there, not even `live`
 ones.
 
-An owned block or memory which is `in a` can't become `live`, because the procedure can free it with `free` or
-`free_all`. Use invariants with `owns`, a predicate or `in` for them.
+`live n` without `from` doesn't hold for an owned block or memory which is `in a`, because the procedure can free it with
+`free` or `free_all`. Use invariants with `owns`, a predicate, `in` or `live … from` for them.
+
+### Owned memory in a loop
+
+```
+sum_and_destroy :: proc(first: ^Node, a: Allocator) -> int {
+	total := 0
+	for n := first; n != nil; n = n.next {
+		total += n.value
+	}
+	list_destroy(first, a)
+	return total
+}
+```
+
+```
+proc sum_and_destroy:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+```
+
+With the invariant `list(n, a)` the loop would lose the nodes which it has already passed, and `list_destroy` couldn't be
+called. `live n from first` owns nothing, it only borrows memory reachable from `first` for the loop. After the loop
+`list(first, a)` is still owned.
+
+`n` behaves like a [borrowed pointer](#returning-a-pointer-from-a-live-parameter) returned by a procedure: it can be read
+and numbers can be stored through it, but not pointers, and it can't be freed. It can be used even after the loop, until
+something happens to the borrowed memory. In the loop `first` itself can be used the same way.
+
+- `from` can be followed by a parameter, a result, a local variable, or their field. It can't be read through a pointer:
+  for `list: ^List` write `live n from list` instead of `live n from list.first`.
+- It means the value which the variable had before the loop, even when the loop changes it. A parameter always has its
+  original value.
+- Everything reachable from `first` must be live before the loop. A predicate must therefore talk about all pointers in
+  its memory, as when `first` is passed as a [live parameter](#live-parameters).
+- The invariants can't own the same memory at the same time, so `list(first, a) and live n from first` is an error. So
+  is `arena(a)`, when something reachable from `first` is from `a`.
+- With `first in a`, `n` is also `in a` in the loop, so pointers which are `in a` can be stored through it.
+
+A nested loop can borrow only what the body of the outer loop can use. When the outer loop goes through the list with
+`live n from first`, `live m from first` or `live m from n` is enough in the inner one. When the outer loop doesn't go
+through the list, it needs the invariant `live first from first`.
 
 ## Grammar
 

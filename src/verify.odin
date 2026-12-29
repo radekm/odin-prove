@@ -1230,7 +1230,8 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 				finder.changes_memory = true
 			case ^ast.Assign_Stmt:
 				for lhs in n.lhs {
-					if entity := root_entity(finder.v, lhs); entity >= 0 {
+					entity := root_entity(finder.v, lhs)
+					if entity >= 0 && entity not_in finder.v.p.globals {
 						append(&finder.entities, entity)
 					} else {
 						finder.changes_memory = true
@@ -1329,7 +1330,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	return flow, true
 }
 
-// The local variable of a place, -1 when the place is in memory or it isn't a place.
+// The variable of a place, -1 when the place is in memory or it isn't a place.
 root_entity :: proc(v: ^Verifier, place: ^ast.Expr) -> int {
 	expr := place
 	for {
@@ -1342,8 +1343,7 @@ root_entity :: proc(v: ^Verifier, place: ^ast.Expr) -> int {
 			}
 			expr = e.expr
 		case ^ast.Ident:
-			entity := find_entity(v.p, v.procedure.file, e.pos.offset)
-			return entity if entity not_in v.p.globals else -1
+			return find_entity(v.p, v.procedure.file, e.pos.offset)
 		case:
 			return -1
 		}
@@ -1357,7 +1357,7 @@ next_element :: proc(
 	// The compiler remembers only the length. The pointer is read again before each iteration, unless it's from a call.
 	if _, is_call := ast.unparen_expr(slice_expr).derived_expr.(^ast.Call_Expr); !is_call {
 		entity := root_entity(v, slice_expr)
-		is_in_memory := entity < 0 || slice.contains(v.procedure.pointed[:], entity)
+		is_in_memory := entity < 0 || entity in v.p.changed_globals || slice.contains(v.procedure.pointed[:], entity)
 		if is_in_memory && changes_memory || slice.contains(assigned, entity) {
 			fail(v, slice_expr.pos,
 			     "`%s` may be changed in the loop, which would then read the new slice up to the old length, iterate " +

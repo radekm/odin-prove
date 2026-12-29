@@ -47,19 +47,20 @@ Diagnostic :: struct {
 }
 
 Program :: struct {
-	check_nil:      bool, // every accessed pointer must be proved not to be `nil`
-	trace:          Trace_Options,
-	semantics:      tool_format.Semantics,
-	exported:       map[string]^tool_format.Exported_File, // by full path, only files of the checked package
-	files:          map[string]^ast.File, // by full path, filled lazily
-	odin_root:      string,
-	types:          map[string]string, // definitions by names, empty when ambiguous
-	type_entities:  map[string]int, // the first entity of that name
-	globals:        map[int]struct{}, // entities of supported global variables
-	library_proofs: map[string]^Proofs, // by directory relative to `odin_root`
-	procs:          [dynamic]^Procedure, // of the checked package
-	callees:        map[int]^Procedure, // by entity, contains `procs` too
-	diagnostics:    [dynamic]Diagnostic,
+	check_nil:       bool, // every accessed pointer must be proved not to be `nil`
+	trace:           Trace_Options,
+	semantics:       tool_format.Semantics,
+	exported:        map[string]^tool_format.Exported_File, // by full path, only files of the checked package
+	files:           map[string]^ast.File, // by full path, filled lazily
+	odin_root:       string,
+	types:           map[string]string, // definitions by names, empty when ambiguous
+	type_entities:   map[string]int, // the first entity of that name
+	globals:         map[int]struct{}, // entities of supported global variables
+	changed_globals: map[int]struct{}, // those of them which something in the package may change
+	library_proofs:  map[string]^Proofs, // by directory relative to `odin_root`
+	procs:           [dynamic]^Procedure, // of the checked package
+	callees:         map[int]^Procedure, // by entity, contains `procs` too
+	diagnostics:     [dynamic]Diagnostic,
 }
 
 main :: proc() {
@@ -397,6 +398,8 @@ check :: proc(
 			ast.walk(&visitor, decl)
 		}
 	}
+
+	find_changed_globals(p)
 
 	// All contracts are needed before the first call is bound.
 	are_contracts_bound := bind_predicates(p, proofs)

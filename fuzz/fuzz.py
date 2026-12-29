@@ -14,17 +14,18 @@ Modes:
   walking  like `tiny`, but callers often walk through owned memory and use the pointers after the loop
   variables  addresses of local and global variables, `owns` without `from`, `defer` and `switch`, when it runs, local
            variables are in their own pages, which are protected at the end of their block
+  fields   like `variables`, but it also uses addresses of fields
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -44,7 +45,8 @@ make_one :: proc(a: Allocator) -> []string {
 	return xs
 }
 '''
-if mode=='variables': HEAD+='g0, g1: Node\ngp: ^Node\n'
+if mode in ('variables','fields'): HEAD+='g0, g1: Node\ngp: ^Node\n'
+if mode=='fields': HEAD+='Big :: struct { n0: Node, value: int, n1: Node, link: ^Node }\ngb: Big\n'
 def ch(*xs): return R.choice(xs)
 def clause(f,t,name):
     c=R.random()
@@ -60,11 +62,11 @@ for i in range(4):
     nm=f'q{i}'
     cs=[clause(f,t,nm) for f,t in (('next','N'),('other','N'),('name','S'),('names','X'))]
     preds.append(f'predicate {nm}(n: ^Node, a: Allocator):\n    n == nil or ({" and ".join(["owns n from a"]+[c for c in cs if c])})\n')
-if mode=='variables':
+if mode in ('variables','fields'):
     preds.append('predicate u0(n: ^Node, a: Allocator):\n    owns n and n.next in a\n')
     preds.append('predicate u1(n: ^Node, a: Allocator):\n    owns n and q0(n.next, a)\n')
     preds.append('predicate u2(n: ^Node, a: Allocator):\n    n == nil or (owns n and u2(n.next, a) and n.other in a)\n')
-TY={'Q':'^^Node','N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node'}
+TY={'B':'^Big','Q':'^^Node','N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node'}
 class P: pass
 procs=[]
 def mem(path,t,al,strong):
@@ -460,10 +462,17 @@ def gen_variables(i):  # `<x>` is a variable, `<&x>` its address, both are repla
     L=p.lines.append
     if driver or R.random()<.15: p.arena['a']='borrows'
     def contract(x): return ch(None,None,('bor',f'owns {x}'),('bor',f'owns {x}'),('req',f'owns {x}'),('bor',f'u0({x}, a)'),('bor',f'u1({x}, a)'),('req',f'u1({x}, a)'),('bor',f'u2({x}, a)'),('req',f'owns {x} from a'),('bor',f'owns {x} from a'),('req',f'{x} in a'))
-    pointers=[]; cells=[]; assignable=[]
+    pointers=[]; cells=[]; assignable=[]; bigs=[]; numbers=[]
+    def add_big(ps,cs,x):  # `x` is a pointer to `Big`
+        d='<'+x[2:] if x.startswith('<&') else x
+        ps+=[f'&{d}.n0',f'&{d}.n1']; cs+=[f'&{d}.link',f'&{d}.{ch("n0","n1")}.next']
     if not driver:
         for j in range(ch(1,1,2)):
             x=f'p{j}'
+            if mode=='fields' and R.random()<.35:
+                p.params.append((x,'B')); bigs.append(x); c=ch(None,('bor',f'owns {x}'),('bor',f'owns {x}'),('req',f'owns {x}'),('req',f'owns {x} from a'),('bor',f'owns {x} from a'),('bor',f'owns {x} and q0({x}.n0.next, a)'),('bor',f'owns {x} and {x}.n1.next in a'),('req',f'{x} in a'))
+                if c: getattr(p,c[0]).append(c[1])
+                L(f'\tif {x} == nil {{ return{{EMPTY}} }}'); add_big(pointers,cells,x); continue
             if R.random()<.12:
                 p.params.append((x,'Q')); cells.append(x); p.bor.append(f'owns {x} and '+ch(f'({x}^ == nil or owns {x}^ from a)',f'{x}^ in a',f'q0({x}^, a)')); L(f'\tif {x}^ == nil {{ return{{EMPTY}} }}'); continue
             p.params.append((x,'N')); pointers.append(x); c=contract(x)
@@ -482,10 +491,13 @@ def gen_variables(i):  # `<x>` is a variable, `<&x>` its address, both are repla
         c=[q for q in procs if q.kind=='A']
         if not c: return 'gp = nil',None
         q=R.choice(c); p.calls.add(q.i)
-        args=[(R.choice(e['c']) if e['c'] else '&gp') if t=='Q' else pick(e) for _,t in q.params]
+        args=[(R.choice(e['c']) if e['c'] else '&gp') if t=='Q' else (R.choice(e['b']) if e['b'] else '&gb') if t=='B' else pick(e) for _,t in q.params]
         return f'f{q.i}({", ".join(args+["k","a","b"])})',q.ret
     def simple(e):
         v=dot(pick(e)); c=R.random()
+        if e['b'] and R.random()<.3:
+            b=R.choice(e['b']); return ch(f'free({b}, a)',f'free({b}, a)',f'free(&{dot(b)}.n0, a)',f'{dot(b)}.link = {value(e)}',f'{dot(b)}.link = &{dot(b)}.n1',f'{dot(b)}.n0 = ({pick(e)})^',f'{dot(b)}.value += 1',f'if {dot(b)}.link != nil {{ {dot(b)}.link.value += 1 }}',f'gp = {dot(b)}.link')
+        if e['i'] and R.random()<.2: return f'({R.choice(e["i"])})^ += 1'
         if c<.25: return f'{v}.value = {R.randrange(3)}'
         if c<.5: return f'{v}.{ch("next","next","other")} = {value(e)}'
         if c<.62: return f'free({pick(e)}, a)'
@@ -499,7 +511,18 @@ def gen_variables(i):  # `<x>` is a variable, `<&x>` its address, both are repla
         e={k:list(v) for k,v in e.items()}; t='\t'*ind; hoist=len(p.lines); L(''); declared=[]
         for _ in range(n):
             c=R.random(); p.n+=1; x=f'v{p.n}'
-            if c<.13:
+            if mode=='fields' and R.random()<.35:
+                if c<.2:
+                    L(f'{t}{x} := new(Big, a); _ = {x}'); L(f'{t}if {x} == nil {{ {"return"+empty if not in_defer else x+" = &gb"} }}'); e['b'].append(x); add_big(e['p'],e['c'],x)
+                elif c<.35:
+                    declared.append((x,'Big')); L(f'{t}<!{x}: Big>; _ = <{x}>'); e['b'].append(f'<&{x}>'); add_big(e['p'],e['c'],f'<&{x}>')
+                elif c<.55 and e['b']:
+                    b=R.choice(e['b']); L(f'{t}{x} := &{dot(b)}.{ch("n0","n0","n1")}; _ = {x}'); e['p']+=[x,x]; e['w'].append(x)
+                elif c<.7: L(f'{t}{x} := &{dot(pick(e))}.{ch("next","next","other")}; _ = {x}'); e['c']+=[x,x]
+                elif c<.85: L(f'{t}{x} := &{dot(pick(e))}.value; _ = {x}'); e['i']+=[x,x]
+                else:  # a number changed through one pointer is read through another
+                    v=dot(pick(e)); q=pick(e); L(f'{t}{v}.value = 1'); L(t+ch(f'(&{dot(q)}.value)^ = 2',simple(e))); L(f'{t}if {v}.value != 1 {{ free({q}, a) }}'); L(f'{t}{v}.value += 1')
+            elif c<.13:
                 declared.append((x,'Node')); L(f'{t}<!{x}: Node>; _ = <{x}>'); e['p'].append(f'<&{x}>')
                 if R.random()<.5: L(f'{t}<{x}>.next = {value(e)}')
             elif c<.18:
@@ -551,8 +574,8 @@ def gen_variables(i):  # `<x>` is a variable, `<&x>` its address, both are repla
         if R.random()<.5: L(f'{t}{dot(pick(e))}.value += 1')
         for x,ty in declared: p.lines[hoist]+=f'{t}<@{x}: {ty}>'
         return e
-    e=block({'p':pointers,'c':cells,'w':assignable},1,R.randint(3,6) if driver else R.randint(1,3),False,False)
-    if p.ret: L('\tresult := '+ch('p0' if p.params[0][1]=='N' else 'p0^',pick(e),pick(e),value(e).replace('nil','gp'))); L('\treturn result')
+    e=block({'p':pointers,'c':cells,'w':assignable,'b':bigs,'i':numbers},1,R.randint(3,6) if driver else R.randint(1,3),False,False)
+    if p.ret: L('\tresult := '+ch({'N':'p0','Q':'p0^','B':'&p0.n0'}[p.params[0][1]],pick(e),pick(e),value(e).replace('nil','gp'))); L('\treturn result')
     return p
 def gen_returning(p):  # a pointer or a string from live parameters
     L=lambda x: p.lines.append(chr(9)+x)
@@ -587,7 +610,7 @@ def src(p,run=False):
     ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params)
     return f'f{p.i} :: proc({ps}k: int, a, b: Allocator){" -> "+TY[p.ret] if p.ret else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
 def render(s,run):
-    if mode!='variables': return s
+    if mode not in ('variables','fields'): return s
     s=re.sub(r'<@(\w+): (\S+?)>',r'\1_ := stack_new(\2); defer stack_free(\1_);' if run else '',s)
     s=re.sub(r'<!(\w+): (\S+?)>',r'\1_^ = {}' if run else r'\1: \2',s)
     s=re.sub(r'<&(\w+)>',r'\1_' if run else r'&\1',s)
@@ -605,7 +628,7 @@ nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):
     old=list(procs); new=[]
     for _ in range(NP):
-        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables}[mode](nxt); nxt+=1; fix(p); new.append(p)
+        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables}[mode](nxt); nxt+=1; fix(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:

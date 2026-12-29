@@ -8,7 +8,8 @@ With `-tests` it runs only the tests, which is much faster.
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken), names starting with `loan`, `walk` and `vars` use the modes `borrowed`, `walking` and `variables`
+# name: (file, original, broken), names starting with `loan`, `walk`, `vars` and `field` use the modes `borrowed`, `walking`,
+# `variables` and `fields`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -52,10 +53,10 @@ M={
 'varsoriginreset':('heap','		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok {','		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok || true {'),
 'varsorigin':('heap','					unordered_remove(&v.origins, i)\n					break\n','					_ = i\n					break\n'),
 'varsoriginloop':('verify','	clear(&v.origins) // they','	_ = 0 // they'),
-'varschanged':('verify','				is_same := proves_same_pointers(v, unchanged.value, value, v.p.semantics.types[entity.type])\n','				is_same := true\n				_ = value\n'),
+'varschanged':('verify','				is_same := proves_same_pointers(v, unchanged.value, block.value, block.type, block.split)\n','				is_same := true\n'),
 'varschangedend':('verify','			end_loans(v, block^, fmt.aprintf("`%s` may be changed','			_ = (fmt.aprintf("`%s` may be changed'),
 'varscond':('verify','	if cond != nil {\n		ast.walk(','	if false {\n		ast.walk('),
-'varskept':('verify','				if find_block(v, variable.pointer, variable.type) < 0 {\n','				if false && find_block(v, variable.pointer, variable.type) < 0 {\n'),
+'varskept':('verify','				if !is_kept {\n','				if false && !is_kept {\n'),
 'varsnumbers':('verify','		block.value = forget_numbers(v, block.value, type)\n		append','		append'),
 'varsresult':('verify','					v.chunks[index].value = value\n','					_ = value\n'),
 'varsresultlocal':('verify','				} else if local.pointer == OPAQUE {\n					local.value = value\n','				} else if local.pointer == OPAQUE {\n					_ = local\n'),
@@ -75,6 +76,21 @@ M={
 'varsrangefull':('verify','.Lt_Eq if includes_high else .Lt','.Lt'),
 'varsdefault':('verify','				default = i //','				selected = i\n				break search //'),
 'varsenum':('verify','	case .Number, .Enum:\n		if number, ok := strconv','	case .Enum:\n		return {term = make_integer(v.solver, 0)}\n	case .Number:\n		if number, ok := strconv'),
+'fieldfree':('verify','		if v.chunks[index].is_field || !proves(','		if !proves('),
+'fieldfrom':('heap','} else if block.is_field || !proves(','} else if !proves('),
+'fieldrestored':('heap','block.is_field = chunk.allocator, chunk.is_unnamed, true','block.is_field = chunk.allocator, chunk.is_unnamed, false'),
+'fieldjoin':('heap','			if part_index < 0 {\n				return -1\n','			if part_index < 0 {\n				return index\n'),
+'fieldjoinvalue':('heap','				block.value.fields[address.field] = part.value\n','				block.value.fields[address.field] = make_value(v, address.type, is_zero = true)\n'),
+'fieldtwice':('heap','			if index < 0 || slice.contains(v.chunks[index].split, address.field) {','			if index < 0 {'),
+'fieldloantake':('heap','					loan.reach = join_reach(loan.reach, {chunks = {v.last_id}})\n','					_ = loan\n'),
+'fieldloanjoin':('heap','				loan.reach = join_reach(loan.reach, {chunks = {id}})\n',''),
+'fieldmove':('heap','				return check_shared(v, {term = address.base}, base_type, allocator, pos, base_purpose)\n','				_, _ = base_type, base_purpose\n				return true\n'),
+'fieldlost':('verify','		for index >= 0 && len(fields) > 0 && slice','		for false && slice'),
+'fieldwhole':('verify','		if index >= 0 && len(fields) == 0 {\n			index = join','		if false {\n			index = join'),
+'fieldshared':('heap','find_shared(v, address.base, allocator); base','find_shared(v, address.base); base'),
+'fieldkept':('verify','						is_kept &&= slice.contains(variable.split, field)\n','						_ = field\n'),
+'fieldchanged':('verify','block.type, block.split)','block.type, {0, 1, 2, 3} if len(block.split) > 0 else nil)'),
+'fieldread':('heap','		if !is_found {\n			fail(v, v.pos, "`%s` can\'t be read, because its','		if false {\n			fail(v, v.pos, "`%s` can\'t be read, because its'),
 }
 only_tests='-tests' in sys.argv
 for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
@@ -89,7 +105,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

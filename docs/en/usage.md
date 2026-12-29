@@ -136,6 +136,8 @@ Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the resul
 - Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works
   only for live parameters.
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
+- Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and live n from first`.
+  A loop therefore can't go through a list and store pointers to it or remove its nodes.
 - Borrowing from a slice literal, such as `find_name({"a", "b"})` with `ensures live return`.
 - Passing an owned slice whose elements contain pointers as a live parameter, or making it `in a`.
 - Allocators which aren't parameters of the procedure and whose `arena` isn't owned.

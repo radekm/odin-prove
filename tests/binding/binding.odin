@@ -63,7 +63,7 @@ unknown_live_source :: proc(first: ^Other) -> ^Other {
 	return first
 }
 
-live_sources_in_loop :: proc(first: ^Other) {
+live_sources_in_loop :: proc(first: ^Other, a: Allocator) {
 	n := first
 	for n != nil {
 		n = nil

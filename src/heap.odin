@@ -53,9 +53,10 @@ Reach :: struct {
 	allocators: []Term, // of shared memory, regions of parameters too
 }
 
-// A procedure returned a pointer to memory which is reachable from its arguments. The memory is `Shared` and `region`
-// stands for its allocator. It's borrowed only until something is lost from `reach`, or until a pointer in an owned block
-// from there changes, because then other memory could be read through the borrowed pointer.
+// A procedure returned a pointer to memory which is reachable from its arguments, or a loop goes through memory reachable
+// from a `Loop_Source`. The memory is `Shared` and `region` stands for its allocator. It's borrowed only until something
+// is lost from `reach`, or until a pointer in an owned block from there changes, because then other memory could be read
+// through the borrowed pointer.
 Loan :: struct {
 	region:      Term,
 	using reach: Reach,
@@ -113,7 +114,16 @@ Scope :: struct {
 	owned:   [dynamic]Chunk, // blocks which the assertion has already mentioned, it can't read any other memory
 	callee:  ^Procedure, // nil when it's an assertion of the verified procedure
 	loan:    int, // the first one of those with `reach` of live arguments of `callee`
+	sources: []Loop_Source, // for invariants
 	purpose: string, // for messages, it says what the assertion is for
+}
+
+// `x` in invariants `live p from x`. It means the value from before the loop.
+Loop_Source :: struct {
+	path:    Path,
+	value:   Value,
+	region:  Term, // `x` and everything reachable from it is there
+	is_loan: bool,
 }
 
 // Reports an error, unless the path can't happen.
@@ -364,9 +374,9 @@ add_chunk :: proc(v: ^Verifier, chunk: Chunk) {
 
 lose_chunk :: proc(v: ^Verifier, index: int, reason: string) {
 	chunk := v.chunks[index]
+	end_loans(v, chunk, reason) // first, because messages prefer what was lost last
 	append(&v.lost, Lost_Chunk{chunk, v.pos, reason})
 	ordered_remove(&v.chunks, index)
-	end_loans(v, chunk, reason)
 }
 
 // Ends all loans of memory from the owned chunk.
@@ -612,11 +622,11 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 				i += 1
 				continue
 			}
-			append(&v.lost, Lost_Chunk{chunk, v.pos, full_reason})
-			ordered_remove(chunks, i)
 			if chunk.kind != .Shared {
 				end_loans(v, chunk, full_reason)
 			}
+			append(&v.lost, Lost_Chunk{chunk, v.pos, full_reason})
+			ordered_remove(chunks, i)
 		}
 	}
 	loans: for i := 0; i < len(v.loans); {
@@ -913,6 +923,65 @@ check_live :: proc(
 	return
 }
 
+// Checks the same as `check_live` and returns where the memory is.
+value_reach :: proc(
+	v: ^Verifier, value: Value, type: string, pos: tokenizer.Pos, purpose: string,
+) -> (reach: Reach, ok: bool) {
+	index := len(v.loans)
+	append(&v.loans, Loan{region = OPAQUE})
+	visited := Live_Visited{loan = index}
+	check_live(v, &visited, value, type, pos, purpose) or_return
+	reach = v.loans[index].reach
+	ordered_remove(&v.loans, index)
+	return reach, true
+}
+
+// Adds sources of all `live p from x` in the invariant. It must be called before the invariants are consumed.
+add_loop_sources :: proc(
+	v: ^Verifier, scope: ^Scope, sources: ^[dynamic]Loop_Source, invariant: ^Assertion,
+) -> (ok: bool) {
+	for part in invariant.parts {
+		add_loop_sources(v, scope, sources, part) or_return
+	}
+	if invariant.kind != .Live || len(invariant.values) < 2 {
+		return true
+	}
+	path := invariant.values[1]
+	for source in sources {
+		if is_same_path(source.path, path) {
+			return true
+		}
+	}
+	value := eval_path(v, scope, path) or_return
+	type := path.types[len(path.steps)]
+	purpose := fmt.aprintf("invariant `%s` needs live memory in `%s` and everything reachable from it",
+	                       assertion_text(invariant), path_text(path))
+	reach := value_reach(v, value, type, v.pos, purpose) or_return
+	for place, i in v.places {
+		if is_place_in(place, path) { // even when it's known to be `nil`
+			reach = join_reach(reach, reach_of(v, v.regions[i]))
+		}
+	}
+	region := region_of(v, reach)
+	add_shared(v, value, type, region, v.pos)
+	append(sources, Loop_Source{path, value, region, find_loan(v, region) >= 0})
+	return true
+}
+
+// Checks that no invariant took memory from the source.
+check_loop_source :: proc(v: ^Verifier, source: Loop_Source) -> (ok: bool) {
+	if source.is_loan && find_loan(v, source.region) < 0 {
+		fail(v, v.pos, "invariants own memory reachable from `%s`, so nothing can be `live` from there%s",
+		     path_text(source.path), explain_missing(v, .Block, data_pointer(source.value)))
+		return
+	}
+	return true
+}
+
+is_same_path :: proc(a, b: Path) -> bool {
+	return a.root == b.root && a.index == b.index && slice.equal(a.steps, b.steps)
+}
+
 // Whether everything reachable from the parameter is live as long as the predicate holds.
 keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 	Visited :: struct {
@@ -1105,7 +1174,15 @@ eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chun
 	value = eval_path(v, scope, path) or_return
 	allocator: Term
 	if assertion.kind == .Live {
-		allocator = region_of(v, live_reach(v, scope, assertion))
+		allocator = OPAQUE
+		for source in scope.sources {
+			if len(assertion.values) > 1 && is_same_path(source.path, assertion.values[1]) {
+				allocator = source.region
+			}
+		}
+		if allocator == OPAQUE {
+			allocator = region_of(v, live_reach(v, scope, assertion))
+		}
 	} else {
 		allocator = (eval_path(v, scope, assertion.values[1]) or_return).term
 	}
@@ -1245,10 +1322,26 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 	case .In, .Live:
 		loan_count := len(v.loans)
 		wanted, value := eval_memory(v, scope, assertion) or_return
+		for source in scope.sources {
+			if source.region == wanted.allocator {
+				check_loop_source(v, source) or_return
+			}
+		}
 		path := assertion.values[0]
 		type := path.types[len(path.steps)]
-		check_shared(v, value, type, wanted.allocator, v.pos, scope.purpose) or_return
-		if assertion.kind == .Live {
+		is_borrowed := assertion.kind == .Live && len(reach_of(v, wanted.allocator).chunks) > 0
+		if is_borrowed && !proves_no_memory(v, value) && find_shared(v, wanted.pointer, wanted.allocator) < 0 {
+			// It may point to owned memory from which the loop borrows.
+			reach := value_reach(v, value, type, v.pos, scope.purpose) or_return
+			if !is_part_of(v, region_of(v, reach), wanted.allocator) {
+				fail(v, v.pos, "%s, but `%s` isn't proved%s", scope.purpose, assertion_text(assertion),
+				     explain_missing(v, .Block, wanted.pointer))
+				return
+			}
+		} else if !is_borrowed {
+			check_shared(v, value, type, wanted.allocator, v.pos, scope.purpose) or_return
+		}
+		if assertion.kind == .Live && len(v.loans) > loan_count {
 			resize(&v.loans, loan_count) // it was needed only for the check
 		}
 	case .Arena:
@@ -1479,7 +1572,7 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 		return fmt.aprintf("owns %s from %s", describe_term(v, chunk.pointer), describe_term(v, chunk.allocator))
 	case .Shared:
 		pointer := describe_term(v, chunk.pointer)
-		if is_region(v, chunk.allocator) {
+		if chunk.allocator == v.static || is_region(v, chunk.allocator) {
 			index, is_param := slice.linear_search(v.regions, chunk.allocator)
 			if is_param && chunk.allocator != v.live {
 				return fmt.aprintf("live %s from %s", pointer, v.places[index].name)

@@ -1,0 +1,137 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.children == nil and n.name in a and n.names in a and list(n.next, a))
+
+predicate tree(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.name in a and n.names in a and tree(n.children, a) and tree(n.next, a))
+
+proc create:
+    ensures list(return, a)
+    loop 1:
+        invariant list(first, a)
+
+proc destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc look:
+
+proc find:
+    ensures live return from first
+
+proc sum_and_destroy:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc sum_borrowed:
+    borrows list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc find_and_use:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first and live found from first
+
+proc local_source:
+    loop 1:
+        invariant live n from list
+
+proc changed_source:
+    loop 1:
+        invariant live n from n
+
+proc hidden_source:
+    requires list(first, a)
+    loop 1:
+        invariant live first from first
+
+proc owned_list:
+    requires owns list from a and list(list.first, a)
+    loop 1:
+        invariant live n from list
+
+proc unfolded:
+    requires list(first, a) and list(other, a)
+    loop 1:
+        invariant live n from first and list(m, a)
+
+proc change_after_loop:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc copy_list:
+    borrows arena(scratch) and list(first, a)
+    ensures list(return, a)
+    loop 1:
+        invariant arena(scratch) and live n from first and list(copied, a)
+
+proc nested:
+    borrows tree(first, a)
+    loop 1:
+        invariant live n from first
+    loop 2:
+        invariant live child from n
+    loop 4:
+        invariant live other from first
+    loop 5:
+        invariant live m from first
+
+proc repeated:
+    requires list(first, a)
+    loop 1:
+        invariant live first from first
+    loop 2:
+        invariant live n from first
+
+proc two_sources:
+    requires list(first, a) and list(second, a)
+    loop 1:
+        invariant live n from first and live m from second
+
+proc joined_sources:
+    requires list(first, a) and list(second, a)
+    loop 1:
+        invariant live n from view and live m from view
+
+proc partly_live:
+    requires list(view.node, a)
+    loop 1:
+        invariant live n from view
+
+proc in_arena:
+    requires first in a
+    ensures return in a
+    loop 1:
+        invariant live n from first and live last from first
+
+proc reset_other_arena:
+    requires arena(scratch) and list(first, a)
+    loop 1:
+        invariant arena(scratch) and live n from first
+
+proc last_name:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first and live name from first
+
+proc borrowed_source:
+    requires list(first, a)
+    loop 1:
+        invariant live n from found
+
+proc guarded:
+    requires list(first, a)
+    loop 1:
+        invariant n == nil or live n from first
+
+proc empty:
+    loop 1:
+        invariant live n from first
+
+proc restart:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first

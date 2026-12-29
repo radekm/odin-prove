@@ -328,11 +328,8 @@ access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (b
 	shared := find_shared(v, pointer)
 	if shared >= 0 && find_loan(v, v.shared[shared].allocator) >= 0 {
 		// More is known about owned memory.
-		for &chunk in v.chunks {
-			is_candidate := chunk.kind == .Block && is_same_type(v.p, chunk.type, type)
-			if is_candidate && proves(v, make_equal(v.solver, chunk.pointer, pointer)) {
-				return &chunk, true
-			}
+		if index := find_block(v, pointer, type, can_split = false); index >= 0 {
+			return &v.chunks[index], true
 		}
 	}
 	if shared < 0 {
@@ -911,8 +908,10 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		}
 	}
 	invariants := loop.proof.invariants if loop.proof != nil else nil
-	consume_invariants :: proc(v: ^Verifier, invariants: []^Assertion, place: string) -> (ok: bool) {
-		scope := Scope{params = v.params, results = named_results(v)}
+	consume_invariants :: proc(
+		v: ^Verifier, invariants: []^Assertion, sources: []Loop_Source, place: string,
+	) -> (ok: bool) {
+		scope := Scope{params = v.params, results = named_results(v), sources = sources}
 		for invariant in invariants {
 			v.unfoldings = 0
 			scope.purpose = fmt.aprintf("invariant `%s` must hold %s", assertion_text(invariant), place)
@@ -922,8 +921,17 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	}
 
 	v.pos = stmt.pos
-	consume_invariants(v, invariants, "before the loop") or_return
+	sources: [dynamic]Loop_Source
+	scope := Scope{params = v.params, results = named_results(v)}
+	for invariant in invariants {
+		v.unfoldings = 0
+		add_loop_sources(v, &scope, &sources, invariant) or_return
+	}
+	consume_invariants(v, invariants, sources[:], "before the loop") or_return
 	invalidate(v, "invariants own `arena`, so an iteration can reset it")
+	for source in sources {
+		check_loop_source(v, source) or_return
+	}
 
 	// The body can use only memory from the invariants, because other iterations could have lost the rest.
 	hidden := len(v.hidden)
@@ -974,7 +982,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		}
 	}
 
-	scope := Scope{params = v.params, results = named_results(v)}
+	scope = {params = v.params, results = named_results(v), sources = sources[:]}
 	for invariant in invariants {
 		produce(v, &scope, invariant) or_return
 	}
@@ -999,7 +1007,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		if flow.kind == .Next || flow.kind == .Continue && is_own {
 			exec_stmt(v, post) or_return
 			v.pos = stmt.pos
-			consume_invariants(v, invariants, "after each iteration") or_return
+			consume_invariants(v, invariants, sources[:], "after each iteration") or_return
 			return {}, false
 		}
 		if flow.kind == .Break && is_own {

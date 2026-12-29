@@ -1,0 +1,157 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.name == "" and list(n.next, a))
+
+predicate incomplete_list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and incomplete_list(n.next, a))
+
+predicate named_list(n: ^Node, names: Allocator, a: Allocator):
+    n == nil or (owns n from a and n.name in names and named_list(n.next, names, a))
+
+proc look:
+
+proc destroy:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc bad_free:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc bad_free_source:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc bad_store:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc bad_after_free:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first and live found from first
+
+proc bad_after_free_of_part:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc bad_after_change:
+    requires list(first, a) and list(other, a) and first != nil
+    loop 1:
+        invariant live n from first
+
+proc bad_owned_too:
+    requires owns first from a
+    loop 1:
+        invariant live n from first
+
+proc bad_dead_source:
+    requires list(first, a) and first != nil
+    loop 1:
+        invariant live n from first
+
+proc bad_list_in_invariant:
+    requires list(first, a)
+    loop 1:
+        invariant list(first, a) and live n from first
+
+proc bad_list_in_later_invariant:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first and list(first, a)
+
+proc bad_part_in_invariant:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first and list(m, a)
+
+proc bad_reset:
+    requires arena(a) and list(first, a)
+    loop 1:
+        invariant live n from first and arena(a)
+
+proc bad_reset_shared:
+    requires arena(a) and first in a
+    loop 1:
+        invariant live n from first and arena(a)
+
+proc bad_reset_before_next:
+    requires arena(a) and first in a
+    loop 1:
+        invariant live n from first and arena(a)
+
+proc bad_reset_name:
+    requires arena(scratch) and named_list(first, scratch, a)
+    loop 1:
+        invariant live n from first and arena(scratch)
+
+proc bad_other_list:
+    requires list(first, a) and list(other, a)
+    loop 1:
+        invariant live n from first
+
+proc bad_other_list_before:
+    requires list(first, a) and list(other, a)
+    loop 1:
+        invariant live n from first
+
+proc bad_other_source:
+    requires list(first, a) and list(other, a)
+    loop 1:
+        invariant live n from first and live m from other
+
+proc bad_new:
+    requires list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc bad_new_when_empty:
+    loop 1:
+        invariant live n from first
+
+proc bad_number:
+    requires list(first, a) and first != nil
+    loop 1:
+        invariant live n from first
+
+proc bad_number_after_break:
+    requires list(first, a) and first != nil
+    loop 1:
+        invariant live n from first
+
+proc bad_incomplete_predicate:
+    requires incomplete_list(first, a)
+    loop 1:
+        invariant live n from first
+
+proc bad_nested:
+    requires list(first, a)
+    loop 2:
+        invariant live n from first
+
+proc bad_nested_free:
+    requires list(first, a)
+    loop 1:
+        invariant live first from first and list(first, a)
+    loop 2:
+        invariant live n from first
+
+proc bad_store_to_arena:
+    requires list(first, a) and kept in a
+    loop 1:
+        invariant live n from first
+
+proc bad_moved_to_arena:
+    requires owns first from a and kept in a
+    loop 1:
+        invariant live n from first
+
+proc bad_result:
+    borrows list(first, a)
+    ensures return in a
+    loop 1:
+        invariant live n from first

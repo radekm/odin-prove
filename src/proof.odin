@@ -46,7 +46,7 @@ Loop_Proof :: struct {
 Assertion_Kind :: enum {
 	Owns, // `values` are the memory and its allocator
 	In, // the same
-	Live, // memory which the caller keeps live during the call, `values[1]` is the parameter from which it came, if any
+	Live, // memory which the caller keeps live during the call, `values[1]` is from where it came, if any
 	Equal,
 	Not_Equal,
 	Arena,

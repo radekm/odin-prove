@@ -338,6 +338,7 @@ for strings, which are returned for example by `strings.clone`.
 - After `xs[i]` the verifier assumes that `i` is in bounds, because the program would end otherwise. An index which is always
   out of bounds is an error.
 - `xs[i:j]` doesn't read memory, so `xs` doesn't have to be live there.
+- Comparing two strings, also by `switch`, reads both of them, so they must be live. A comparison with `""` reads nothing.
 
 ### Pointers in elements
 

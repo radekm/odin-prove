@@ -279,3 +279,11 @@ find :: proc(xs: []Node, name: string) -> ^Node {
 	}
 	return nil
 }
+
+is_same_name :: proc(n: ^Node, name: string) -> bool {
+	switch name {
+	case n.name, "x":
+		return true
+	}
+	return n.name[1:] == name
+}

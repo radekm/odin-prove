@@ -142,3 +142,12 @@ proc changed_part:
     requires owns xs from a
     loop 1:
         invariant owns xs from a
+
+proc compare_after_delete:
+    requires owns s from a
+
+proc switch_after_delete:
+    requires owns s from a
+
+proc switch_range_after_delete:
+    requires owns s from a

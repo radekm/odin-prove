@@ -631,6 +631,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		right := eval(v, e.right) or_return
 		#partial switch e.op.kind {
 		case .Cmp_Eq, .Not_Eq, .Lt, .Gt, .Lt_Eq, .Gt_Eq:
+			check_compared_strings(v, left, right, e.left, e.right) or_return
 			return compare(v, e.op.kind, left, right, v.procedure.types[e.left], v.procedure.types[e.right]), true
 		}
 		return make_value(v, type), true
@@ -713,6 +714,25 @@ read_element :: proc(v: ^Verifier, block: Chunk, type: string, pos: tokenizer.Po
 		}
 	}
 	return value
+}
+
+// Comparing strings reads their memory, unless one of them is empty. `left_expr` can be nil.
+check_compared_strings :: proc(v: ^Verifier, left, right: Value, left_expr, right_expr: ^ast.Expr) -> (ok: bool) {
+	_, kind := resolve_type(v.p, v.procedure.types[left_expr])
+	if kind != .String || proves_no_memory(v, left) || proves_no_memory(v, right) {
+		return true
+	}
+	for value, i in ([]Value{left, right}) {
+		pointer := data_pointer(value)
+		is_live := find_shared(v, pointer) >= 0 || find_owned_slice(v, pointer, ELEMENTS + "u8") >= 0
+		if !is_live && find_shared(v, pointer) < 0 { // a predicate could have been unfolded
+			expr := left_expr if i == 0 else right_expr
+			fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr),
+			     explain_missing(v, .Block, pointer))
+			return
+		}
+	}
+	return true
 }
 
 // The result is a new symbol when it isn't known.
@@ -1249,11 +1269,14 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 				if low, high, includes_high, is_range := range_bounds(expr); is_range {
 					low_value, high_value := eval(v, low) or_return, eval(v, high) or_return
 					low_type, high_type := v.procedure.types[low], v.procedure.types[high]
+					check_compared_strings(v, tag, low_value, s.cond, low) or_return
+					check_compared_strings(v, tag, high_value, s.cond, high) or_return
 					above := compare(v, .Gt_Eq, tag, low_value, tag_type, low_type)
 					below := compare(v, .Lt_Eq if includes_high else .Lt, tag, high_value, tag_type, high_type)
 					condition = make_and(v.solver, above.term, below.term)
 				} else {
 					value := eval(v, expr) or_return
+					check_compared_strings(v, tag, value, s.cond, expr) or_return
 					condition = compare(v, .Cmp_Eq, tag, value, tag_type, v.procedure.types[expr]).term
 				}
 				if decide(v, condition) {

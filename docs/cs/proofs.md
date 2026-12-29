@@ -330,6 +330,7 @@ vrátí například `strings.clone`.
 - Za `xs[i]` ověřovač předpokládá, že `i` je v mezích, protože program by jinak skončil. Index, který je mimo meze vždy, je
   chyba.
 - `xs[i:j]` paměť nečte, takže `xs` tam živý být nemusí.
+- Porovnání dvou řetězců, i pomocí `switch`, oba čte, takže musí být živé. Porovnání s `""` nečte nic.
 
 ### Ukazatele v prvcích
 

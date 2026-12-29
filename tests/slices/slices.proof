@@ -84,3 +84,6 @@ proc walk_owned:
 
 proc find:
     ensures live return from xs
+
+proc is_same_name:
+    borrows owns n and owns n.name

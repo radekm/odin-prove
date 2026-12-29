@@ -8,8 +8,8 @@ With `-tests` it runs only the tests, which is much faster.
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice` and `array` use the
-# modes `borrowed`, `walking`, `variables`, `fields`, `slices` and `arrays`
+# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array` and `struct` use the
+# modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays` and `literals`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -129,6 +129,12 @@ M={
 'arrayfree':('heap',"			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				continue\n			}\n","			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				return find_block(v, address.base, address.struct_type, can_split)\n			}\n"),
 'arrayoutside':('verify','			check_index(v, e, make_integer(v.solver, array_length(array))) or_return\n			place.fields','			check_index(v, e, make_integer(v.solver, array_length(array) + 9)) or_return\n			place.fields'),
 'arraysizes':('types','		return a_definition[:a_end] == b_definition[:b_end] &&\n','		return b_end > 0 &&\n'),
+'structfield':('verify','				value.fields[index] = part //','				_ = part //'),
+'structname':('bind','		if field.name != ident.name {\n','		if i != order {\n'),
+'structposition':('bind','		return order, fields[order].type, value, true','		return len(fields) - 1 - order, fields[order].type, value, true'),
+'structorder':('verify','		for elem, i in e.elems { //','		#reverse for elem, i in e.elems { //'),
+'structlarge':('verify','		value = make_value(v, type, is_zero = true)\n		for elem, i in e.elems','		value = make_value(v, type, is_zero = true)\n		for &field in value.fields {\n			field.term = make_integer(s, 0) if field.term == OPAQUE && len(field.fields) == 0 else field.term\n		}\n		for elem, i in e.elems'),
+'structargument':('bind','	return literal if is_literal && literal.type == nil && kind == .Slice else nil','	return literal if is_literal && kind != .Unknown else nil'),
 }
 only_tests='-tests' in sys.argv
 for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
@@ -143,7 +149,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

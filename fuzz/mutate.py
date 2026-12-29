@@ -8,8 +8,8 @@ With `-tests` it runs only the tests, which is much faster.
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field` and `slice` use the modes
-# `borrowed`, `walking`, `variables`, `fields` and `slices`
+# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice` and `array` use the
+# modes `borrowed`, `walking`, `variables`, `fields`, `slices` and `arrays`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -19,7 +19,7 @@ M={
 'sharedany':('heap','	if inner == outer || inner == v.static {','	if inner == outer || inner == v.static || inner == v.live {'),
 'liveowned':('heap','		if !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only','		if allocator != v.live && !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only'),
 'liveshared':('heap','		if proves_no_memory(v, value) || find_shared(v, pointer, allocator) >= 0 {\n			return true\n		}\n		index','		if proves_no_memory(v, value) || find_shared(v, pointer, allocator if allocator != v.live else OPAQUE) >= 0 {\n			return true\n		}\n		index'),
-'loopelem':('verify','	if !proves(v, is_null(v, pointer)) { // otherwise','	if shared := find_shared(v, pointer); shared < 0 {\n		add_shared(v, element, definition[2:], v.static, slice_expr.pos)\n	} else if !proves(v, is_null(v, pointer)) { // otherwise'),
+'loopelem':('verify','		if region, is_known := shared_region(v, values, type); is_known {\n','		if region, is_known := shared_region(v, values, type); true {\n			region = region if is_known else v.static\n'),
 'block1':('heap','		return check_live(v, visited, contents, contents_type, pos, purpose)\n','		return true\n'),
 'literal':('verify','					check_live(v, &visited, element, definition[2:], literal.elems[j].pos, purpose) or_return','					_, _ = element, j'),
 'loanlose':('heap','	end_loans(v, chunk, reason) // first, because messages prefer what was lost last\n',''),
@@ -72,8 +72,8 @@ M={
 'varsdeferreturn':('verify','		exec_stmt(v, stmt) or_return // it','		if flow.kind == .Return {\n			break\n		}\n		exec_stmt(v, stmt) or_return // it'),
 'varsdeferjump':('verify','		exec_stmt(v, stmt) or_return // it','		if flow.kind != .Return && flow.kind != .Next {\n			break\n		}\n		exec_stmt(v, stmt) or_return // it'),
 'varsfallthrough':('verify','			if flow.kind != .Fallthrough {\n				break\n			}\n','			if true {\n				break\n			}\n'),
-'varsrangeend':('verify','.Lt_Eq if includes_high else .Lt','.Lt_Eq'),
-'varsrangefull':('verify','.Lt_Eq if includes_high else .Lt','.Lt'),
+'varsrangeend':('verify','.Lt_Eq if includes_high else .Lt, tag','.Lt_Eq, tag'),
+'varsrangefull':('verify','.Lt_Eq if includes_high else .Lt, tag','.Lt, tag'),
 'varsdefault':('verify','				default = i //','				selected = i\n				break search //'),
 'varsenum':('verify','	case .Number, .Enum:\n		if number, ok := strconv','	case .Enum:\n		return {term = make_integer(v.solver, 0)}\n	case .Number:\n		if number, ok := strconv'),
 'fieldfree':('verify','		if v.chunks[index].is_field || !proves(','		if !proves('),
@@ -92,26 +92,43 @@ M={
 'fieldchanged':('verify','block.type, block.split)','block.type, {0, 1, 2, 3} if len(block.split) > 0 else nil)'),
 'fieldread':('heap','		if !is_found {\n			fail(v, v.pos, "`%s` can\'t be read, because its','		if false {\n			fail(v, v.pos, "`%s` can\'t be read, because its'),
 'slicesame':('verify','	part.fields[0].term = add_part(','	part.fields[0].term = pointer if starts_at_zero else add_part('),
-'slicedelete':('verify','	index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n','	index := find_owned_slice(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n'),
+'slicedelete':('verify','	index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n','	index, _ := find_owned_array(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n'),
 'sliceempty':('verify','		if decide(v, is_null(v, pointer)) {\n			break','		if decide(v, is_empty(v, args[0])) {\n			break'),
-'sliceown':('heap','		index := find_block(v, wanted.pointer, wanted.type)\n','		index := find_owned_slice(v, wanted.pointer, wanted.type)\n'),
+'sliceown':('heap','		index := find_block(v, wanted.pointer, wanted.type)\n','		index, _ := find_owned_array(v, wanted.pointer, wanted.type)\n'),
 'slicepartempty':('verify','		assume(v, make_equal(s, is_empty(v, part), make_equal(s, low, high)))\n','		assume(v, is_empty(v, part))\n'),
 'slicehigh':('verify','			part.fields[1].term = high\n','			part.fields[1].term = make_integer(s, 0)\n'),
 'slicemoved':('heap','				return check_shared(v, base, base_type, allocator, pos, base_purpose)\n','				_, _, _ = base, base_type, base_purpose\n				return true\n'),
-'slicemovedelements':('heap','				check_shared(v, element, block.type[len(ELEMENTS):], allocator, pos, inner_purpose) or_return\n','				_ = element\n'),
-'sliceliveelements':('heap','				check_live(v, visited, element, definition[2:], pos, purpose) or_return\n','				_ = element\n'),
-'slicelivepart':('heap','				return check_live(v, visited, base, base_type, pos, purpose)\n','				_, _ = base, base_type\n				return true\n'),
-'slicestored':('verify','			block.elements = elements[:]\n','			_ = elements\n'),
-'slicestoredfield':('verify','			block.knows_elements = false //','			_ = block //'),
+'slicelivepart':('heap','					check_live(v, visited, contents, memory_type(v.p, type), pos, purpose) or_return\n','					_ = contents\n'),
+'slicestored':('verify','	if is_static(v, element, type) {\n','	if is_static(v, element, type) || true {\n'),
 'sliceloan':('verify','		if !is_plain(v.p, v.procedure.types[place.expr]) {\n			end_loans','		if !is_elements(block.type) && !is_plain(v.p, v.procedure.types[place.expr]) {\n			end_loans'),
-'sliceunknown':('heap','	if !block.knows_elements {\n		return\n	}\n',''),
-'sliceunknownmoved':('heap','		if kind == .Slice && !block.knows_elements && !is_plain(v.p, block.type','		if false && !is_plain(v.p, block.type'),
-'sliceunknownlive':('heap','			if kind == .Slice && !block.knows_elements && !is_plain','			if false && !is_plain'),
 'sliceread':('heap','			return index >= 0\n		case .Unknown:','			return true\n		case .Unknown:'),
 'slicemake':('verify','		if decide(v, is_null(v, pointer)) {\n			results[0] = make_value(','		if proves(v, is_null(v, pointer)) {\n			results[0] = make_value('),
-'slicenilsize':('heap',' && has_size(v.p, memory[len(ELEMENTS):]) {',' {'),
+'slicenilsize':('heap',' && has_size(v.p, memory) {',' {'),
 'slicetruncated':('verify',' && definition != "i128" && definition != "u128"\n','\n	_ = definition\n'),
 'sliceoutside':('verify','	add_checkpoint(v, expr, can_pass)\n	assume','	add_checkpoint(v, expr, true)\n	assume'),
+'slicecompare':('verify','	if kind != .String || proves_no_memory(v, left)','	if true || kind != .String || proves_no_memory(v, left)'),
+'sliceswitch':('verify','				check_compared_strings(v, tag, value, s.cond, expr) or_return\n',''),
+'sliceswitchlow':('verify','					check_compared_strings(v, tag, low_value, s.cond, low) or_return\n',''),
+'sliceswitchhigh':('verify','					check_compared_strings(v, tag, high_value, s.cond, high) or_return\n',''),
+'sliceloopsize':('verify','	if !is_elements(type) || has_size(v.p, type) {\n','	if true {\n'),
+'arrayunknown':('heap','		if element := element_type(v.p, type); !is_zero && !is_plain(v.p, element) {','		if element := element_type(v.p, type); false && !is_plain(v.p, element) {'),
+'arraymoved':('heap','			check_shared(v, element, element_type(v.p, type), allocator, pos, purpose) or_return\n','			_ = element\n'),
+'arraylive':('heap','			check_live(v, visited, element, element_type(v.p, type), pos, purpose) or_return\n','			_ = element\n'),
+'arraykeeps':('heap','		case .Array:\n			return is_plain(p, type)\n','		case .Array:\n			return true\n'),
+'arraysame':('heap','				if proves_same_pointers(v, other, element, element_type(v.p, type)) {','				if other.term == other.term {'),
+'arraysamezero':('heap','			return false\n		}\n		return a.term == ARRAY && b.term == ARRAY\n','			return len(a.fields) == 0\n		}\n		return a.term == ARRAY && b.term == ARRAY\n'),
+'arraystatic':('verify','			return data_pointer(value) == v.static || data','			return kind == .String || data'),
+'arrayinplace':('verify','		} else if is_variable || is_in_memory(v, expr) {','		} else if false && is_variable {'),
+'arrayvariable':('verify','			is_variable = kind == .Parameter || kind == .Variable\n','			is_variable = kind == .Parameter\n'),
+'arraylast':('verify','		if includes_high && !is_simple && decide(','		if false && !is_simple && decide('),
+'arrayrangeend':('verify','.Lt_Eq if includes_high else .Lt, number','.Lt, number'),
+'arraylow':('verify','		above := compare(v, .Gt_Eq, number, low_value','		above := compare(v, .Gt, number, low_value'),
+'arrayreference':('verify','			return entity if !slice.contains(v.procedure.references[:], entity) else -1\n','			return entity\n'),
+'arrayroot':('verify','		case ^ast.Index_Expr:\n			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); kind != .Array {','		case ^ast.Index_Expr:\n			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); true || kind != .Array {'),
+'arrayread':('verify','	if is_element && !is_plain(v.p, type) {\n','	if is_element && !is_plain(v.p, type) && len(values) > 0 {\n		return values[len(values) - 1]\n	}\n	if is_element && !is_plain(v.p, type) {\n'),
+'arrayfree':('heap',"			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				continue\n			}\n","			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				return find_block(v, address.base, address.struct_type, can_split)\n			}\n"),
+'arrayoutside':('verify','			check_index(v, e, make_integer(v.solver, array_length(array))) or_return\n			place.fields','			check_index(v, e, make_integer(v.solver, array_length(array) + 9)) or_return\n			place.fields'),
+'arraysizes':('types','		return a_definition[:a_end] == b_definition[:b_end] &&\n','		return b_end > 0 &&\n'),
 }
 only_tests='-tests' in sys.argv
 for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
@@ -126,7 +143,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

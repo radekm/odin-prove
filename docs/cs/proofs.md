@@ -261,6 +261,9 @@ s `invariant owns p` se alokátor zapomene.
 Globální proměnnou může změnit kterákoliv procedura, takže si ověřovač její hodnotu nepamatuje. Kontrolovat je potřeba
 lokální kopii: `if n := first; n != nil`.
 
+Cyklus může procházet `names` bez kopie, když do té proměnné ani do jejích polí nic v balíčku nepřiřazuje a nic nepoužívá
+její adresu. Počítají se všechny procedury, i ty, které nejsou dokázané.
+
 Globální proměnné a paměť, která je z nich dosažitelná, smí obsahovat jen ukazatele na paměť, která se nikdy neuvolní:
 řetězcové literály, jiné globální proměnné a `nil`. Uložit cokoliv jiného je chyba, i kdyby šlo o paměť z arény, která se
 nikdy neresetuje. Ukazatele z globálních proměnných proto jde použít vždy a kontrakty o nich nemluví.
@@ -283,8 +286,8 @@ smí cyklus z `a` jen alokovat.
 `for x in xs` čte prvky v každé iteraci, takže paměť `xs` musí být živá před každou z nich. Odin si pamatuje délku `xs`,
 ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl by nový řez až do staré délky, třeba i za
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
-nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když je `xs` globální proměnná nebo když se
-používá její adresa. Jinak je potřeba procházet kopii: `xs := p.xs`.
+nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když se používá adresa `xs` nebo když je to
+globální proměnná, kterou něco v balíčku mění. Jinak je potřeba procházet kopii: `xs := p.xs`.
 
 [Proměnné, jejichž adresa se používá](#adresy-proměnných), jde v cyklu používat i bez invariantu, pokud je invarianty
 nevlastní. Každá iterace musí jejich vlastnictví zachovat. Když cyklus mění ukazatele v takové proměnné, musí invarianty

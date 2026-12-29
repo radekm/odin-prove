@@ -268,6 +268,9 @@ allocator again when the ownership returns and it's certain that the pointer is 
 Any procedure can change a global variable, so the verifier doesn't remember its value. Checks should use a local copy:
 `if n := first; n != nil`.
 
+A loop can go through `names` without a copy when nothing in the package assigns to the variable or its fields and nothing
+uses its address. All procedures count, even those which aren't proved.
+
 Global variables, and memory reachable from them, can contain only pointers to memory which is never freed: string
 literals, other global variables and `nil`. Storing anything else is an error, even memory from an arena which is never
 reset. That's why pointers from global variables can always be used and contracts don't mention them.
@@ -292,8 +295,8 @@ don't, the loop can only allocate from `a`.
 length of `xs`, but it reads the pointer again before each iteration. If the loop changed `xs`, it would read the new
 slice up to the old length, possibly behind its end. That's why it's an error to assign to the variable `xs` in the
 loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
-through pointers. The same is true when `xs` is a global variable or when its address is used. Otherwise iterate over
-a copy: `xs := p.xs`.
+through pointers. The same is true when the address of `xs` is used or when `xs` is a global variable which something in
+the package changes. Otherwise iterate over a copy: `xs := p.xs`.
 
 [Variables whose address is used](#addresses-of-variables) can be used in a loop without an invariant, unless invariants
 own them. Each iteration must keep their ownership. When the loop changes pointers in such a variable, invariants must

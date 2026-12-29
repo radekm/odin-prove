@@ -1,0 +1,18 @@
+proc change:
+
+proc change_through_pointers:
+
+trusted proc change_trusted: // UNPROVED: the contract of `change_trusted` is trusted
+
+proc change_unproved:
+
+proc outer:
+
+proc outer.nested:
+
+proc change_in_another_file:
+
+proc without_copy:
+    borrows arena(a)
+    loop 4:
+        invariant arena(a)

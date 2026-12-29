@@ -548,6 +548,113 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 	return callee
 }
 
+// Finds global variables which are assigned or whose address is used anywhere in the package, even in procedures which
+// aren't verified. All files must be loaded.
+find_changed_globals :: proc(p: ^Program) {
+	Finder :: struct {
+		p:    ^Program,
+		file: ^ast.File,
+	}
+	// Whether fields or elements of the expression are in another memory.
+	is_indirect :: proc(f: ^Finder, expr: ^ast.Expr) -> bool {
+		ident, _ := ast.unparen_expr(expr).derived_expr.(^ast.Ident)
+		if selector, is_selector := ast.unparen_expr(expr).derived_expr.(^ast.Selector_Expr); is_selector {
+			ident = selector.field
+		}
+		entity := find_entity(f.p, f.file, ident.pos.offset) if ident != nil else -1
+		if entity < 0 || f.p.semantics.entities[entity].type < 0 {
+			return false
+		}
+		_, kind := resolve_type(f.p, f.p.semantics.types[f.p.semantics.entities[entity].type])
+		return kind == .Pointer || kind == .Slice
+	}
+	// `place` is assigned or its address is used.
+	add_place :: proc(f: ^Finder, place: ^ast.Expr) {
+		#partial switch e in place.derived_expr {
+		case ^ast.Ident:
+			if entity := find_entity(f.p, f.file, e.pos.offset); entity in f.p.globals {
+				f.p.changed_globals[entity] = {}
+			}
+		case ^ast.Paren_Expr:
+			add_place(f, e.expr)
+		case ^ast.Selector_Expr:
+			if !is_indirect(f, e.expr) {
+				add_place(f, e.expr)
+			}
+		case ^ast.Index_Expr:
+			if !is_indirect(f, e.expr) {
+				add_place(f, e.expr)
+			}
+		case ^ast.Slice_Expr:
+			if !is_indirect(f, e.expr) {
+				add_place(f, e.expr)
+			}
+		case ^ast.Deref_Expr, ^ast.Call_Expr:
+		case: // it isn't understood, so everything mentioned there may change
+			visitor := ast.Visitor {
+				visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+					if node == nil {
+						return nil
+					}
+					if ident, is_ident := node.derived.(^ast.Ident); is_ident {
+						add_place((^Finder)(v.data), ident)
+					}
+					return v
+				},
+				data = f,
+			}
+			ast.walk(&visitor, place)
+		}
+	}
+
+	for path in p.exported {
+		finder := Finder{p, load_file(p, path)}
+		visitor := ast.Visitor {
+			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+				if node == nil {
+					return nil
+				}
+				f := (^Finder)(v.data)
+				#partial switch n in node.derived {
+				case ^ast.Assign_Stmt:
+					for lhs in n.lhs {
+						add_place(f, lhs)
+					}
+				case ^ast.Unary_Expr:
+					if n.op.kind == .And {
+						add_place(f, n.expr)
+					}
+				case ^ast.Slice_Expr: // of an array, it points to the variable
+					add_place(f, n)
+				case ^ast.Selector_Call_Expr: // `x->f()` can pass the address of `x`
+					add_place(f, n.expr)
+				case ^ast.Using_Stmt:
+					for expr in n.list {
+						add_place(f, expr)
+					}
+				case ^ast.Range_Stmt: // `for &x in xs`
+					for val in n.vals {
+						if _, is_address := val.derived_expr.(^ast.Unary_Expr); is_address && !is_indirect(f, n.expr) {
+							add_place(f, n.expr)
+						}
+					}
+				case ^ast.Type_Switch_Stmt: // `switch &x in y`
+					if tag, is_assign := n.tag.derived_stmt.(^ast.Assign_Stmt); is_assign {
+						for rhs in tag.rhs {
+							add_place(f, rhs)
+						}
+					}
+				}
+				return v
+			},
+			data = &finder,
+		}
+		for decl in finder.file.decls {
+			ast.walk(&visitor, decl)
+		}
+	}
+}
+
 COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice}
 
 // Bounds of a range in `case`.

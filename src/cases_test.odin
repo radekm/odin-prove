@@ -67,3 +67,26 @@ test_summary :: proc(t: ^testing.T) {
 	               "1 of 4 procedures proved\nnot proved: outer.inner, unsupported, wrong\ntrusted: never_called\n")
 	expect_summary(t, "endless_predicates", "0 of 1 procedures proved\nnot proved: look\n") // nothing is verified
 }
+
+@(test)
+test_trace :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	directory :: #directory + "/../tests/linked_list"
+	// They must be allocated now, because the verifier writes to them with another allocator.
+	output, queries, only_queries := strings.builder_make(), strings.builder_make(), strings.builder_make()
+	_, ok := check(directory, {}, trace_options = {"push", strings.to_writer(&output), strings.to_writer(&queries)})
+	testing.expect(t, ok)
+	testing.expect_value(t, strings.to_string(output), #load("../tests/linked_list/push.trace", string))
+
+	_, ok = check(directory, {}, trace_options = {"push", {}, strings.to_writer(&only_queries)})
+	testing.expect(t, ok)
+	testing.expect_value(t, strings.to_string(only_queries), strings.to_string(queries))
+	testing.expect(t, strings.contains(strings.to_string(queries), `
+; push: 14:2 n.next = first
+; prove n == nil: no
+(push)
+(assert t`))
+	answer_count := strings.count(strings.to_string(queries), "\n; prove ")
+	testing.expect(t, answer_count > 0)
+	testing.expect_value(t, strings.count(strings.to_string(queries), "(check-sat)"), answer_count)
+}

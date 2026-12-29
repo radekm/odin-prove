@@ -47,6 +47,7 @@ Solver :: struct {
 	input:        ^os.File, // of the process
 	output:       ^os.File,
 	query:        strings.Builder,
+	sent:         strings.Builder, // text of the last query, empty when the process wasn't needed
 	failed:       bool, // the process can't be used anymore, the reason was printed
 }
 
@@ -54,6 +55,11 @@ Solver :: struct {
 // a second, the timeout is only for steps which are unexpectedly slow.
 RLIMIT :: 10_000_000
 TIMEOUT_MS :: 30_000
+
+SOLVER_OPTIONS :: `(set-option :error-behavior immediate-exit)
+(set-option :rlimit %d)
+(set-option :timeout %d)
+`
 
 // Runs `z3` from `PATH`. Prints why when it fails.
 start_solver :: proc(rlimit := RLIMIT) -> (s: ^Solver, ok: bool) {
@@ -88,9 +94,9 @@ start_solver :: proc(rlimit := RLIMIT) -> (s: ^Solver, ok: bool) {
 
 	s = new(Solver)
 	s.process, s.input, s.output = process, input, output
-	fmt.sbprintfln(&s.query, "(set-option :error-behavior immediate-exit)")
-	fmt.sbprintfln(&s.query, "(set-option :rlimit %d)", rlimit)
-	fmt.sbprintfln(&s.query, "(set-option :timeout %d)", TIMEOUT_MS)
+	// They must be allocated now, because `prove` is called with another allocator.
+	s.query, s.sent = strings.builder_make(), strings.builder_make()
+	_, _ = os.write_string(input, fmt.tprintf(SOLVER_OPTIONS, rlimit, TIMEOUT_MS)) // the first query reports a failure
 	reset_solver(s)
 	return s, true
 }
@@ -206,6 +212,7 @@ prove :: proc(s: ^Solver, assumptions: []Term, goal: Term) -> Answer {
 		return .Unknown
 	}
 
+	strings.builder_reset(&s.sent)
 	if s.failed {
 		return .Unknown
 	}
@@ -259,7 +266,7 @@ prove :: proc(s: ^Solver, assumptions: []Term, goal: Term) -> Answer {
 	}
 	fmt.sbprintfln(&s.query, "(assert t%d)\n(check-sat)\n(pop)", int(negated_goal))
 	_, write_err := os.write(s.input, s.query.buf[:])
-	strings.builder_reset(&s.query)
+	s.query, s.sent = s.sent, s.query
 
 	// Read even after a failed write, there can be an explanation.
 	buffer: [512]u8

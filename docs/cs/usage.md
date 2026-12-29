@@ -22,7 +22,7 @@ nedokázané.
 ```
 ./build.sh          # sestaví build/odin-prove
 ./build.sh test     # spustí testy
-build/odin-prove <adresář balíčku> [-check-nil] [parametry pro odin check]
+build/odin-prove <adresář balíčku> [-check-nil] [-trace:<procedura>] [-trace-z3:<soubor>] [parametry pro odin check]
 ```
 
 Nástroj spouští `odin` z `PATH`, musí to být dev-2026-12a nebo novější. Starší verze předávají větší struktury odkazem,
@@ -113,6 +113,55 @@ na kterých výsledek stojí:
 
 Návratové kódy jsou 0 (vše je dokázané), 1 (chyby), 2 (bez chyb, ale výsledek stojí na něčem nedokázaném)
 a 3 (kontrola nešla spustit).
+
+## Průběh důkazu
+
+`-trace:<procedura>` před obvyklým výstupem vypíše, jak se procedura ověřuje. Jméno je stejné jako v souborech `.proof`,
+například `outer.inner`, a `-trace:` beze jména vypíše všechny procedury. Tohle je část výpisu pro `list_destroy` s
+chybou z [prvního důkazu](#první-důkaz):
+
+```
+14:3 free(n, a)
+	owned: list(n, a)
+	facts: n != nil
+	prove n == nil: no
+	prove n != nil: yes
+	unfold list(n, a)
+		prove n == nil: no
+		prove n != nil: yes
+		+ owns n from a
+		+ list(n.next, a)
+	- owns n from a: `free(n, a)`
+15:3 n = n.next
+	owned: list(n.next, a)
+	facts: n != nil
+```
+
+Před každým příkazem je to, co se na tom místě ví:
+
+- `owned`: co procedura vlastní. V cyklu nejde použít `owned outside of the loop`, protože to žádný invariant nezmiňuje.
+- `shared`: paměť, která je `in` nějakém alokátoru nebo `live`.
+- `borrowed`: ukazatele do paměti dosažitelné z něčeho jiného.
+- `values`: proměnné a pole vlastněné paměti, které mají stejnou hodnotu jako něco jiného.
+- `facts`: podmínky, které na této cestě platí.
+
+Pak následuje, co příkaz dělá: `+` přibylo, `-` ubylo (s důvodem), `unfold` nahradí predikát jeho tělem, `check` je
+kontrakt nebo invariant, který musí platit, `assume` ten, na který se spoléhá, a `prove` je otázka s odpovědí. `no` samo
+o sobě není chyba, ověřovač jen zkusí něco jiného.
+
+Tělo se ověřuje po jednotlivých cestách. `split` znamená, že jsou možné obě odpovědi: cesta pokračuje s tou vypsanou a
+některá pozdější s opačnou. Co mají cesty společné, se vypíše jen jednou.
+
+`t12` je hodnota, pro kterou program právě nemá jméno, například předchozí hodnota proměnné. `f()` je výsledek
+posledního volání. `static` a `live` ve `facts` zastupují alokátor statických dat a živé paměti.
+
+`-trace-z3:<soubor>` zapíše do souboru dotazy pro Z3, a to pro všechny procedury, nebo jen pro tu z `-trace`. Komentáře
+říkají, ke kterému řádku a podmínce patří. Soubor jde znovu pustit přes `z3 -smt2 <soubor>`, `unsat` znamená `yes` a
+`sat` znamená `no`. Hodnoty se tam také jmenují `t12`. Zřejmé odpovědi v souboru nejsou, protože se na ně Z3 neptá. Jsou
+v něm i dotazy z hledání [rozporných předpokladů](proofs.md#rozporné-předpoklady), u kterého se do průběhu vypíše jen
+výsledek.
+
+Výpis nemění výsledek ani dotazy.
 
 ## Podporovaný kód
 

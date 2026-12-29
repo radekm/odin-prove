@@ -87,6 +87,9 @@ State :: struct {
 	last_id:    int, // of chunks
 	pos:        tokenizer.Pos, // of the current statement
 	unfoldings: int, // since the last statement or contract
+	nesting:    int, // indentation of the trace
+	called:     ^Procedure, // the last one, for the trace
+	results:    []Value, // of `called`
 }
 
 // An answer which the path depends on.
@@ -204,9 +207,12 @@ find_state :: proc(v: ^Verifier, state: State, contracts: []Contract = nil, with
 
 	saved_state, saved_steps, saved_symbols := v.state, v.steps, v.solver.symbols
 	was_failed, diagnostic_count := v.procedure.failed, len(v.p.diagnostics)
+	was_traced := v.is_output_traced
 	v.steps = make([dynamic]Step)
+	v.is_output_traced = false // these paths aren't a part of the proof
 	defer {
 		v.state, v.steps, v.solver.symbols = saved_state, saved_steps, saved_symbols
+		v.is_output_traced = was_traced
 	}
 
 	result := Possibility.Impossible
@@ -235,6 +241,7 @@ find_state :: proc(v: ^Verifier, state: State, contracts: []Contract = nil, with
 // Several paths can lead to the same error.
 add_diagnostic :: proc(v: ^Verifier, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: string, args: ..any) {
 	v.procedure.failed = true
+	trace(v, "%v: %s", kind, fmt.tprintf(format, ..args))
 	for d in v.p.diagnostics {
 		if d.kind == kind && d.pos == pos {
 			return
@@ -249,7 +256,7 @@ proves :: proc(v: ^Verifier, goal: Term) -> bool {
 		return true
 	}
 	if v.step == len(v.steps) {
-		append(&v.steps, Step{answer = prove(v.solver, v.facts[:], goal) == .Proved})
+		append(&v.steps, Step{answer = ask(v, goal) == .Proved})
 	}
 	v.step += 1
 	return v.steps[v.step - 1].answer
@@ -261,16 +268,17 @@ assume :: proc(v: ^Verifier, fact: Term) {
 	}
 }
 
-// Splits the path when both answers are possible.
-decide :: proc(v: ^Verifier, condition: Term) -> bool {
+// Splits the path when both answers are possible. `description` is for the trace, when the condition isn't in the code.
+decide :: proc(v: ^Verifier, condition: Term, description := "") -> bool {
 	if condition == TRUE || condition == FALSE {
 		return condition == TRUE
 	}
 	negated := make_not(v.solver, condition)
-	if v.step == len(v.steps) {
+	is_new := v.step == len(v.steps)
+	if is_new {
 		step := Step{answer = true}
-		if prove(v.solver, v.facts[:], condition) != .Proved {
-			step.answer = prove(v.solver, v.facts[:], negated) != .Proved
+		if ask(v, condition) != .Proved {
+			step.answer = ask(v, negated) != .Proved
 			step.is_split = step.answer
 		}
 		append(&v.steps, step)
@@ -278,6 +286,21 @@ decide :: proc(v: ^Verifier, condition: Term) -> bool {
 	v.step += 1
 	answer := v.steps[v.step - 1].answer
 	assume(v, condition if answer else negated)
+	if is_tracing(v) && (v.steps[v.step - 1].is_split || !is_new) {
+		v.names = name_terms(v)
+		text, opposite := term_text(v, condition), term_text(v, negated)
+		if description != "" {
+			text, opposite = description, strings.concatenate({"not: ", description})
+		}
+		v.names = nil
+		if is_new {
+			trace(v, "split: %s, later paths continue from here with the opposite", text)
+		} else { // previous paths were the same up to here
+			trace(v, "path %d, it continues from a split with the opposite: %s", v.path_count, opposite, is_heading = true)
+			trace(v, "%s", code_at(v, v.pos), is_heading = true)
+			trace_state(v)
+		}
+	}
 	return answer
 }
 
@@ -370,12 +393,14 @@ add_chunk :: proc(v: ^Verifier, chunk: Chunk) {
 	v.last_id += 1
 	append(&v.chunks, chunk)
 	v.chunks[len(v.chunks) - 1].id = v.last_id
+	trace_chunk(v, "+", chunk)
 }
 
 lose_chunk :: proc(v: ^Verifier, index: int, reason: string) {
 	chunk := v.chunks[index]
 	end_loans(v, chunk, reason) // first, because messages prefer what was lost last
 	append(&v.lost, Lost_Chunk{chunk, v.pos, reason})
+	trace_chunk(v, "-", chunk, reason)
 	ordered_remove(&v.chunks, index)
 }
 
@@ -399,6 +424,7 @@ end_loan :: proc(v: ^Verifier, index: int, reason: string) {
 			continue
 		}
 		append(&v.lost, Lost_Chunk{v.shared[i], v.pos, reason})
+		trace_chunk(v, "-", v.shared[i], reason)
 		ordered_remove(&v.shared, i)
 	}
 }
@@ -626,6 +652,7 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 				end_loans(v, chunk, full_reason)
 			}
 			append(&v.lost, Lost_Chunk{chunk, v.pos, full_reason})
+			trace_chunk(v, "-", chunk, full_reason)
 			ordered_remove(chunks, i)
 		}
 	}
@@ -675,6 +702,7 @@ add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, po
 			}
 		}
 		append(&v.shared, Chunk{kind = .Shared, pos = pos, pointer = pointer, allocator = allocator})
+		trace_chunk(v, "+", v.shared[len(v.shared) - 1])
 	case .Struct:
 		for field, i in struct_fields(v.p, type) {
 			if i < len(value.fields) {
@@ -1251,6 +1279,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		shared, _ := eval_memory(v, scope, assertion) or_return
 		if shared.pointer != make_integer(v.solver, 0) {
 			append(&v.shared, shared)
+			trace_chunk(v, "+", shared)
 		}
 	case .Arena:
 		arena := eval_arena(v, scope, assertion) or_return
@@ -1404,6 +1433,9 @@ unfold :: proc(v: ^Verifier, index: int) -> (ok: bool) {
 	}
 	v.unfoldings += 1
 	chunk := v.chunks[index]
+	trace_chunk(v, "unfold", chunk)
+	v.nesting += 1
+	defer v.nesting -= 1
 	ordered_remove(&v.chunks, index)
 	scope := Scope{params = chunk.args}
 	first, first_shared := len(v.chunks), len(v.shared)
@@ -1603,6 +1635,13 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 
 // Finds a name under which the program knows the value.
 describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
+	if v.names != nil {
+		if term != OPAQUE && v.solver.terms[term].kind == .Constant {
+			return term_text(v, term)
+		}
+		name, is_known := v.names[term]
+		return name.text if is_known else "?" if term == OPAQUE else fmt.aprintf("t%d", int(term))
+	}
 	if term == OPAQUE || depth == 0 {
 		return "?"
 	}

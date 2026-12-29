@@ -806,22 +806,36 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				if type == "" {
 					return ""
 				}
-				#partial switch operand in ast.unparen_expr(e.expr).derived_expr {
-				case ^ast.Ident:
-					index := find_entity(p, file, operand.pos.offset)
-					if index not_in p.globals {
-						if !has_size(p, type) { // different variables could have the same address
-							reject(b, e, fmt.aprintf("address of a variable with type `%s` isn't supported yet", type))
-							return ""
-						}
-						append(&b.procedure.pointed, index)
-					}
-					return strings.concatenate({"^", type})
-				case ^ast.Deref_Expr:
+				operand := ast.unparen_expr(e.expr)
+				if _, is_deref := operand.derived_expr.(^ast.Deref_Expr); is_deref {
 					return strings.concatenate({"^", type})
 				}
-				reject(b, e, "only addresses of whole variables are supported yet")
-				return ""
+				root := operand
+				for {
+					selector := root.derived_expr.(^ast.Selector_Expr) or_break
+					if pointed_type(p, b.procedure.types[selector.expr]) != "" {
+						break
+					}
+					root = ast.unparen_expr(selector.expr)
+				}
+				variable := -1
+				#partial switch r in root.derived_expr {
+				case ^ast.Ident:
+					variable = find_entity(p, file, r.pos.offset)
+				case ^ast.Selector_Expr, ^ast.Deref_Expr:
+				case:
+					reject(b, e, "this address isn't supported yet")
+					return ""
+				}
+				if (root != operand || variable not_in p.globals) && !has_size(p, type) {
+					// Different variables or fields could have the same address.
+					reject(b, e, fmt.aprintf("address of a value with type `%s` isn't supported yet", type))
+					return ""
+				}
+				if variable >= 0 && variable not_in p.globals {
+					append(&b.procedure.pointed, variable)
+				}
+				return strings.concatenate({"^", type})
 			case .Add, .Sub, .Not, .Xor:
 				type := bind_expr(b, e.expr)
 				if type == "" {

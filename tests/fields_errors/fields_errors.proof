@@ -1,0 +1,142 @@
+proc keep:
+    requires owns list
+
+proc init:
+    borrows owns list
+    ensures list.first == nil
+
+proc two:
+    borrows owns p and owns q
+
+proc with_state:
+    borrows owns list
+
+proc take:
+    requires owns p from a
+
+proc set:
+
+proc find:
+    ensures live return from list
+
+proc count_of:
+    ensures live return from state
+
+proc freed_field:
+    requires owns state from a
+
+proc freed_first_field:
+    requires owns state from a
+
+proc freed_separated_field:
+    requires owns state from a
+
+proc freed_by_callee:
+    requires owns state from a
+
+proc freed_without_field:
+    requires owns state from a
+
+proc used_after_free:
+    requires owns state from a
+
+proc address_after_free:
+    requires owns state from a
+
+proc read_without_field:
+    requires owns state
+
+proc written_without_field:
+    requires owns state
+
+proc copied_without_field:
+    requires owns state
+
+proc variable_without_field:
+
+proc passed_twice:
+    requires owns state
+
+proc passed_with_structure:
+    requires owns state
+
+proc passed_live_without_field:
+    requires owns state
+    ensures owns return
+
+proc used_after_block:
+
+proc stored_field_of_variable:
+    requires p in a and p != nil
+
+proc moved_to_arena:
+    requires p in a and p != nil
+    requires owns link from a and link.target == nil and link.node.next == nil
+
+proc moved_with_wrong_pointer:
+    requires p in a and p != nil
+    requires owns link from a and link.node.next == nil
+
+proc moved_without_field:
+    requires p in a and p != nil
+    requires owns state from a
+
+proc reset_arena:
+    borrows arena(a)
+    requires owns state from a
+
+proc shared_after_reset:
+    borrows arena(a)
+    requires state in a
+
+proc stored_through_live_field:
+
+proc stored_to_global_field:
+
+proc number_changed_through_field:
+    requires owns state and owns p from a
+
+proc number_read_with_structure:
+    requires owns state and owns p from a
+
+proc stored_from_another_arena:
+    requires link in a and link != nil and other in b and other != nil
+
+proc pointer_changed_through_field:
+    requires owns state
+
+proc borrowed_from_field:
+    requires owns state and state.other.first in a
+    requires state.current in a and state.list.first in a
+
+proc borrowed_from_whole:
+    requires owns state and state.other.first in a
+    requires state.current in a and state.list.first in a
+
+proc borrowed_from_field_and_freed:
+    requires owns state from a and state.other.first in a
+    requires state.current in a and state.list.first in a
+
+proc lost_in_loop:
+    requires owns state
+    loop 1:
+        invariant owns list
+
+proc lost_in_loop_of_variable:
+
+proc owned_by_invariant:
+    loop 1:
+        invariant owns list
+
+proc read_before_owned:
+    loop 1:
+        invariant state.list.first == nil and owns list
+
+proc changed_in_loop:
+    requires owns node from a
+
+proc other_field_changed_in_loop:
+    loop 1:
+        invariant owns list
+
+proc through_nil:

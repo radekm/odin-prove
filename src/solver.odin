@@ -23,6 +23,7 @@ Term_Kind :: enum {
 	And,
 	Equal,
 	Less,
+	Field, // the address of a field, `value` is the index of the field and the argument is a pointer to the structure
 }
 
 Term_Info :: struct {
@@ -43,6 +44,7 @@ Solver :: struct {
 	term_indices: map[Term_Info]Term,
 	symbols:      int, // number of symbols since the last `rewind_symbols`
 	defined:      int, // number of terms which the process already knows
+	knows_fields: bool, // `field` is declared in the process
 	process:      os.Process,
 	input:        ^os.File, // of the process
 	output:       ^os.File,
@@ -112,7 +114,7 @@ stop_solver :: proc(s: ^Solver) {
 reset_solver :: proc(s: ^Solver) {
 	clear(&s.terms)
 	clear(&s.term_indices)
-	s.symbols, s.defined = 0, 0
+	s.symbols, s.defined, s.knows_fields = 0, 0, false
 	strings.write_string(&s.query, "(reset)\n")
 	add_term(s, {kind = .Constant, sort = .Bool, value = 0})
 	add_term(s, {kind = .Constant, sort = .Bool, value = 1})
@@ -204,6 +206,14 @@ make_less :: proc(s: ^Solver, a, b: Term) -> Term {
 	return add_term(s, {kind = .Less, sort = .Bool, args = {a, b}})
 }
 
+// The solver knows only that it's the same when the pointer and the index are the same. The first field really has the same
+// address as the structure, so nothing may be assumed about equality of pointers with different types. The program can't
+// compare them.
+make_field :: proc(s: ^Solver, pointer: Term, index: int) -> Term {
+	assert(s.terms[pointer].sort == .Int)
+	return add_term(s, {kind = .Field, sort = .Int, value = i128(index), args = {pointer, 0}})
+}
+
 // Decides whether `goal` follows from `assumptions`. The goal `FALSE` asks whether they contradict each other.
 prove :: proc(s: ^Solver, assumptions: []Term, goal: Term) -> Answer {
 	fail :: proc(s: ^Solver, reason: string) -> Answer {
@@ -232,6 +242,10 @@ prove :: proc(s: ^Solver, assumptions: []Term, goal: Term) -> Answer {
 			fmt.sbprintfln(&s.query, "(declare-const t%d %v)", term, info.sort)
 			continue
 		}
+		if info.kind == .Field && !s.knows_fields {
+			strings.write_string(&s.query, "(declare-fun field (Int Int) Int)\n")
+			s.knows_fields = true
+		}
 		fmt.sbprintf(&s.query, "(define-fun t%d () %v ", term, info.sort)
 		a, b := int(info.args[0]), int(info.args[1])
 		switch info.kind {
@@ -254,6 +268,8 @@ prove :: proc(s: ^Solver, assumptions: []Term, goal: Term) -> Answer {
 			fmt.sbprintf(&s.query, "(= t%d t%d)", a, b)
 		case .Less:
 			fmt.sbprintf(&s.query, "(< t%d t%d)", a, b)
+		case .Field:
+			fmt.sbprintf(&s.query, "(field t%d %d)", a, info.value)
 		}
 		strings.write_string(&s.query, ")\n")
 	}

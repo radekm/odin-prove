@@ -59,13 +59,18 @@ Flow :: struct {
 	results: []Value, // of `return`
 }
 
-// Memory or a variable on the left side of an assignment.
+// Memory or a variable.
 Place :: struct {
 	entity:  int, // -1 for memory
 	pointer: Term,
 	type:    string, // of the memory
-	fields:  []int,
+	fields:  []Place_Field, // they lead from the memory or the variable to the place
 	expr:    ^ast.Expr, // nil for `_`
+}
+
+Place_Field :: struct {
+	index: int,
+	type:  string,
 }
 
 // Verifies bodies of all procedures which were bound without errors. Returns false when the solver failed.
@@ -336,23 +341,23 @@ find_global :: proc(v: ^Verifier, entity: int) -> Term {
 }
 
 // Returns an index to `chunks`, -1 when the variable isn't in memory or it isn't owned.
-find_variable :: proc(v: ^Verifier, local: ^Local) -> int {
+find_variable :: proc(v: ^Verifier, local: ^Local, is_whole := true) -> int {
 	if local.pointer == OPAQUE || local.has_ended {
 		return -1
 	}
 	for chunk, i in v.chunks {
 		if chunk.kind == .Block && chunk.pointer == local.pointer {
-			return i
+			return join_fields(v, i) if is_whole else i
 		}
 	}
 	for chunk, i in v.chunks {
 		is_variable := chunk.kind == .Block && chunk.allocator == v.stack
 		if is_variable && proves(v, make_equal(v.solver, chunk.pointer, local.pointer)) {
-			return i
+			return join_fields(v, i) if is_whole else i
 		}
 	}
 	type := v.p.semantics.types[v.p.semantics.entities[local.entity].type]
-	return find_block(v, local.pointer, type, can_split = false)
+	return find_block(v, local.pointer, type, can_split = false, is_whole = is_whole)
 }
 
 // Ends lifetimes of variables from the index. They must be owned, otherwise something could still use their memory.
@@ -427,13 +432,17 @@ convert :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
 }
 
 // Finds memory for an access. The path ends when the pointer is `nil`. Contents of shared memory aren't tracked, so the
-// result is then a new `Shared` chunk with an unknown value.
-access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (block: ^Chunk, ok: bool) {
+// result is then a new `Shared` chunk with an unknown value. `fields` lead from the result to the place, there are fewer of
+// them when some fields were taken out of the block. With `is_address` only the address of the place is needed.
+access :: proc(
+	v: ^Verifier, place: Place, is_address := false,
+) -> (block: ^Chunk, fields: []Place_Field, ok: bool) {
+	pointer, type, expr := place.pointer, place.type, place.expr
 	null := is_null(v, pointer)
 	not_null := make_not(v.solver, null)
 	if v.p.check_nil && !proves(v, not_null) {
 		if find_shared(v, pointer) < 0 {
-			find_block(v, pointer, type) // unfolding a predicate can prove it
+			find_block(v, pointer, type, is_whole = false) // unfolding a predicate can prove it
 		}
 		if !proves(v, not_null) {
 			fail(v, expr.pos, "`%s` may access memory through `nil`", expr_text(v, expr))
@@ -451,32 +460,78 @@ access :: proc(v: ^Verifier, pointer: Term, type: string, expr: ^ast.Expr) -> (b
 		return
 	}
 	assume(v, not_null)
+	fields = place.fields
 	shared := find_shared(v, pointer)
-	if shared >= 0 && find_loan(v, v.shared[shared].allocator) >= 0 {
+	index := -1
+	if shared < 0 {
+		index = find_block(v, pointer, type, is_whole = false)
+		if index < 0 {
+			shared = find_shared(v, pointer) // a predicate could have been unfolded
+		}
+	} else if find_loan(v, v.shared[shared].allocator) >= 0 {
 		// More is known about owned memory.
-		if index := find_block(v, pointer, type, can_split = false); index >= 0 {
-			return &v.chunks[index], true
+		index = find_block(v, pointer, type, can_split = false, is_whole = false)
+	}
+	if index >= 0 {
+		if is_address {
+			return &v.chunks[index], fields, true
+		}
+		for index >= 0 && len(fields) > 0 && slice.contains(v.chunks[index].split, fields[0].index) {
+			pointer = make_field(v.solver, pointer, fields[0].index)
+			index = find_block(v, pointer, fields[0].type, can_split = false, is_whole = false)
+			fields = fields[1:]
+		}
+		if index >= 0 && len(fields) == 0 {
+			index = join_fields(v, index)
+		}
+		if index >= 0 {
+			return &v.chunks[index], fields, true
 		}
 	}
-	if shared < 0 {
-		if index := find_block(v, pointer, type); index >= 0 {
-			return &v.chunks[index], true
-		}
-		shared = find_shared(v, pointer) // a predicate could have been unfolded
-	}
-	if shared < 0 {
+	if shared < 0 || index < 0 && pointer != place.pointer {
 		fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr),
 		     explain_missing(v, .Block, pointer))
 		return
 	}
 	block = new_clone(v.shared[shared])
 	block.type, block.value = type, make_value(v, type)
-	return block, true
+	return block, fields, true
+}
+
+is_in_memory :: proc(v: ^Verifier, place: ^ast.Expr) -> bool {
+	#partial switch e in place.derived_expr {
+	case ^ast.Paren_Expr:
+		return is_in_memory(v, e.expr)
+	case ^ast.Deref_Expr:
+		return true
+	case ^ast.Selector_Expr:
+		return e.expr in v.procedure.types && (pointed_type(v.p, v.procedure.types[e.expr]) != "" || is_in_memory(v, e.expr))
+	case ^ast.Ident:
+		entity := find_entity(v.p, v.procedure.file, e.pos.offset)
+		kind := v.p.semantics.entities[entity].kind
+		return entity in v.p.globals || (kind == .Parameter || kind == .Variable) && find_local(v, entity).pointer != OPAQUE
+	}
+	return false
 }
 
 eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 	s := v.solver
 	type := v.procedure.types[expr]
+	if is_in_memory(v, expr) {
+		place := eval_place(v, expr) or_return
+		block, fields := access(v, place) or_return
+		value = block.value
+		for field in fields {
+			value = value.fields[field.index] if field.index < len(value.fields) else Value{term = OPAQUE}
+		}
+		if value.term == OPAQUE && len(value.fields) == 0 {
+			value = make_value(v, type) // types of fields of large structures aren't exported
+		}
+		if block.kind == .Shared {
+			add_shared(v, value, type, block.allocator, expr.pos)
+		}
+		return value, true
+	}
 	#partial switch e in expr.derived_expr {
 	case ^ast.Paren_Expr:
 		return eval(v, e.expr)
@@ -484,15 +539,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 	case ^ast.Ident:
 		entity := find_entity(v.p, v.procedure.file, e.pos.offset)
 		if kind := v.p.semantics.entities[entity].kind; kind == .Parameter || kind == .Variable {
-			pointer := find_global(v, entity) if entity in v.p.globals else find_local(v, entity).pointer
-			if pointer == OPAQUE {
-				return find_local(v, entity).value, true
-			}
-			block := access(v, pointer, type, expr) or_return
-			if block.kind == .Shared {
-				add_shared(v, block.value, type, block.allocator, expr.pos)
-			}
-			return block.value, true
+			return find_local(v, entity).value, true
 		}
 		return constant_value(v, entity, type), true
 
@@ -515,34 +562,34 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			return constant_value(v, find_entity(v.p, v.procedure.file, e.field.pos.offset), type), true
 		}
 		value = eval(v, e.expr) or_return
-		struct_type := v.procedure.types[e.expr]
-		block: ^Chunk
-		if pointed := pointed_type(v.p, struct_type); pointed != "" {
-			struct_type = pointed
-			block = access(v, value.term, struct_type, expr) or_return
-			value = block.value
-		}
-		value = field_value(v, value, struct_type, e.field.name)
+		value = field_value(v, value, v.procedure.types[e.expr], e.field.name)
 		if value.term == OPAQUE && len(value.fields) == 0 {
-			value = make_value(v, type) // types of fields of large structures aren't exported
-		}
-		if block != nil && block.kind == .Shared {
-			add_shared(v, value, type, block.allocator, expr.pos)
+			value = make_value(v, type)
 		}
 		return value, true
-
-	case ^ast.Deref_Expr:
-		pointer := eval(v, e.expr) or_return
-		block := access(v, pointer.term, type, expr) or_return
-		if block.kind == .Shared {
-			add_shared(v, block.value, type, block.allocator, expr.pos)
-		}
-		return block.value, true
 
 	case ^ast.Unary_Expr:
 		if e.op.kind == .And {
 			place := eval_place(v, e.expr) or_return
-			return {term = place.pointer}, true
+			if len(place.fields) == 0 {
+				return {term = place.pointer}, true
+			}
+			access(v, place, is_address = true) or_return
+			pointer, struct_type := place.pointer, place.type
+			for field in place.fields {
+				base := pointer
+				pointer = make_field(s, base, field.index)
+				is_known := false
+				for address in v.addresses {
+					is_known ||= address.pointer == pointer
+				}
+				if !is_known {
+					append(&v.addresses, Field_Address{pointer, field.type, base, struct_type, field.index})
+					assume(v, make_not(s, is_null(v, pointer)))
+				}
+				struct_type = field.type
+			}
+			return {term = pointer}, true
 		}
 		value = eval(v, e.expr) or_return
 		if e.op.kind == .Not {
@@ -767,13 +814,13 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			break
 		}
 		wanted := describe_chunk(v, {kind = .Block, pointer = pointer, allocator = allocator})
-		index := find_block(v, pointer, "")
+		index := find_block(v, pointer, pointed_type(v.p, v.procedure.types[call.args[0]]))
 		if index < 0 {
 			fail(v, expr.pos, "`%s` needs `%s`, which isn't proved%s", expr_text(v, expr), wanted,
 			     explain_missing(v, .Block, pointer))
 			return
 		}
-		if !proves(v, make_equal(v.solver, v.chunks[index].allocator, allocator)) {
+		if v.chunks[index].is_field || !proves(v, make_equal(v.solver, v.chunks[index].allocator, allocator)) {
 			fail(v, expr.pos, "`%s` needs `%s`, but only `%s` is proved", expr_text(v, expr), wanted,
 			     describe_chunk(v, v.chunks[index]))
 			return
@@ -897,7 +944,7 @@ eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 			place = eval_place(v, e.expr) or_return
 		}
 		fields := slice.clone_to_dynamic(place.fields)
-		append(&fields, field_index(v.p, struct_type, e.field.name))
+		append(&fields, Place_Field{field_index(v.p, struct_type, e.field.name), v.procedure.types[expr]})
 		place.fields, place.expr = fields[:], expr
 		return place, true
 	}
@@ -905,15 +952,19 @@ eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 }
 
 store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
-	replace :: proc(old: Value, fields: []int, value: Value) -> Value {
+	replace :: proc(v: ^Verifier, old: Value, type: string, fields: []Place_Field, value: Value) -> Value {
 		if len(fields) == 0 {
 			return value
 		}
-		if fields[0] >= len(old.fields) {
+		old, index := old, fields[0].index
+		if index >= len(old.fields) {
+			old = make_value(v, type) // types of fields of large structures aren't exported
+		}
+		if index >= len(old.fields) {
 			return old // nothing is known about it, so nothing changes
 		}
 		new_value := Value{OPAQUE, slice.clone(old.fields)}
-		new_value.fields[fields[0]] = replace(old.fields[fields[0]], fields[1:], value)
+		new_value.fields[index] = replace(v, old.fields[index], fields[0].type, fields[1:], value)
 		return new_value
 	}
 
@@ -921,7 +972,7 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 		return true
 	}
 	if place.entity < 0 {
-		block := access(v, place.pointer, place.type, place.expr) or_return
+		block, fields := access(v, place) or_return
 		if block.kind == .Shared && is_region(v, block.allocator) {
 			if !is_plain(v.p, v.procedure.types[place.expr]) {
 				is_loan := find_loan(v, block.allocator) >= 0
@@ -943,14 +994,15 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			}
 			return check_shared(v, value, v.procedure.types[place.expr], block.allocator, place.expr.pos, purpose)
 		}
-		block.value = replace(block.value, place.fields, value)
+		block.value = replace(v, block.value, block.type, fields, value)
 		if !is_plain(v.p, v.procedure.types[place.expr]) {
 			end_loans(v, block^, fmt.aprintf("`%s` was changed", expr_text(v, place.expr)))
 		}
 		return true
 	}
 	local := find_local(v, place.entity)
-	local.value = replace(local.value, place.fields, value)
+	type := v.p.semantics.types[v.p.semantics.entities[local.entity].type]
+	local.value = replace(v, local.value, type, place.fields, value)
 	return true
 }
 
@@ -1259,7 +1311,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		if is_assigned && local.pointer == OPAQUE {
 			local.value = make_value(v, type)
 		}
-		index := find_variable(v, &local) if is_assigned || finder.changes_memory else -1
+		index := find_variable(v, &local, is_whole = false) if is_assigned || finder.changes_memory else -1
 		if index < 0 {
 			continue
 		}
@@ -1301,7 +1353,15 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			v.pos = stmt.pos
 			consume_invariants(v, invariants, sources[:], "after each iteration") or_return
 			for variable in variables_in_memory {
-				if find_block(v, variable.pointer, variable.type) < 0 {
+				is_kept := find_block(v, variable.pointer, variable.type) >= 0
+				if !is_kept && len(variable.split) > 0 { // the same fields can be missing
+					index := find_block(v, variable.pointer, variable.type, is_whole = false)
+					is_kept = index >= 0
+					for field in v.chunks[index].split if index >= 0 else nil {
+						is_kept &&= slice.contains(variable.split, field)
+					}
+				}
+				if !is_kept {
 					fail(v, v.pos, "`%s` must hold after each iteration, because it holds before the loop%s",
 					     describe_chunk(v, variable), explain_missing(v, .Block, variable.pointer))
 					return
@@ -1310,8 +1370,8 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			for unchanged in unchanged_variables {
 				local := find_local(v, unchanged.entity)
 				entity := v.p.semantics.entities[local.entity]
-				value := v.chunks[find_variable(v, local)].value
-				is_same := proves_same_pointers(v, unchanged.value, value, v.p.semantics.types[entity.type])
+				block := v.chunks[find_variable(v, local, is_whole = false)]
+				is_same := proves_same_pointers(v, unchanged.value, block.value, block.type, block.split)
 				if !is_same && !proves(v, FALSE) {
 					trace(v, "the loop changes pointers in `%s`, so the verification starts again", entity.name)
 					append(&v.changed, Changed_Variable{stmt, local.entity})

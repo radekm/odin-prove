@@ -49,7 +49,7 @@ change_through_pointers :: proc() {
 	p^ = nil
 	pointer_to_global^ = nil
 	with_pointer.pointer.names = nil
-	q := &field_pointed.inner // ERROR: only addresses of whole variables are supported yet
+	q := &field_pointed.inner
 	q.names = nil
 }
 

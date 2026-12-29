@@ -178,7 +178,10 @@ Výpis nemění výsledek ani dotazy.
   a vnořené procedury.
 - Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, `xs[i]`, `&xs[i]`,
   `xs[i:j]`, `len(xs)`, aritmetika, porovnání a volání. Literál řezu smí být jen argumentem volání.
-  Literál pole pevné délky musí mít typ, například `[2]int{1, 2}`.
+- Literály struktur a polí pevné délky: `Node{value = 1}`, `Node{first, 1}`, `[2]int{1, 2}`. Typ jde vynechat tam, kde
+  ho zná překladač: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Neuvedená pole struktury jsou nulová. Literál se
+  nejdřív celý vyhodnotí a až potom uloží, takže `t = {x = t.y, y = t.x}` pole prohodí. `{}` je nulová hodnota všech
+  podporovaných typů.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují volání.
 - Alokátor se musí předat výslovně: `new(T, a)`, `make([]T, n, a)` a `delete(xs, a)`, ne `new(T)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `make`
@@ -190,9 +193,11 @@ Výpis nemění výsledek ani dotazy.
 - Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor, pole pevné délky a struktura. Paměť, která obsahuje
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
-- Struktury s více než 16 poli jsou podporované, ale po `new` nebo deklaraci bez hodnoty se neví, že jsou jejich pole
-  nulová.
-- Dynamická pole, mapy, pole indexovaná výčtem `[Enum]T`, literály struktur, cykly přes řetězce a `#reverse for`.
+- Struktury s více než 16 poli jsou podporované, ale po `new`, deklaraci bez hodnoty nebo v literálu, který je neuvádí,
+  se neví, že jsou jejich pole nulová.
+- Dynamická pole, mapy, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
+- Adresy literálů `&Node{...}`, literály řezů mimo volání a literály s poli dostupnými přes `using`.
+- Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.
 - Složky polí jako `v.x` nebo `v.xy` a porovnání polí, která obsahují ukazatele nebo řetězce.
 - Adresy proměnných a polí struktur a prvky řezů a polí, které mohou mít nulovou velikost.
 - Vlastnictví jednotlivých prvků: ukazatel na vlastněný blok přečtený z pole nejde použít ani uvolnit.

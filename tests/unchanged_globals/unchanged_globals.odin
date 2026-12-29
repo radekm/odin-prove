@@ -40,7 +40,7 @@ change :: proc() {
 	counter += 1
 	assigned = nil
 	field_assigned.inner.names = nil
-	(whole_assigned) = {} // ERROR: expression isn't supported yet
+	(whole_assigned) = {}
 	counter, assigned_with_others = 1, nil
 }
 

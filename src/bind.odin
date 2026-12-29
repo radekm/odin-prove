@@ -666,6 +666,44 @@ find_changed_globals :: proc(p: ^Program) {
 
 COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice}
 
+// Where an element of a literal belongs. Returns false when it isn't a direct field of the structure. `part_type` is
+// empty when it isn't exported.
+literal_part :: proc(
+	p: ^Program, file: ^ast.File, type: string, elem: ^ast.Expr, order: int,
+) -> (index: int, part_type: string, value: ^ast.Expr, ok: bool) {
+	named, is_named := elem.derived_expr.(^ast.Field_Value)
+	value = named.value if is_named else elem
+	if _, kind := resolve_type(p, type); kind == .Array {
+		return -1, element_type(p, type), value, true
+	}
+	fields := struct_fields(p, type)
+	if !is_named {
+		if order >= len(fields) {
+			return
+		}
+		return order, fields[order].type, value, true
+	}
+	ident := named.field.derived_expr.(^ast.Ident) or_return
+	for field, i in fields {
+		if field.name != ident.name {
+			continue
+		}
+		entity := find_entity(p, file, ident.pos.offset)
+		if field.type == "" && entity >= 0 && p.semantics.entities[entity].type >= 0 {
+			return i, p.semantics.types[p.semantics.entities[entity].type], value, true
+		}
+		return i, field.type, value, true
+	}
+	return
+}
+
+// Returns nil when the argument isn't a slice literal without a type.
+slice_literal :: proc(p: ^Program, arg: ^ast.Expr, param_type: string) -> ^ast.Comp_Lit {
+	literal, is_literal := arg.derived_expr.(^ast.Comp_Lit)
+	_, kind := resolve_type(p, param_type)
+	return literal if is_literal && literal.type == nil && kind == .Slice else nil
+}
+
 // Bounds of a range in `case` or `for`.
 range_bounds :: proc(expr: ^ast.Expr) -> (low, high: ^ast.Expr, includes_high, ok: bool) {
 	binary := ast.unparen_expr(expr).derived_expr.(^ast.Binary_Expr) or_return
@@ -802,14 +840,28 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		return true
 	}
 
-	// Returns an empty type after an error.
-	bind_expr :: proc(b: ^Binder, expr: ^ast.Expr) -> string {
-		type := bind_expr_type(b, expr)
+	// Returns an empty type after an error. Literals without a type have the `expected` one.
+	bind_expr :: proc(b: ^Binder, expr: ^ast.Expr, expected := "") -> string {
+		type := bind_expr_type(b, expr, expected)
 		b.procedure.types[expr] = type
 		return type
 	}
 
-	bind_expr_type :: proc(b: ^Binder, expr: ^ast.Expr) -> string {
+	// Results of calls are spread the same way as in `eval_list`.
+	bind_list :: proc(b: ^Binder, exprs: []^ast.Expr, expected: []string) {
+		i := 0
+		for expr in exprs {
+			bind_expr(b, expr, expected[i] if i < len(expected) else "")
+			i += 1
+			if call, is_call := ast.unparen_expr(expr).derived_expr.(^ast.Call_Expr); is_call && len(exprs) != len(expected) {
+				if call in b.procedure.calls {
+					i += len(b.procedure.calls[call].callee.results) - 1
+				}
+			}
+		}
+	}
+
+	bind_expr_type :: proc(b: ^Binder, expr: ^ast.Expr, expected: string) -> string {
 		UNSUPPORTED :: "expression isn't supported yet"
 		p := b.p
 		file := b.procedure.file
@@ -819,7 +871,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return ""
 
 		case ^ast.Paren_Expr:
-			return bind_expr(b, e.expr)
+			return bind_expr(b, e.expr, expected)
 
 		case ^ast.Ident:
 			index := find_entity(p, file, e.pos.offset)
@@ -933,38 +985,38 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return "" if !is_valid else "string" if type == "untyped string" else type
 
 		case ^ast.Comp_Lit:
-			if e.type == nil || e.tag != nil {
-				reject(b, e, UNSUPPORTED)
-				return ""
+			type := expected
+			array: ^ast.Array_Type
+			if e.type != nil {
+				type = ""
+				array, _ = e.type.derived_expr.(^ast.Array_Type)
 			}
-			type := ""
-			array, is_array := e.type.derived_expr.(^ast.Array_Type)
 			is_counted := false
-			if is_array && array.len != nil {
+			if array != nil && array.len != nil {
 				_, is_counted = array.len.derived_expr.(^ast.Unary_Expr) // `[?]T`
 			}
 			if is_counted {
 				if inner := type_text(b, array.elem); inner != "" && array.tag == nil {
 					type = fmt.aprintf("[%d]%s", len(e.elems), inner)
 				}
-			} else {
+			} else if e.type != nil {
 				type = type_text(b, e.type)
 			}
-			if _, kind := resolve_type(p, type); kind != .Array {
-				reject(b, e, UNSUPPORTED)
+			_, kind := resolve_type(p, type)
+			// `{}` is a zero value of any type.
+			if e.tag != nil || kind == .Unknown || len(e.elems) > 0 && kind != .Array && kind != .Struct {
+				reject(b, e, fmt.aprintf("literal of type `%s` isn't supported yet", type) if type != "" else UNSUPPORTED)
 				return ""
 			}
 			is_valid := true
-			for elem in e.elems {
-				elem := elem
-				if field, is_field := elem.derived_expr.(^ast.Field_Value); is_field {
-					if is_counted {
-						reject(b, field, UNSUPPORTED)
-						return ""
-					}
-					elem = field.value
+			for elem, i in e.elems {
+				_, is_named := elem.derived_expr.(^ast.Field_Value)
+				_, part_type, value, is_known := literal_part(p, file, type, elem, i)
+				if !is_known || is_named && is_counted {
+					reject(b, elem, fmt.aprintf("field of type `%s` isn't supported yet", type) if !is_known else UNSUPPORTED)
+					return ""
 				}
-				is_valid &= bind_expr(b, elem) != ""
+				is_valid &= bind_expr(b, value, part_type) != ""
 			}
 			return type if is_valid else ""
 
@@ -1006,7 +1058,14 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				reject(b, e, UNSUPPORTED)
 				return ""
 			}
-			left, right := bind_expr(b, e.left), bind_expr(b, e.right)
+			left, right: string
+			if _, is_literal := ast.unparen_expr(e.left).derived_expr.(^ast.Comp_Lit); is_literal {
+				right = bind_expr(b, e.right)
+				left = bind_expr(b, e.left, right)
+			} else {
+				left = bind_expr(b, e.left)
+				right = bind_expr(b, e.right, left)
+			}
 			if left == "" || right == "" {
 				return ""
 			}
@@ -1111,15 +1170,14 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					reject(b, e, "call with a generic or variadic parameter isn't supported yet")
 					return ""
 				}
-				_, param_kind := resolve_type(p, param.type)
-				if literal, is_literal := arg.derived_expr.(^ast.Comp_Lit); is_literal && literal.type == nil && param_kind == .Slice {
+				if literal := slice_literal(p, arg, param.type); literal != nil {
 					b.procedure.types[arg] = param.type
 					for elem in literal.elems {
-						ok &&= bind_expr(b, elem) != ""
+						ok &&= bind_expr(b, elem, element_type(p, param.type)) != ""
 					}
 					continue
 				}
-				ok &&= bind_expr(b, arg) != ""
+				ok &&= bind_expr(b, arg, param.type) != ""
 			}
 			b.procedure.calls[e] = Call{callee, args}
 			return result if ok else ""
@@ -1212,18 +1270,25 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			if s.is_using || len(s.attributes) > 0 {
 				reject(b, s, UNSUPPORTED)
 			}
-			for value in s.values {
-				bind_expr(b, value)
+			expected := make([]string, len(s.names))
+			for name, i in s.names {
+				index := find_entity(b.p, b.procedure.file, name.pos.offset, is_definition = true)
+				if index >= 0 && b.p.semantics.entities[index].type >= 0 {
+					expected[i] = b.p.semantics.types[b.p.semantics.entities[index].type]
+				}
 			}
+			bind_list(b, s.values, expected)
 			add_locals(b, s.names)
 			return
 
 		case ^ast.Assign_Stmt:
-			for lhs in s.lhs {
+			expected := make([]string, len(s.lhs))
+			for lhs, i in s.lhs {
 				if ident, is_ident := lhs.derived_expr.(^ast.Ident); is_ident && ident.name == "_" {
 					continue
 				}
 				type := bind_expr(b, lhs)
+				expected[i] = type
 				if s.op.kind != .Eq && type != "" {
 					_, kind := resolve_type(b.p, type)
 					if kind != .Number && kind != .Boolean && !(kind == .Array && is_plain(b.p, type)) {
@@ -1231,9 +1296,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					}
 				}
 			}
-			for rhs in s.rhs {
-				bind_expr(b, rhs)
-			}
+			bind_list(b, s.rhs, expected)
 			return
 
 		case ^ast.If_Stmt:
@@ -1249,21 +1312,19 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 		case ^ast.Switch_Stmt:
 			bind_stmt(b, s.init)
-			if s.cond != nil {
-				type := bind_expr(b, s.cond)
-				if _, kind := resolve_type(b.p, type); type != "" && kind not_in COMPARABLE_KINDS {
-					reject(b, s, fmt.aprintf("`switch` over type `%s` isn't supported yet", type))
-				}
+			tag_type := bind_expr(b, s.cond) if s.cond != nil else ""
+			if _, kind := resolve_type(b.p, tag_type); tag_type != "" && kind not_in COMPARABLE_KINDS {
+				reject(b, s, fmt.aprintf("`switch` over type `%s` isn't supported yet", tag_type))
 			}
 			for clause_stmt in s.body.derived_stmt.(^ast.Block_Stmt).stmts {
 				clause := clause_stmt.derived_stmt.(^ast.Case_Clause)
 				for expr in clause.list {
 					if low, high, _, is_range := range_bounds(expr); is_range {
-						bind_expr(b, low)
-						bind_expr(b, high)
+						bind_expr(b, low, tag_type)
+						bind_expr(b, high, tag_type)
 						continue
 					}
-					type := bind_expr(b, expr)
+					type := bind_expr(b, expr, tag_type)
 					if _, kind := resolve_type(b.p, type); type != "" && kind not_in COMPARABLE_KINDS {
 						reject(b, expr, fmt.aprintf("`case` of type `%s` isn't supported yet", type))
 					}
@@ -1339,9 +1400,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return
 
 		case ^ast.Return_Stmt:
-			for result in s.results {
-				bind_expr(b, result)
+			expected := make([]string, len(b.procedure.results))
+			for result, i in b.procedure.results {
+				expected[i] = result.type
 			}
+			bind_list(b, s.results, expected)
 			return
 
 		case ^ast.Branch_Stmt:

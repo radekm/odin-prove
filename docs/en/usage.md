@@ -182,7 +182,10 @@ Tracing changes neither the result nor the queries.
   can be declared too.
 - Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, `xs[i]`,
   `&xs[i]`, `xs[i:j]`, `len(xs)`, arithmetic, comparisons and calls. A slice literal can be only an argument of a call.
-  Literals of fixed arrays must have a type, such as `[2]int{1, 2}`.
+- Literals of structures and fixed arrays: `Node{value = 1}`, `Node{first, 1}`, `[2]int{1, 2}`. The type can be left out
+  where the compiler knows it: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Fields which aren't mentioned are zero.
+  The whole literal is evaluated before it's stored, so `t = {x = t.y, y = t.x}` swaps the fields. `{}` is a zero value of
+  all supported types.
 - Global variables of the checked package whose values contain no calls.
 - Allocators must be passed explicitly: `new(T, a)`, `make([]T, n, a)` and `delete(xs, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
@@ -195,9 +198,12 @@ Tracing changes neither the result nor the queries.
 - Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators, fixed arrays and
   structures. Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
-- Structures with more than 16 fields are supported, but their fields aren't known to be zero after `new` or a declaration
-  without a value.
-- Dynamic arrays, maps, enumerated arrays `[Enum]T`, literals of structures, loops through strings and `#reverse for`.
+- Structures with more than 16 fields are supported, but their fields aren't known to be zero after `new`, a declaration
+  without a value or a literal which doesn't mention them.
+- Dynamic arrays, maps, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
+- Addresses of literals `&Node{...}`, slice literals outside of calls and literals with fields found through `using`.
+- Fields of constants whose type is a structure: the constant can be used, but nothing is known about its pointers and
+  strings.
 - Fields of arrays such as `v.x` or `v.xy`, comparisons of arrays which contain pointers or strings.
 - Addresses of variables and fields and elements of slices and arrays whose size may be zero.
 - Ownership of single elements: a pointer to an owned block which was read from an array can't be used or freed.

@@ -328,3 +328,26 @@ changed_part :: proc(xs: []int, a: Allocator) {
 		rest = rest[1:]
 	}
 }
+
+compare_after_delete :: proc(s, other: string, a: Allocator) -> bool {
+	if len(other) == 0 && s == other {
+		return true
+	}
+	delete(s, a)
+	return "x" < s // ERROR: `s` isn't proved to be in live memory
+}
+
+switch_after_delete :: proc(s: string, a: Allocator) {
+	delete(s, a)
+	switch s { // ERROR: `s` isn't proved to be in live memory
+	case "":
+	case "x":
+	}
+}
+
+switch_range_after_delete :: proc(s: string, a: Allocator) {
+	delete(s, a)
+	switch "x" {
+	case "a" ..= s: // ERROR: `s` isn't proved to be in live memory
+	}
+}

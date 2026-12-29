@@ -2,14 +2,16 @@
 """
 Breaks rules of the verifier one by one and checks that `fuzz.py` or the tests notice it.
 
-Usage: fuzz/mutate.py [name of a mutation...]
+Usage: fuzz/mutate.py [-tests] [name of a mutation...]
+
+With `-tests` it runs only the tests, which is much faster.
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken), names starting with `loan` and `walk` use the modes `borrowed` and `walking`
+# name: (file, original, broken), names starting with `loan`, `walk` and `vars` use the modes `borrowed`, `walking` and `variables`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
-'iterslice':('verify','		if changes_memory if entity < 0 else slice.contains(assigned, entity) {','		if false && changes_memory && entity < 0 && slice.contains(assigned, entity) {'),
+'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
 'storelive':('verify','			if !is_plain(v.p, v.procedure.types[place.expr]) {\n				is_loan','			if find_loan(v, block.allocator) < 0 {\n				return true\n			}\n			if !is_plain(v.p, v.procedure.types[place.expr]) {\n				is_loan'),
 'nocheck':('verify','			check_live(v, &visited, value, place.type, arg.pos, purpose) or_return','			_, _ = check_live, value'),
 'keeps':('heap','			search(p, visited, known, param, inner[:], field.type) or_return','			_ = search(p, visited, known, param, inner[:], field.type)'),
@@ -20,7 +22,7 @@ M={
 'block1':('heap','		return check_live(v, visited, contents, contents_type, pos, purpose)\n','		return true\n'),
 'literal':('verify','					check_live(v, &visited, element, definition[2:], literal.elems[j].pos, purpose) or_return','					_, _ = element, j'),
 'loanlose':('heap','	end_loans(v, chunk, reason) // first, because messages prefer what was lost last\n',''),
-'loanpointer':('verify','			end_loans(v, block^, fmt','			_ = (fmt'),
+'loanpointer':('verify','			end_loans(v, block^, fmt.aprintf("`%s` was','			_ = (fmt.aprintf("`%s` was'),
 'loanunfold':('heap','		unfolded = join_reach(unfolded, {chunks = {added.id}})\n',''),
 'loanunfoldin':('heap','		unfolded = join_reach(unfolded, reach_of(v, added.allocator))\n',''),
 'loanreset':('heap','			if ok, full_reason := is_live(v, allocator, reason); !ok {\n				end_loan','			if ok, full_reason := is_live(v, allocator, reason); !ok && len(v.loans) == 0 {\n				end_loan'),
@@ -41,8 +43,39 @@ M={
 'walkallocators':('heap','	region := region_of(v, reach)\n	add_shared','	region := region_of(v, {chunks = reach.chunks})\n	add_shared'),
 'walkpath':('heap','	return a.root == b.root && a.index == b.index &&','	return a.root == b.root &&'),
 'walkshared':('heap','find_shared(v, wanted.pointer, wanted.allocator) < 0 {','find_shared(v, wanted.pointer) < 0 {'),
+'varsend':('verify','		lose_chunk(v, index, fmt.aprintf("`%s` ended", entity.name))\n',''),
+'varslost':('verify','		if index < 0 {\n			fail(v, v.pos, "`%s` ends','		if index < 0 {\n			continue\n		}\n		if index < 0 {\n			fail(v, v.pos, "`%s` ends'),
+'varsreturn':('verify','	v.pos = pos\n	end_locals(v, visible) or_return\n','	v.pos = pos\n	if flow.kind == .Next {\n		end_locals(v, visible) or_return\n	}\n'),
+'varsunnamed':('heap','				append(&v.origins, Origin{block.pointer, block.allocator})\n','				append(&v.origins, Origin{block.pointer, v.params[len(v.params) - 1].term})\n'),
+'varsstack':('heap','				if is_in_memory && proves(','				if is_in_memory || proves('),
+'varsreset':('heap','				if owns_unnamed(chunk.predicate) {','				if false && owns_unnamed(chunk.predicate) {'),
+'varsoriginreset':('heap','		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok {','		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok || true {'),
+'varsorigin':('heap','					unordered_remove(&v.origins, i)\n					break\n','					_ = i\n					break\n'),
+'varsoriginloop':('verify','	clear(&v.origins) // they','	_ = 0 // they'),
+'varschanged':('verify','				is_same := proves_same_pointers(v, unchanged.value, value, v.p.semantics.types[entity.type])\n','				is_same := true\n				_ = value\n'),
+'varschangedend':('verify','			end_loans(v, block^, fmt.aprintf("`%s` may be changed','			_ = (fmt.aprintf("`%s` may be changed'),
+'varscond':('verify','	if cond != nil {\n		ast.walk(','	if false {\n		ast.walk('),
+'varskept':('verify','				if find_block(v, variable.pointer, variable.type) < 0 {\n','				if false && find_block(v, variable.pointer, variable.type) < 0 {\n'),
+'varsnumbers':('verify','		block.value = forget_numbers(v, block.value, type)\n		append','		append'),
+'varsresult':('verify','					v.chunks[index].value = value\n','					_ = value\n'),
+'varsresultlocal':('verify','				} else if local.pointer == OPAQUE {\n					local.value = value\n','				} else if local.pointer == OPAQUE {\n					_ = local\n'),
+'varsglobalstore':('heap','	if inner == outer || inner == v.static {','	if inner == outer || inner == v.static || outer == v.forever && is_region(v, inner) {'),
+'varsglobalowned':('heap','		if !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only','		if allocator != v.forever && !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only'),
+'varsglobalin':('heap','	if inner == outer || inner == v.static {','	if inner == outer || inner == v.static || inner == v.forever {'),
+'varsglobalstatic':('heap','		if kind == .String && allocator == v.forever {','		if allocator == v.forever {'),
+'varsglobalslice':('verify','		is_in_memory := entity < 0 ||','		is_in_memory := entity < 0 && false ||'),
+'varsslice':('verify','		is_in_memory := entity < 0 || slice.contains(v.procedure.pointed[:], entity)\n','		is_in_memory := entity < 0\n'),
+'varsdeferorder':('verify','	#reverse for stmt in deferred {','	for stmt in deferred {'),
+'varsdeferreturn':('verify','		exec_stmt(v, stmt) or_return // it','		if flow.kind == .Return {\n			break\n		}\n		exec_stmt(v, stmt) or_return // it'),
+'varsdeferjump':('verify','		exec_stmt(v, stmt) or_return // it','		if flow.kind != .Return && flow.kind != .Next {\n			break\n		}\n		exec_stmt(v, stmt) or_return // it'),
+'varsfallthrough':('verify','			if flow.kind != .Fallthrough {\n				break\n			}\n','			if true {\n				break\n			}\n'),
+'varsrangeend':('verify','.Lt_Eq if includes_high else .Lt','.Lt_Eq'),
+'varsrangefull':('verify','.Lt_Eq if includes_high else .Lt','.Lt'),
+'varsdefault':('verify','				default = i //','				selected = i\n				break search //'),
+'varsenum':('verify','	case .Number, .Enum:\n		if number, ok := strconv','	case .Enum:\n		return {term = make_integer(v.solver, 0)}\n	case .Number:\n		if number, ok := strconv'),
 }
-for name in sys.argv[1:] or M:
+only_tests='-tests' in sys.argv
+for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     f,a,b=M[name]
     D=f'{B}/build/mutations/{name}'; shutil.rmtree(D,ignore_errors=True)
     shutil.copytree(B,D,ignore=shutil.ignore_patterns('.git','build'))
@@ -50,10 +83,11 @@ for name in sys.argv[1:] or M:
     open(p,'w').write(s.replace(a,b))
     sh=lambda c: subprocess.run(c,shell=True,cwd=D,capture_output=True,text=True)
     os.makedirs(D+'/build')
-    c=sh('odin build src -o:speed -out:build/odin-prove')
+    c=sh('odin build src '+('-o:none' if only_tests else '-o:speed')+' -out:build/odin-prove')
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking'}.get(name[:4],'tiny')).stdout
+    if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

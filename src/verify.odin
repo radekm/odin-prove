@@ -61,16 +61,16 @@ Flow :: struct {
 
 // Memory or a variable.
 Place :: struct {
-	entity:     int, // -1 for memory
-	pointer:    Term,
-	type:       string, // of the memory or of the element
-	is_element: bool, // it's in an element of the slice whose pointer is `pointer`
-	fields:     []Place_Field, // they lead from the memory, the element or the variable to the place
-	expr:       ^ast.Expr, // nil for `_`
+	entity:      int, // -1 for memory
+	pointer:     Term,
+	type:        string, // of the memory, for elements of a slice it's from `memory_type`
+	fields:      []Place_Field, // they lead from the memory or the variable to the place
+	expr:        ^ast.Expr, // nil for `_`
+	is_iterated: bool, // a loop goes through `expr` and the place is its element
 }
 
 Place_Field :: struct {
-	index: int,
+	index: int, // -1 for an element of an array
 	type:  string,
 }
 
@@ -346,7 +346,7 @@ find_global :: proc(v: ^Verifier, entity: int) -> Term {
 
 // Returns an index to `chunks`, -1 when the variable isn't in memory or it isn't owned.
 find_variable :: proc(v: ^Verifier, local: ^Local, is_whole := true) -> int {
-	if local.pointer == OPAQUE || local.has_ended {
+	if local.pointer == OPAQUE || local.is_reference || local.has_ended {
 		return -1
 	}
 	for chunk, i in v.chunks {
@@ -368,7 +368,7 @@ find_variable :: proc(v: ^Verifier, local: ^Local, is_whole := true) -> int {
 end_locals :: proc(v: ^Verifier, first: int) -> (ok: bool) {
 	for i := len(v.locals) - 1; i >= first; i -= 1 {
 		local := &v.locals[i]
-		if local.pointer == OPAQUE || local.has_ended {
+		if local.pointer == OPAQUE || local.is_reference || local.has_ended {
 			continue
 		}
 		entity := v.p.semantics.entities[local.entity]
@@ -432,35 +432,36 @@ convert :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
 	if from_kind == .String && to_kind == .String {
 		return value
 	}
+	if from_kind != .Array && to_kind == .Array { // all elements get the value
+		element := element_type(v.p, to)
+		return add_element(v, make_value(v, to, is_zero = true), element, convert(v, value, from, element))
+	}
 	return make_value(v, to)
 }
 
 // Finds memory for an access. The path ends when the pointer is `nil`. Contents of shared memory aren't tracked, so the
-// result is then a new `Shared` chunk with an unknown value. An owned slice is returned without a value, its
-// `type` is then from `memory_type`. `fields` lead from the result to the place, there are fewer of them when some fields
-// were taken out of the block. With `is_address` only the address of the place is needed.
+// result is then a new `Shared` chunk without a value. `fields` lead from an owned block to the place. The block can be
+// larger than `place.type`, or smaller when some fields were taken out. With `is_address` only the address of the place is
+// needed.
 access :: proc(
 	v: ^Verifier, place: Place, is_address := false,
 ) -> (block: ^Chunk, fields: []Place_Field, ok: bool) {
 	pointer, type, expr := place.pointer, place.type, place.expr
 	fields = place.fields
-	if place.is_element { // it isn't `nil`, because the index was checked
-		type = strings.concatenate({ELEMENTS, type})
-	}
 	null := is_null(v, pointer)
 	not_null := make_not(v.solver, null)
-	if !place.is_element && v.p.check_nil && !proves(v, not_null) {
-		if find_shared(v, pointer) < 0 {
-			find_block(v, pointer, type, is_whole = false) // unfolding a predicate can prove it
+	if !is_elements(type) { // otherwise the index was checked
+		if v.p.check_nil && !proves(v, not_null) {
+			if find_shared(v, pointer) < 0 {
+				find_block(v, pointer, type, is_whole = false) // unfolding a predicate can prove it
+			}
+			if !proves(v, not_null) {
+				fail(v, expr.pos, "`%s` may access memory through `nil`", expr_text(v, expr))
+			}
+			if v.stopped {
+				return
+			}
 		}
-		if !proves(v, not_null) {
-			fail(v, expr.pos, "`%s` may access memory through `nil`", expr_text(v, expr))
-		}
-		if v.stopped {
-			return
-		}
-	}
-	if !place.is_element {
 		is_null := proves(v, null)
 		if is_null && proves(v, FALSE) {
 			return // the path can't happen
@@ -470,12 +471,14 @@ access :: proc(
 			return
 		}
 	}
-	assume(v, not_null)
+	if !is_elements(type) || has_size(v.p, type) {
+		assume(v, not_null)
+	}
 	shared := find_shared(v, pointer)
 	index := -1
 	if shared < 0 || find_loan(v, v.shared[shared].allocator) >= 0 {
-		if slice_index := find_owned_slice(v, pointer, type); slice_index >= 0 {
-			return &v.chunks[slice_index], fields, true
+		if array_index, steps := find_owned_array(v, pointer, type); array_index >= 0 {
+			return &v.chunks[array_index], slice.concatenate([][]Place_Field{steps, fields}), true
 		}
 	}
 	if shared < 0 {
@@ -488,7 +491,7 @@ access :: proc(
 		index = find_block(v, pointer, type, can_split = false, is_whole = false)
 	}
 	if index >= 0 {
-		if is_address || place.is_element {
+		if is_address || is_elements(type) {
 			return &v.chunks[index], fields, true
 		}
 		for index >= 0 && len(fields) > 0 && slice.contains(v.chunks[index].split, fields[0].index) {
@@ -504,21 +507,23 @@ access :: proc(
 		}
 	}
 	if shared < 0 || index < 0 && pointer != place.pointer {
-		fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr),
+		what := "elements of `%s` aren't" if place.is_iterated else "`%s` isn't"
+		fail(v, expr.pos, "%s proved to be in live memory%s", fmt.aprintf(what, expr_text(v, expr)),
 		     explain_missing(v, .Block, pointer))
 		return
 	}
-	block = new_clone(v.shared[shared])
-	block.type, block.value = place.type, make_value(v, place.type)
-	return block, fields, true
+	return new_clone(v.shared[shared]), fields, true
 }
 
 is_in_memory :: proc(v: ^Verifier, place: ^ast.Expr) -> bool {
 	#partial switch e in place.derived_expr {
 	case ^ast.Paren_Expr:
 		return is_in_memory(v, e.expr)
-	case ^ast.Deref_Expr, ^ast.Index_Expr:
+	case ^ast.Deref_Expr:
 		return true
+	case ^ast.Index_Expr:
+		_, kind := resolve_type(v.p, v.procedure.types[e.expr])
+		return kind != .Array || is_in_memory(v, e.expr)
 	case ^ast.Selector_Expr:
 		return e.expr in v.procedure.types && (pointed_type(v.p, v.procedure.types[e.expr]) != "" || is_in_memory(v, e.expr))
 	case ^ast.Ident:
@@ -533,22 +538,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 	s := v.solver
 	type := v.procedure.types[expr]
 	if is_in_memory(v, expr) {
-		place := eval_place(v, expr) or_return
-		block, fields := access(v, place) or_return
-		if block.kind == .Block && is_elements(block.type) {
-			return read_element(v, block^, type, expr.pos), true
-		}
-		value = block.value
-		for field in fields {
-			value = value.fields[field.index] if field.index < len(value.fields) else Value{term = OPAQUE}
-		}
-		if value.term == OPAQUE && len(value.fields) == 0 {
-			value = make_value(v, type) // types of fields of large structures aren't exported
-		}
-		if block.kind == .Shared {
-			add_shared(v, value, type, block.allocator, expr.pos)
-		}
-		return value, true
+		return read_place(v, eval_place(v, expr) or_return, type)
 	}
 	#partial switch e in expr.derived_expr {
 	case ^ast.Paren_Expr:
@@ -588,30 +578,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 
 	case ^ast.Unary_Expr:
 		if e.op.kind == .And {
-			place := eval_place(v, e.expr) or_return
-			if len(place.fields) == 0 && !place.is_element {
-				return {term = place.pointer}, true
-			}
-			access(v, place, is_address = true) or_return
-			pointer, struct_type := place.pointer, place.type
-			if place.is_element {
-				memory := strings.concatenate({ELEMENTS, place.type})
-				pointer = add_part(v, pointer, memory, place.type, expr_text(v, expr))
-				assume(v, make_not(s, is_null(v, pointer)))
-			}
-			for field in place.fields {
-				base := pointer
-				pointer = make_field(s, base, field.index)
-				is_known := false
-				for address in v.addresses {
-					is_known ||= address.pointer == pointer
-				}
-				if !is_known {
-					append(&v.addresses, Field_Address{pointer, field.type, base, struct_type, field.index, ""})
-					assume(v, make_not(s, is_null(v, pointer)))
-				}
-				struct_type = field.type
-			}
+			pointer := address_of(v, eval_place(v, e.expr) or_return, expr_text(v, expr)) or_return
 			return {term = pointer}, true
 		}
 		value = eval(v, e.expr) or_return
@@ -636,8 +603,42 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		}
 		return make_value(v, type), true
 
+	case ^ast.Comp_Lit: // of an array
+		value = make_value(v, type, is_zero = true)
+		for elem in e.elems {
+			elem := elem
+			if field, is_field := elem.derived_expr.(^ast.Field_Value); is_field {
+				elem = field.value
+			}
+			element := element_type(v.p, type)
+			value = add_element(v, value, element, convert(v, eval(v, elem) or_return, v.procedure.types[elem], element))
+		}
+		return value, true
+
+	case ^ast.Index_Expr: // of an array which isn't in memory
+		array := eval(v, e.expr) or_return
+		length := array_length(array_type(v.p, v.procedure.types[e.expr]))
+		check_index(v, e, make_integer(s, length)) or_return
+		return read_fields(v, array, {{-1, type}}, type, expr.pos), true
+
 	case ^ast.Slice_Expr:
-		value = eval(v, e.expr) or_return
+		if array := array_type(v.p, v.procedure.types[e.expr]); array != "" {
+			place: Place
+			if pointed_type(v.p, v.procedure.types[e.expr]) != "" {
+				place = {entity = -1, pointer = (eval(v, e.expr) or_return).term, type = array, expr = e.expr}
+			} else {
+				place = eval_place(v, e.expr) or_return
+			}
+			access(v, place, is_address = true) or_return // even `p[:]`, otherwise it could be `nil` and have elements
+			base := address_of(v, place, fmt.aprintf("&%s", expr_text(v, e.expr))) or_return
+			memory := memory_type(v.p, type)
+			value = {OPAQUE, make([]Value, 2)}
+			value.fields[0].term = add_part(v, base, array, memory, fmt.aprintf("%s[:]", expr_text(v, e.expr)))
+			value.fields[1].term = make_integer(s, array_length(array))
+			assume(v, make_not(s, is_null(v, value.fields[0].term)))
+		} else {
+			value = eval(v, e.expr) or_return
+		}
 		pointer, length := data_pointer(value), value.fields[1].term
 		low, high := make_integer(s, 0), length
 		if e.low != nil {
@@ -670,6 +671,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 
 	case ^ast.Call_Expr:
 		if e not_in v.procedure.calls { // `len`
+			if array := array_type(v.p, v.procedure.types[e.args[0]]); array != "" {
+				return {term = make_integer(s, array_length(array))}, true // the compiler doesn't evaluate the argument
+			}
 			value = eval(v, e.args[0]) or_return
 			assume(v, make_not(s, make_less(s, value.fields[1].term, make_integer(s, 0))))
 			return value.fields[1], true
@@ -705,15 +709,101 @@ check_bounds :: proc(v: ^Verifier, expr: ^ast.Expr, is_inside: Term) -> (ok: boo
 	return can_pass
 }
 
-// Values of elements aren't tracked, but it can be known where their pointers are. `type` is of the element or of its field.
-read_element :: proc(v: ^Verifier, block: Chunk, type: string, pos: tokenizer.Pos) -> Value {
-	value := make_value(v, type)
-	if !is_plain(v.p, type) {
-		if region, is_known := elements_region(v, block); is_known {
-			add_shared(v, value, type, region, pos)
+// `length` is of the slice or of the array.
+check_index :: proc(v: ^Verifier, expr: ^ast.Index_Expr, length: Term) -> (ok: bool) {
+	index := index_term(v, eval(v, expr.index) or_return, v.procedure.types[expr.index])
+	is_negative := make_less(v.solver, index, make_integer(v.solver, 0))
+	return check_bounds(v, expr, make_and(v.solver, make_not(v.solver, is_negative), make_less(v.solver, index, length)))
+}
+
+// Goes through `fields` from the value to its part with the given type.
+read_fields :: proc(v: ^Verifier, value: Value, fields: []Place_Field, type: string, pos: tokenizer.Pos) -> Value {
+	values, is_element := inner_values(value, fields)
+	if !is_element && (values[0].term != OPAQUE || len(values[0].fields) > 0) {
+		return values[0]
+	}
+	result := make_value(v, type) // types of fields of large structures aren't exported
+	if is_element && !is_plain(v.p, type) {
+		if region, is_known := shared_region(v, values, type); is_known {
+			add_shared(v, result, type, region, pos)
 		}
 	}
-	return value
+	return result
+}
+
+read_place :: proc(v: ^Verifier, place: Place, type: string) -> (value: Value, ok: bool) {
+	if place.entity >= 0 {
+		return read_fields(v, find_local(v, place.entity).value, place.fields, type, place.expr.pos), true
+	}
+	block, fields := access(v, place) or_return
+	if block.kind == .Block {
+		return read_fields(v, block.value, fields, type, place.expr.pos), true
+	}
+	value = make_value(v, type)
+	add_shared(v, value, type, block.allocator, place.expr.pos)
+	return value, true
+}
+
+// `text` describes it when it's an address of an element. The place must be in memory.
+address_of :: proc(v: ^Verifier, place: Place, text: string) -> (pointer: Term, ok: bool) {
+	pointer = place.pointer
+	if len(place.fields) == 0 {
+		return pointer, true
+	}
+	access(v, place, is_address = true) or_return
+	type := place.type
+	for field in place.fields {
+		base := pointer
+		if field.index < 0 {
+			pointer = add_part(v, base, type, field.type, text)
+			assume(v, make_not(v.solver, is_null(v, pointer)))
+		} else {
+			pointer = make_field(v.solver, base, field.index)
+			is_known := false
+			for address in v.addresses {
+				is_known ||= address.pointer == pointer
+			}
+			if !is_known {
+				append(&v.addresses, Field_Address{pointer, field.type, base, type, field.index, ""})
+				assume(v, make_not(v.solver, is_null(v, pointer)))
+			}
+		}
+		type = field.type
+	}
+	return pointer, true
+}
+
+// The array can have an element with this value.
+add_element :: proc(v: ^Verifier, array: Value, type: string, element: Value) -> Value {
+	is_static :: proc(v: ^Verifier, value: Value, type: string) -> bool {
+		_, kind := resolve_type(v.p, type)
+		switch kind {
+		case .Nil, .Boolean, .Number, .Enum, .Allocator:
+			return true
+		case .Pointer, .String, .Slice:
+			return data_pointer(value) == v.static || data_pointer(value) == make_integer(v.solver, 0)
+		case .Array:
+			for element in value.fields {
+				is_static(v, element, element_type(v.p, type)) or_return
+			}
+			return value.term == ARRAY
+		case .Struct:
+			fields := struct_fields(v.p, type)
+			if len(fields) != len(value.fields) {
+				return false
+			}
+			for field, i in fields {
+				is_static(v, value.fields[i], field.type) or_return
+			}
+			return len(fields) > 0
+		case .Unknown:
+		}
+		return false
+	}
+	if is_static(v, element, type) {
+		return array
+	}
+	return {ARRAY, slice.concatenate([][]Value{array.fields, {element}})}
 }
 
 // Comparing strings reads their memory, unless one of them is empty. `left_expr` can be nil.
@@ -724,8 +814,11 @@ check_compared_strings :: proc(v: ^Verifier, left, right: Value, left_expr, righ
 	}
 	for value, i in ([]Value{left, right}) {
 		pointer := data_pointer(value)
-		is_live := find_shared(v, pointer) >= 0 || find_owned_slice(v, pointer, ELEMENTS + "u8") >= 0
-		if !is_live && find_shared(v, pointer) < 0 { // a predicate could have been unfolded
+		if find_shared(v, pointer) >= 0 {
+			continue
+		}
+		index, _ := find_owned_array(v, pointer, ELEMENTS + "u8")
+		if index < 0 && find_shared(v, pointer) < 0 { // a predicate could have been unfolded
 			expr := left_expr if i == 0 else right_expr
 			fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr),
 			     explain_missing(v, .Block, pointer))
@@ -764,7 +857,8 @@ compare :: proc(
 			return make_value(v, "bool")
 		}
 	}
-	if left.term == OPAQUE || right.term == OPAQUE {
+	is_array := left.term == ARRAY || right.term == ARRAY
+	if is_array || left.term == OPAQUE || right.term == OPAQUE {
 		return make_value(v, "bool")
 	}
 	#partial switch operator {
@@ -809,6 +903,10 @@ constant_value :: proc(v: ^Verifier, entity: int, type: string) -> Value {
 		}
 	case .String:
 		return static_string(v, e.value)
+	case .Array:
+		if _, element_kind := resolve_type(v.p, element_type(v.p, type)); element_kind == .String {
+			return make_value(v, type, is_zero = true) // it means that all elements are static
+		}
 	}
 	return make_value(v, type)
 }
@@ -852,7 +950,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		if (callee.builtin == .New || callee.builtin == .Make) && index == 0 {
 			continue
 		}
-		if literal, is_literal := value.derived_expr.(^ast.Comp_Lit); is_literal {
+		if literal, is_literal := value.derived_expr.(^ast.Comp_Lit); is_literal && literal.type == nil {
 			definition, _ := resolve_type(v.p, param_type)
 			elements[index] = make([]Value, len(literal.elems))
 			for elem, i in literal.elems {
@@ -936,9 +1034,9 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			results[0] = Value{OPAQUE, make([]Value, 2)}
 			results[0].fields[0].term, results[0].fields[1].term = pointer, length
 			results[1].term = make_integer(v.solver, 0)
-			block := Chunk{kind = .Block, pos = expr.pos, pointer = pointer, allocator = args[2].term, knows_elements = true}
+			block := Chunk{kind = .Block, pos = expr.pos, pointer = pointer, allocator = args[2].term}
 			block.type = memory_type(v.p, type)
-			block.value = {term = OPAQUE}
+			block.value = make_value(v, block.type, is_zero = true)
 			add_block(v, block)
 		}
 
@@ -1018,7 +1116,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			purpose := fmt.aprintf("`%s` needs live memory in `%s` and everything reachable from it", callee.name,
 			                       place.name)
 			trace(v, "check: %s", purpose)
-			if literal, is_literal := arg.derived_expr.(^ast.Comp_Lit); is_literal {
+			if literal, is_literal := arg.derived_expr.(^ast.Comp_Lit); is_literal && literal.type == nil {
 				for contract in callee.proof.contracts {
 					if len(literal.elems) > 0 && returns_from(contract.assertion, place) {
 						stop_unsupported(v, arg.pos, "borrowing from slice literal `%s`", expr_text(v, arg)) // it's on the stack
@@ -1074,13 +1172,26 @@ eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 		pointer := eval(v, e.expr) or_return
 		return {entity = -1, pointer = pointer.term, type = v.procedure.types[expr], expr = expr}, true
 	case ^ast.Index_Expr:
+		element := Place_Field{-1, v.procedure.types[expr]}
+		type := v.procedure.types[e.expr]
+		array := array_type(v.p, type)
+		if array != "" && pointed_type(v.p, type) == "" {
+			place = eval_place(v, e.expr) or_return
+			check_index(v, e, make_integer(v.solver, array_length(array))) or_return
+			place.fields, place.expr = slice.concatenate([][]Place_Field{place.fields, {element}}), expr
+			return place, true
+		}
 		value := eval(v, e.expr) or_return
-		index := index_term(v, eval(v, e.index) or_return, v.procedure.types[e.index])
-		is_negative := make_less(v.solver, index, make_integer(v.solver, 0))
-		is_inside := make_and(v.solver, make_not(v.solver, is_negative), make_less(v.solver, index, value.fields[1].term))
-		check_bounds(v, expr, is_inside) or_return
-		pointer, type := data_pointer(value), v.procedure.types[expr]
-		return {entity = -1, pointer = pointer, type = type, is_element = true, expr = expr}, true
+		place = {entity = -1, pointer = data_pointer(value), type = array, expr = expr}
+		length: Term
+		if array != "" {
+			length = make_integer(v.solver, array_length(array))
+		} else {
+			place.type, length = memory_type(v.p, type), value.fields[1].term
+		}
+		check_index(v, e, length) or_return
+		place.fields = slice.clone([]Place_Field{element})
+		return place, true
 	case ^ast.Selector_Expr:
 		struct_type := v.procedure.types[e.expr]
 		if pointed := pointed_type(v.p, struct_type); pointed != "" {
@@ -1104,6 +1215,13 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			return value
 		}
 		old, index := old, fields[0].index
+		if index < 0 {
+			element := make_value(v, fields[0].type, is_zero = true)
+			if old.term != ARRAY {
+				old = make_value(v, type) // likewise
+			}
+			return add_element(v, old, fields[0].type, replace(v, element, fields[0].type, fields[1:], value))
+		}
 		if index >= len(old.fields) {
 			old = make_value(v, type) // types of fields of large structures aren't exported
 		}
@@ -1141,15 +1259,7 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			}
 			return check_shared(v, value, v.procedure.types[place.expr], block.allocator, place.expr.pos, purpose)
 		}
-		if !is_elements(block.type) {
-			block.value = replace(v, block.value, block.type, fields, value)
-		} else if element_type := block.type[len(ELEMENTS):]; !is_same_type(v.p, place.type, element_type) {
-			block.knows_elements = false // it's stored through an address of a field
-		} else if block.knows_elements && !is_plain(v.p, v.procedure.types[place.expr]) {
-			elements := slice.clone_to_dynamic(block.elements)
-			append(&elements, replace(v, make_value(v, element_type, is_zero = true), element_type, fields, value))
-			block.elements = elements[:]
-		}
+		block.value = replace(v, block.value, block.type, fields, value)
 		if !is_plain(v.p, v.procedure.types[place.expr]) {
 			end_loans(v, block^, fmt.aprintf("`%s` was changed", expr_text(v, place.expr)))
 		}
@@ -1231,7 +1341,7 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		for lhs, i in s.lhs {
 			places[i] = eval_place(v, lhs) or_return
 			if s.op.kind != .Eq {
-				eval(v, lhs) or_return
+				read_place(v, places[i], v.procedure.types[lhs]) or_return
 			}
 		}
 		values, types := eval_list(v, s.rhs, len(s.lhs)) or_return
@@ -1357,16 +1467,24 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 
 // Executes one iteration which represents all of them, or continues after the loop.
 exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
-	cond, iterated: ^ast.Expr // `iterated` is a slice
+	cond: ^ast.Expr
 	post, body: ^ast.Stmt
-	variables: []^ast.Expr
-	iterated_value: Value
+	range: ^ast.Range_Stmt
+	low, high: ^ast.Expr // of `for i in low ..< high`
+	low_value: Value
+	includes_high, is_interval: bool
+	array: Iterated_Array // otherwise
 	#partial switch s in stmt.derived_stmt {
 	case ^ast.For_Stmt:
 		cond, post, body = s.cond, s.post, s.body
 	case ^ast.Range_Stmt:
-		iterated, variables, body = s.expr, s.vals, s.body
-		iterated_value = eval(v, iterated) or_return
+		range, body = s, s.body
+		low, high, includes_high, is_interval = range_bounds(s.expr)
+		if is_interval {
+			low_value = eval(v, low) or_return
+		} else {
+			array = eval_iterated(v, s.expr) or_return
+		}
 	}
 	loop: ^Loop
 	for &l in v.procedure.loops {
@@ -1456,6 +1574,9 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	if cond != nil {
 		ast.walk(&visitor, cond)
 	}
+	if high != nil {
+		ast.walk(&visitor, high)
+	}
 	if post != nil {
 		ast.walk(&visitor, post)
 	}
@@ -1494,13 +1615,42 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		condition := eval(v, cond) or_return
 		is_entered = decide(v, condition.term)
 	}
-	if iterated != nil {
+	if is_interval {
 		v.unfoldings = 0
-		empty := is_empty(v, iterated_value)
-		is_entered = !proves(v, empty) && decide(v, make_symbol(v.solver, .Bool), "there is another element")
+		number_type := v.procedure.types[low]
+		if len(range.vals) > 0 {
+			if entity := range_variable(v.p, v.procedure.file, range.vals[0]); entity >= 0 {
+				number_type = v.p.semantics.types[v.p.semantics.entities[entity].type]
+			}
+		}
+		// `high` is evaluated before each iteration, but `..=` ends right after the last one.
+		is_simple := false
+		#partial switch _ in ast.unparen_expr(high).derived_expr {
+		case ^ast.Ident, ^ast.Basic_Lit:
+			is_simple = true
+		}
+		if includes_high && !is_simple && decide(v, make_symbol(v.solver, .Bool), "the last number was reached") {
+			is_entered = false
+		} else {
+			high_value := eval(v, high) or_return
+			number := make_value(v, number_type)
+			above := compare(v, .Gt_Eq, number, low_value, number_type, v.procedure.types[low])
+			below := compare(v, .Lt_Eq if includes_high else .Lt, number, high_value, number_type, v.procedure.types[high])
+			is_inside := make_and(v.solver, above.term, below.term)
+			is_entered = !proves(v, make_not(v.solver, is_inside)) &&
+			             decide(v, make_symbol(v.solver, .Bool), "there is another number")
+			if is_entered {
+				assume(v, is_inside)
+				add_range_variables(v, range, number, make_symbol(v.solver, .Int))
+			}
+		}
+	} else if range != nil {
+		v.unfoldings = 0
+		is_empty := make_equal(v.solver, array.length, make_integer(v.solver, 0))
+		is_entered = !proves(v, is_empty) && decide(v, make_symbol(v.solver, .Bool), "there is another element")
 		if is_entered {
-			assume(v, make_not(v.solver, empty))
-			next_element(v, iterated, iterated_value, variables, finder.entities[:], finder.changes_memory) or_return
+			assume(v, make_not(v.solver, is_empty))
+			next_element(v, range, array, finder.entities[:], finder.changes_memory) or_return
 		}
 	}
 	if is_entered {
@@ -1555,68 +1705,117 @@ root_entity :: proc(v: ^Verifier, place: ^ast.Expr) -> int {
 		#partial switch e in expr.derived_expr {
 		case ^ast.Paren_Expr:
 			expr = e.expr
+		case ^ast.Index_Expr:
+			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); kind != .Array {
+				return -1
+			}
+			expr = e.expr
 		case ^ast.Selector_Expr:
 			if pointed_type(v.p, v.procedure.types[e.expr]) != "" {
 				return -1
 			}
 			expr = e.expr
 		case ^ast.Ident:
-			return find_entity(v.p, v.procedure.file, e.pos.offset)
+			entity := find_entity(v.p, v.procedure.file, e.pos.offset)
+			return entity if !slice.contains(v.procedure.references[:], entity) else -1
 		case:
 			return -1
 		}
 	}
 }
 
-// Reads an element of the slice to the variable of a range loop.
+// What `for x in xs` goes through.
+Iterated_Array :: struct {
+	is_slice: bool,
+	type:     string, // of elements
+	length:   Term,
+	element:  Place, // any of them, when the array is in memory or in a variable
+	value:    Value, // of other arrays, such as results of calls
+}
+
+eval_iterated :: proc(v: ^Verifier, expr: ^ast.Expr) -> (array: Iterated_Array, ok: bool) {
+	type := v.procedure.types[expr]
+	definition := array_type(v.p, type)
+	if definition == "" {
+		value := eval(v, expr) or_return
+		array.is_slice, array.type, array.length = true, element_type(v.p, type), value.fields[1].term
+		array.element = {entity = -1, pointer = data_pointer(value), type = memory_type(v.p, type)}
+	} else {
+		array.type = element_type(v.p, definition)
+		array.length = make_integer(v.solver, array_length(definition))
+		root := root_entity(v, expr)
+		is_variable := false
+		if root >= 0 {
+			kind := v.p.semantics.entities[root].kind
+			is_variable = kind == .Parameter || kind == .Variable
+		}
+		if pointed_type(v.p, type) != "" {
+			array.element = {entity = -1, pointer = (eval(v, expr) or_return).term, type = definition}
+		} else if is_variable || is_in_memory(v, expr) {
+			array.element = eval_place(v, expr) or_return // only once, elements aren't copied
+		} else {
+			array.value = eval(v, expr) or_return
+			return array, true
+		}
+	}
+	fields := [][]Place_Field{array.element.fields, {{-1, array.type}}}
+	array.element.fields, array.element.expr, array.element.is_iterated = slice.concatenate(fields), expr, true
+	return array, true
+}
+
+// Returns -1 when the value isn't needed.
+range_variable :: proc(p: ^Program, file: ^ast.File, variable: ^ast.Expr) -> int {
+	ident, is_ident := variable.derived_expr.(^ast.Ident)
+	if !is_ident {
+		ident = variable.derived_expr.(^ast.Unary_Expr).expr.derived_expr.(^ast.Ident)
+	}
+	return find_entity(p, file, ident.pos.offset, is_definition = true) if ident.name != "_" else -1
+}
+
+// `element` is a number or an element of an array, `index` is its order.
+add_range_variables :: proc(v: ^Verifier, range: ^ast.Range_Stmt, element: Value, index: Term) {
+	assume(v, make_not(v.solver, make_less(v.solver, index, make_integer(v.solver, 0))))
+	for variable, i in range.vals {
+		if entity := range_variable(v.p, v.procedure.file, variable); entity >= 0 {
+			if slice.contains(v.procedure.references[:], entity) {
+				append(&v.locals, Local{entity = entity, value = {term = OPAQUE}, pointer = element.term, is_reference = true})
+			} else {
+				add_local(v, entity, element if i == 0 else Value{term = index})
+			}
+		}
+	}
+}
+
+// Prepares variables for an iteration over an array.
 next_element :: proc(
-	v: ^Verifier, slice_expr: ^ast.Expr, value: Value, variables: []^ast.Expr, assigned: []int, changes_memory: bool,
+	v: ^Verifier, range: ^ast.Range_Stmt, array: Iterated_Array, assigned: []int, changes_memory: bool,
 ) -> (ok: bool) {
-	// The compiler remembers only the length. The pointer is read again before each iteration, unless it's a new slice.
-	_, is_call := ast.unparen_expr(slice_expr).derived_expr.(^ast.Call_Expr)
-	_, is_part := ast.unparen_expr(slice_expr).derived_expr.(^ast.Slice_Expr)
-	if !is_call && !is_part {
-		entity := root_entity(v, slice_expr)
+	// The compiler remembers only the length of a slice. The pointer is read again before each iteration, unless it's a new
+	// slice.
+	_, is_call := ast.unparen_expr(range.expr).derived_expr.(^ast.Call_Expr)
+	_, is_part := ast.unparen_expr(range.expr).derived_expr.(^ast.Slice_Expr)
+	if array.is_slice && !is_call && !is_part {
+		entity := root_entity(v, range.expr)
 		is_in_memory := entity < 0 || entity in v.p.changed_globals || slice.contains(v.procedure.pointed[:], entity)
 		if is_in_memory && changes_memory || slice.contains(assigned, entity) {
-			fail(v, slice_expr.pos,
+			fail(v, range.expr.pos,
 			     "`%s` may be changed in the loop, which would then read the new slice up to the old length, iterate " +
-			     "over a copy", expr_text(v, slice_expr))
+			     "over a copy", expr_text(v, range.expr))
 			return
 		}
 	}
 
-	pointer, type := data_pointer(value), v.procedure.types[slice_expr]
-	definition, _ := resolve_type(v.p, type)
-	element := make_value(v, definition[2:])
-	if !proves(v, is_null(v, pointer)) { // otherwise elements have no size
-		shared := find_shared(v, pointer)
-		if shared < 0 {
-			index := find_owned_slice(v, pointer, memory_type(v.p, type))
-			if index < 0 {
-				index = find_block(v, pointer, memory_type(v.p, type))
-			}
-			if index < 0 {
-				shared = find_shared(v, pointer) // a predicate could have been unfolded
-				if shared < 0 {
-					fail(v, slice_expr.pos, "elements of `%s` aren't proved to be in live memory%s",
-					     expr_text(v, slice_expr), explain_missing(v, .Block, pointer))
-					return
-				}
-			} else {
-				element = read_element(v, v.chunks[index], definition[2:], slice_expr.pos)
-			}
-		}
-		if shared >= 0 {
-			add_shared(v, element, definition[2:], v.shared[shared].allocator, slice_expr.pos)
-		}
+	element: Value
+	entity := range_variable(v.p, v.procedure.file, range.vals[0]) if len(range.vals) > 0 else -1
+	if array.element.expr == nil {
+		element = read_fields(v, array.value, {{-1, array.type}}, array.type, range.expr.pos)
+	} else if slice.contains(v.procedure.references[:], entity) {
+		element.term = address_of(v, array.element, fmt.aprintf("&%s", v.p.semantics.entities[entity].name)) or_return
+	} else {
+		element = read_place(v, array.element, array.type) or_return
 	}
-	for variable in variables {
-		ident := variable.derived_expr.(^ast.Ident)
-		if ident.name != "_" {
-			entity := find_entity(v.p, v.procedure.file, ident.pos.offset, is_definition = true)
-			add_local(v, entity, element)
-		}
-	}
+	index := make_symbol(v.solver, .Int)
+	assume(v, make_less(v.solver, index, array.length))
+	add_range_variables(v, range, element, index)
 	return true
 }

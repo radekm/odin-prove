@@ -1,0 +1,111 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc look:
+
+proc look_at_node:
+
+proc take_node:
+    requires owns n
+
+proc keep_in:
+    requires xs in a
+
+proc part_of_local:
+    ensures live return
+
+proc part_after_scope:
+
+proc reference_after_scope:
+
+proc part_after_free:
+    requires owns buffer from a
+
+proc element_after_free:
+    requires owns xs from a
+
+proc delete_part:
+    requires owns buffer from a
+
+proc free_element:
+    requires owns xs from a
+
+proc free_array_in_structure:
+    requires owns buffer from a
+
+proc own_element:
+    borrows owns nodes
+
+proc pass_deleted:
+
+proc read_deleted:
+
+proc read_freed_from_copy:
+
+proc stored_in_loop:
+
+proc freed_in_loop:
+    requires owns n from a
+
+proc freed_reference:
+    requires owns xs from a
+    loop 1:
+        invariant owns xs from a
+
+proc unknown_children:
+    borrows owns n
+
+proc free_one_element:
+
+proc allocated_in_loop:
+
+proc store_to_live:
+
+proc store_to_live_reference:
+
+proc store_to_global:
+
+proc store_from_other_arena:
+    requires n in a
+
+proc move_local_part:
+
+proc moved_with_part:
+
+proc always_outside:
+
+proc always_outside_part:
+
+proc limit_after_free:
+    requires owns n from a
+
+proc limit_after_last:
+    requires owns n from a
+    loop 1:
+        invariant live m from first
+
+proc change_iterated:
+
+proc change_iterated_by_reference:
+    requires owns lists
+    loop 1:
+        invariant owns lists
+
+proc number_in_range:
+    requires owns n from a and owns m from a
+    loop 1:
+        invariant owns n from a and owns m from a
+
+proc number_out_of_range:
+    requires owns n from a
+    loop 1:
+        invariant owns n from a
+
+proc list_with_children:
+    borrows list(n, a)
+
+proc changed_elements:
+
+proc changed_empty_elements:
+
+proc part_of_nil:

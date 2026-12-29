@@ -55,7 +55,7 @@ change_through_pointers :: proc() {
 
 change_elements :: proc() {
 	elements_changed[0] = "c"
-	for &x in elements_changed { // ERROR: only `for x in slice` is supported yet
+	for &x in elements_changed {
 		x = "d"
 	}
 	_ = elements_changed[1:]

@@ -105,3 +105,8 @@ proc at_start:
     borrows "" == "" // ERROR: `at_start` can't have requirements
 
 proc external: // ERROR: `external` has no body, it can only be a `trusted proc`
+
+proc arrays:
+    requires large == nil and small != nil
+    requires large == small // ERROR: found types `^[4]int` and `^[2]int`
+    requires owns both // ERROR: expected a pointer, a slice or a string, found type `[2]^[2]int`

@@ -198,7 +198,7 @@ bad_elements :: proc(nodes: []^Node, a: Allocator) {
 }
 
 elements_not_supported_yet :: proc(nodes: []^Node, a: Allocator) {
-	look_at_nodes(nodes) // UNPROVED: passing an owned slice with unknown elements of type `^Node`
+	look_at_nodes(nodes) // ERROR: but `nodes[_]` isn't proved to be in live memory
 }
 
 look_at_nodes :: proc(nodes: []^Node) {

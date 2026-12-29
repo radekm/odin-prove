@@ -6,6 +6,7 @@ import "core:odin/tokenizer"
 import tool_format "core:odin/tool-format"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 
 Variable :: struct {
@@ -42,10 +43,11 @@ Procedure :: struct {
 	failed:  bool, // something was reported, so it isn't proved
 
 	// Set by `bind_proc`, only for the checked package.
-	loops:   [dynamic]Loop, // in the order of the source code
-	types:   map[^ast.Expr]string, // of all expressions which are values
-	calls:   map[^ast.Call_Expr]Call, // calls of `len` aren't there
-	pointed: [dynamic]int, // entities of local variables whose address is used
+	loops:      [dynamic]Loop, // in the order of the source code
+	types:      map[^ast.Expr]string, // of all expressions which are values
+	calls:      map[^ast.Call_Expr]Call, // calls of `len` aren't there
+	pointed:    [dynamic]int, // entities of local variables whose address is used
+	references: [dynamic]int, // entities of `x` in `for &x in xs`
 }
 
 Call :: struct {
@@ -664,7 +666,7 @@ find_changed_globals :: proc(p: ^Program) {
 
 COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice}
 
-// Bounds of a range in `case`.
+// Bounds of a range in `case` or `for`.
 range_bounds :: proc(expr: ^ast.Expr) -> (low, high: ^ast.Expr, includes_high, ok: bool) {
 	binary := ast.unparen_expr(expr).derived_expr.(^ast.Binary_Expr) or_return
 	#partial switch binary.op.kind {
@@ -694,32 +696,49 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 	}
 
 	// The type the way it's exported, empty when it isn't supported.
-	type_text :: proc(expr: ^ast.Expr) -> string {
+	type_text :: proc(b: ^Binder, expr: ^ast.Expr) -> string {
 		inner: string
 		#partial switch e in expr.derived_expr {
 		case ^ast.Paren_Expr:
-			return type_text(e.expr)
+			return type_text(b, e.expr)
 		case ^ast.Ident:
 			return e.name
 		case ^ast.Selector_Expr:
 			return e.field.name
 		case ^ast.Pointer_Type:
-			inner = type_text(e.elem)
+			inner = type_text(b, e.elem)
 			return strings.concatenate({"^", inner}) if inner != "" else ""
 		case ^ast.Array_Type:
-			inner = type_text(e.elem) if e.len == nil && e.tag == nil else ""
-			return strings.concatenate({"[]", inner}) if inner != "" else ""
+			inner = type_text(b, e.elem)
+			if inner == "" || e.tag != nil {
+				return ""
+			}
+			if e.len == nil {
+				return strings.concatenate({"[]", inner})
+			}
+			text := ""
+			#partial switch length in ast.unparen_expr(e.len).derived_expr {
+			case ^ast.Basic_Lit:
+				text = length.tok.text
+			case ^ast.Ident:
+				if entity := find_entity(b.p, b.procedure.file, length.pos.offset); entity >= 0 {
+					text = b.p.semantics.entities[entity].value
+				}
+			}
+			count, ok := strconv.parse_i128(text)
+			return fmt.aprintf("[%d]%s", count, inner) if ok else ""
 		}
 		return ""
 	}
 
-	// Returns the type of elements of a slice or a string, empty after an error.
+	// Returns the type of elements of a slice, a string, an array or a pointer to an array, empty after an error.
 	bind_elements :: proc(b: ^Binder, node: ^ast.Node, type: string) -> string {
 		if type == "" {
 			return ""
 		}
-		element := strings.trim_prefix(memory_type(b.p, type), ELEMENTS)
-		if _, kind := resolve_type(b.p, type); kind != .Slice && kind != .String {
+		array := array_type(b.p, type)
+		element := element_type(b.p, array if array != "" else type)
+		if element == "" {
 			reject(b, node, fmt.aprintf("elements of type `%s` aren't supported yet", type))
 			return ""
 		}
@@ -740,6 +759,47 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return false
 		}
 		return type != ""
+	}
+
+	// The address of the expression is used. The type is its own, returns false after an error.
+	bind_address :: proc(b: ^Binder, node: ^ast.Node, expr: ^ast.Expr, type: string) -> bool {
+		p := b.p
+		operand := ast.unparen_expr(expr)
+		root := operand
+		find_root: for {
+			#partial switch r in root.derived_expr {
+			case ^ast.Selector_Expr:
+				if pointed_type(p, b.procedure.types[r.expr]) != "" {
+					break find_root
+				}
+				root = ast.unparen_expr(r.expr)
+			case ^ast.Index_Expr:
+				if _, kind := resolve_type(p, b.procedure.types[r.expr]); kind != .Array {
+					break find_root
+				}
+				root = ast.unparen_expr(r.expr)
+			case:
+				break find_root
+			}
+		}
+		variable := -1
+		#partial switch r in root.derived_expr {
+		case ^ast.Ident:
+			variable = find_entity(p, b.procedure.file, r.pos.offset)
+		case ^ast.Selector_Expr, ^ast.Deref_Expr, ^ast.Index_Expr:
+		case:
+			reject(b, node, "this address isn't supported yet")
+			return false
+		}
+		if (root != operand || variable not_in p.globals) && !has_size(p, type) {
+			// Different variables or fields could have the same address.
+			reject(b, node, fmt.aprintf("address of a value with type `%s` isn't supported yet", type))
+			return false
+		}
+		if variable >= 0 && variable not_in p.globals && !slice.contains(b.procedure.references[:], variable) {
+			append(&b.procedure.pointed, variable)
+		}
+		return true
 	}
 
 	// Returns an empty type after an error.
@@ -857,14 +917,56 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 		case ^ast.Index_Expr:
 			element := bind_elements(b, e, bind_expr(b, e.expr))
-			return element if bind_index(b, e.index) else ""
+			return element if element != "" && bind_index(b, e.index) else ""
 
 		case ^ast.Slice_Expr:
 			type := bind_expr(b, e.expr)
 			is_valid := bind_elements(b, e, type) != ""
 			is_valid &= bind_index(b, e.low)
 			is_valid &= bind_index(b, e.high)
+			if array := array_type(p, type); is_valid && array != "" {
+				if pointed_type(p, type) == "" && !bind_address(b, e, e.expr, type) {
+					return ""
+				}
+				return strings.concatenate({"[]", element_type(p, array)})
+			}
 			return "" if !is_valid else "string" if type == "untyped string" else type
+
+		case ^ast.Comp_Lit:
+			if e.type == nil || e.tag != nil {
+				reject(b, e, UNSUPPORTED)
+				return ""
+			}
+			type := ""
+			array, is_array := e.type.derived_expr.(^ast.Array_Type)
+			is_counted := false
+			if is_array && array.len != nil {
+				_, is_counted = array.len.derived_expr.(^ast.Unary_Expr) // `[?]T`
+			}
+			if is_counted {
+				if inner := type_text(b, array.elem); inner != "" && array.tag == nil {
+					type = fmt.aprintf("[%d]%s", len(e.elems), inner)
+				}
+			} else {
+				type = type_text(b, e.type)
+			}
+			if _, kind := resolve_type(p, type); kind != .Array {
+				reject(b, e, UNSUPPORTED)
+				return ""
+			}
+			is_valid := true
+			for elem in e.elems {
+				elem := elem
+				if field, is_field := elem.derived_expr.(^ast.Field_Value); is_field {
+					if is_counted {
+						reject(b, field, UNSUPPORTED)
+						return ""
+					}
+					elem = field.value
+				}
+				is_valid &= bind_expr(b, elem) != ""
+			}
+			return type if is_valid else ""
 
 		case ^ast.Unary_Expr:
 			#partial switch e.op.kind {
@@ -877,30 +979,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				if _, is_deref := operand.derived_expr.(^ast.Deref_Expr); is_deref {
 					return strings.concatenate({"^", type})
 				}
-				root := operand
-				for {
-					selector := root.derived_expr.(^ast.Selector_Expr) or_break
-					if pointed_type(p, b.procedure.types[selector.expr]) != "" {
-						break
-					}
-					root = ast.unparen_expr(selector.expr)
-				}
-				variable := -1
-				#partial switch r in root.derived_expr {
-				case ^ast.Ident:
-					variable = find_entity(p, file, r.pos.offset)
-				case ^ast.Selector_Expr, ^ast.Deref_Expr, ^ast.Index_Expr:
-				case:
-					reject(b, e, "this address isn't supported yet")
+				if !bind_address(b, e, operand, type) {
 					return ""
-				}
-				if (root != operand || variable not_in p.globals) && !has_size(p, type) {
-					// Different variables or fields could have the same address.
-					reject(b, e, fmt.aprintf("address of a value with type `%s` isn't supported yet", type))
-					return ""
-				}
-				if variable >= 0 && variable not_in p.globals {
-					append(&b.procedure.pointed, variable)
 				}
 				return strings.concatenate({"^", type})
 			case .Add, .Sub, .Not, .Xor:
@@ -908,7 +988,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				if type == "" {
 					return ""
 				}
-				if _, kind := resolve_type(p, type); kind == .Number || kind == .Boolean {
+				_, kind := resolve_type(p, type)
+				if kind == .Number || kind == .Boolean || kind == .Array && e.op.kind != .Not && is_plain(p, type) {
 					return type
 				}
 			}
@@ -931,7 +1012,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			_, left_kind := resolve_type(p, left)
 			_, right_kind := resolve_type(p, right)
+			are_arrays_plain := (left_kind != .Array || is_plain(p, left)) && (right_kind != .Array || is_plain(p, right))
 			for kind in ([]Type_Kind{left_kind, right_kind}) {
+				if kind == .Array && are_arrays_plain {
+					continue
+				}
 				if kind != .Number && kind != .Boolean && !(is_comparison && kind in COMPARABLE_KINDS) {
 					reject(b, e, fmt.aprintf("operation on types `%s` and `%s` isn't supported yet", left, right))
 					return ""
@@ -939,6 +1024,9 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			if is_comparison {
 				return "bool"
+			}
+			if left_kind == .Array || right_kind == .Array { // the operation is done for each element
+				return left if left_kind == .Array else right
 			}
 			return right if strings.has_prefix(left, "untyped ") else left
 
@@ -956,7 +1044,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			index := find_entity(p, file, ident.pos.offset) if ident != nil else -1
 			if index >= 0 && p.semantics.entities[index].kind == .Builtin && ident.name == "len" && len(e.args) == 1 {
 				type := bind_expr(b, e.args[0])
-				if _, kind := resolve_type(p, type); type != "" && kind != .Slice && kind != .String {
+				if _, kind := resolve_type(p, type); type != "" && kind != .Slice && kind != .String && array_type(p, type) == "" {
 					reject(b, e, fmt.aprintf("`len` of type `%s` isn't supported yet", type))
 					return ""
 				}
@@ -1004,7 +1092,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					continue
 				}
 				if (callee.builtin == .New || callee.builtin == .Make) && i == 0 {
-					result = type_text(arg)
+					result = type_text(b, arg)
 					if result == "" {
 						reject(b, arg, "allocating this type isn't supported yet")
 						ok = false
@@ -1048,6 +1136,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			visible := slice.clone_to_dynamic(b.locals[:])
 			for expr in iterated {
+				expr := expr
+				if unary, is_unary := expr.derived_expr.(^ast.Unary_Expr); is_unary {
+					expr = unary.expr
+				}
 				if ident, is_ident := expr.derived_expr.(^ast.Ident); is_ident {
 					append(&visible, Variable{name = ident.name, entity = -1})
 				}
@@ -1133,7 +1225,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				type := bind_expr(b, lhs)
 				if s.op.kind != .Eq && type != "" {
-					if _, kind := resolve_type(b.p, type); kind != .Number && kind != .Boolean {
+					_, kind := resolve_type(b.p, type)
+					if kind != .Number && kind != .Boolean && !(kind == .Array && is_plain(b.p, type)) {
 						reject(b, s, UNSUPPORTED)
 					}
 				}
@@ -1197,18 +1290,45 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 		case ^ast.Range_Stmt:
 			bind_loop(b, s, s.vals)
-			type := bind_expr(b, s.expr)
-			_, kind := resolve_type(b.p, type)
-			is_supported := s.init == nil && !s.reverse && len(s.vals) <= 1 && kind == .Slice
-			for val in s.vals {
-				_, is_ident := val.derived_expr.(^ast.Ident)
+			names := slice.clone(s.vals)
+			is_supported := s.init == nil && !s.reverse && len(names) < 3
+			is_reference := false
+			for &name, i in names {
+				if unary, is_unary := name.derived_expr.(^ast.Unary_Expr); is_unary && i == 0 {
+					name, is_reference = unary.expr, true
+				}
+				_, is_ident := name.derived_expr.(^ast.Ident)
 				is_supported &&= is_ident
 			}
-			if !is_supported && type != "" {
-				reject(b, s, "only `for x in slice` is supported yet")
+			is_bound := false
+			if low, high, _, is_interval := range_bounds(s.expr); is_interval {
+				low_type, high_type := bind_expr(b, low), bind_expr(b, high)
+				is_bound = low_type != "" && high_type != ""
+				for type in ([]string{low_type, high_type}) {
+					_, kind := resolve_type(b.p, type)
+					is_supported &&= !is_bound || kind == .Number || kind == .Enum
+				}
+			} else {
+				type := bind_expr(b, s.expr)
+				is_bound = type != ""
+				_, kind := resolve_type(b.p, type)
+				array := array_type(b.p, type)
+				is_supported &&= !is_bound || kind == .Slice || array != ""
+				if is_reference && is_supported && is_bound {
+					is_bound = bind_elements(b, s, type) != ""
+					if is_bound && kind == .Array {
+						is_bound = bind_address(b, s, s.expr, type)
+					}
+				}
 			}
-			if is_supported {
-				add_locals(b, s.vals)
+			if !is_supported {
+				reject(b, s, "only `for` through numbers, slices and arrays is supported yet")
+			} else if is_bound {
+				add_locals(b, names)
+				index := range_variable(b.p, b.procedure.file, names[0]) if is_reference else -1
+				if index >= 0 {
+					append(&b.procedure.references, index)
+				}
 			}
 			bind_stmt(b, s.body)
 			resize(&b.locals, visible)

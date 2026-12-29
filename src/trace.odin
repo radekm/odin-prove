@@ -140,6 +140,10 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 					add_names(v, names, value.fields[i], field.type, strings.concatenate({text, ".", field.name}), values)
 				}
 			}
+		case .Array:
+			for element in value.fields {
+				add_names(v, names, element, element_type(v.p, type), strings.concatenate({text, "[_]"}), nil)
+			}
 		case .String, .Slice:
 			if len(value.fields) == 2 {
 				add_name(v, names, value.fields[0].term, {text, true}, values)
@@ -210,7 +214,7 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 			}
 			named[block.pointer] = {}
 			_, kind := resolve_type(v.p, block.type)
-			text := base.text if kind == .Struct else strings.concatenate({base.text, "^"})
+			text := base.text if kind == .Struct || kind == .Array else strings.concatenate({base.text, "^"})
 			if strings.has_prefix(base.text, "&") {
 				text = base.text[1:]
 			}

@@ -1,5 +1,6 @@
 package odin_prove
 
+import "core:strconv"
 import "core:strings"
 
 // Types are handled as text, the way `-export-semantics` writes them: names have no packages.
@@ -13,6 +14,7 @@ Type_Kind :: enum {
 	String,
 	Pointer,
 	Slice,
+	Array, // `[4]int`, also `[..]int`, see `ELEMENTS`
 	Allocator,
 	Struct,
 }
@@ -52,6 +54,10 @@ resolve_type :: proc(p: ^Program, type: string) -> (definition: string, kind: Ty
 			return t, .Pointer
 		case strings.has_prefix(t, "[]"):
 			return t, .Slice
+		case is_elements(t):
+			return t, .Array
+		case strings.has_prefix(t, "[") && '0' <= t[1] && t[1] <= '9':
+			return t, .Array
 		case strings.has_prefix(t, "struct {"):
 			return t, .Struct
 		case strings.has_prefix(t, "enum "):
@@ -113,6 +119,33 @@ struct_fields :: proc(p: ^Program, type: string) -> []Variable {
 	return fields[:]
 }
 
+// The type of elements of an array, a slice or a string, empty for other types.
+element_type :: proc(p: ^Program, type: string) -> string {
+	definition, kind := resolve_type(p, type)
+	#partial switch kind {
+	case .Slice, .Array:
+		return definition[strings.index_byte(definition, ']') + 1:]
+	case .String:
+		return "u8"
+	}
+	return ""
+}
+
+// The type `[4]int` of `[4]int` or `^[4]int`, otherwise empty.
+array_type :: proc(p: ^Program, type: string) -> string {
+	definition, kind := resolve_type(p, type)
+	if kind == .Pointer {
+		definition, kind = resolve_type(p, definition[1:])
+	}
+	return definition if kind == .Array else ""
+}
+
+array_length :: proc(definition: string) -> i128 {
+	length, ok := strconv.parse_i128(definition[1:strings.index_byte(definition, ']')])
+	assert(ok)
+	return length
+}
+
 // The type of `value.name`, where `value` is a structure or a pointer to one. Fields found through `using` don't count.
 field_type :: proc(p: ^Program, value_type, name: string) -> (type: string, ok: bool) {
 	struct_type := value_type
@@ -129,7 +162,10 @@ field_type :: proc(p: ^Program, value_type, name: string) -> (type: string, ok: 
 
 // Whether values of the type surely take some memory.
 has_size :: proc(p: ^Program, type: string) -> bool {
-	_, kind := resolve_type(p, type)
+	definition, kind := resolve_type(p, type)
+	if kind == .Array {
+		return (is_elements(definition) || array_length(definition) > 0) && has_size(p, element_type(p, type))
+	}
 	if kind == .Struct {
 		index, found := p.type_entities[type]
 		return found && p.semantics.entities[index].size > 0
@@ -143,6 +179,8 @@ is_plain :: proc(p: ^Program, type: string) -> bool {
 	#partial switch kind {
 	case .Boolean, .Number, .Enum:
 		return true
+	case .Array:
+		return is_plain(p, element_type(p, type))
 	case .Struct:
 		fields := struct_fields(p, type)
 		for field in fields {
@@ -157,9 +195,6 @@ is_same_type :: proc(p: ^Program, a, b: string, depth := 16) -> bool {
 	if a == b || depth == 0 { // `A :: ^B` and `B :: ^A` never differ
 		return a == b
 	}
-	if is_elements(a) && is_elements(b) {
-		return is_same_type(p, a[len(ELEMENTS):], b[len(ELEMENTS):], depth - 1)
-	}
 	a_definition, a_kind := resolve_type(p, a)
 	b_definition, b_kind := resolve_type(p, b)
 	if a_kind != b_kind {
@@ -172,11 +207,15 @@ is_same_type :: proc(p: ^Program, a, b: string, depth := 16) -> bool {
 		return is_same_type(p, a_definition[1:], b_definition[1:], depth - 1)
 	case .Slice:
 		return is_same_type(p, a_definition[2:], b_definition[2:], depth - 1)
+	case .Array:
+		a_end, b_end := strings.index_byte(a_definition, ']') + 1, strings.index_byte(b_definition, ']') + 1
+		return a_definition[:a_end] == b_definition[:b_end] &&
+		       is_same_type(p, a_definition[a_end:], b_definition[b_end:], depth - 1)
 	}
 	return a_definition == b_definition
 }
 
-// Memory of a slice or a string has a type like `[..]int`, which `resolve_type` doesn't know.
+// Memory of a slice or a string has a type like `[..]int`, it's an array with an unknown length.
 ELEMENTS :: "[..]"
 
 is_elements :: proc(type: string) -> bool {

@@ -90,3 +90,6 @@ at_start :: proc "contextless" () {
 foreign {
 	external :: proc(p: rawptr) ---
 }
+
+arrays :: proc(large: ^[4]int, small: ^[2]int, both: [2]^[2]int) {
+}

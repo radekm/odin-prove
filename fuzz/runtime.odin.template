@@ -47,6 +47,17 @@ page_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: 
 	}
 	posix._exit(45)
 }
+// Local variables whose address is used.
+stack_new :: proc($T: typeid) -> ^T {
+	saved := fail_at
+	fail_at = -1
+	p := new(T, Allocator{page_allocator, rawptr(uintptr(3))})
+	fail_at = saved
+	return p
+}
+stack_free :: proc(p: rawptr) {
+	free(p, Allocator{page_allocator, rawptr(uintptr(3))})
+}
 handler :: proc "c" (sig: posix.Signal, info: ^posix.siginfo_t, ctx: rawptr) {
 	posix._exit(41 if uintptr(info.si_addr) < 4096 else 42)
 }

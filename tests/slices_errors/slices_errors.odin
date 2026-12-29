@@ -247,11 +247,11 @@ pass_freed_field :: proc(a: Allocator) {
 }
 
 pass_unknown_elements :: proc(names: []string, a: Allocator) {
-	look(names[1:]) // UNPROVED: passing an owned slice with unknown elements of type `string`
+	look(names[1:]) // ERROR: but `names[_]` isn't proved to be in live memory
 }
 
 move_unknown_elements :: proc(names: []string, a: Allocator) -> []string {
-	return names // UNPROVED: `names in a` where elements of the owned slice have type `string` and unknown values
+	return names // ERROR: `names in a` needs the same for all its pointers, but `names[_] in a` isn't proved
 }
 
 stored_through_field :: proc(a: Allocator) {
@@ -261,7 +261,7 @@ stored_through_field :: proc(a: Allocator) {
 	}
 	link := &nodes[0].next
 	link^ = &nodes[1]
-	look_at_node(&nodes[1]) // UNPROVED: passing an owned slice with unknown elements of type `Node`
+	look_at_node(&nodes[1])
 }
 
 read_owned_element :: proc(a: Allocator) {
@@ -349,5 +349,23 @@ switch_range_after_delete :: proc(s: string, a: Allocator) {
 	delete(s, a)
 	switch "x" {
 	case "a" ..= s: // ERROR: `s` isn't proved to be in live memory
+	}
+}
+
+switch_from_deleted :: proc(s: string, a: Allocator) {
+	delete(s, a)
+	switch "x" {
+	case s ..= "z": // ERROR: `s` isn't proved to be in live memory
+	}
+}
+
+// The slice can be `nil` even here.
+loop_without_size :: proc(xs: []Empty, n: ^int, a: Allocator) {
+	for _ in xs {
+		if xs == nil {
+			free(n, a)
+		}
+		n^ = 1 // ERROR: `n^` isn't proved to be in live memory
+		break
 	}
 }

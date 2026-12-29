@@ -177,10 +177,12 @@ Tracing changes neither the result nor the queries.
 ## Supported code
 
 - Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition
-  or `for x in slice` (also with `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, blocks and calls.
-  Constants, types and nested procedures can be declared too.
+  or through numbers, slices and arrays: `for i in 0 ..< n`, `for x, i in xs`, `for &x in xs` (also with
+  `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, blocks and calls. Constants, types and nested procedures
+  can be declared too.
 - Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, `xs[i]`,
   `&xs[i]`, `xs[i:j]`, `len(xs)`, arithmetic, comparisons and calls. A slice literal can be only an argument of a call.
+  Literals of fixed arrays must have a type, such as `[2]int{1, 2}`.
 - Global variables of the checked package whose values contain no calls.
 - Allocators must be passed explicitly: `new(T, a)`, `make([]T, n, a)` and `delete(xs, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
@@ -190,13 +192,15 @@ Tracing changes neither the result nor the queries.
 
 ## What isn't verified yet
 
-- Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators and structures.
-  Memory which contains other types, such as maps or `any`, can't be passed as a
+- Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators, fixed arrays and
+  structures. Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
 - Structures with more than 16 fields are supported, but their fields aren't known to be zero after `new` or a declaration
   without a value.
-- Fixed arrays, dynamic arrays and maps, `for i in 0 ..< n`, `for x, i in xs` and `for &x in xs`.
-- Addresses of variables and fields and elements of slices whose size may be zero.
+- Dynamic arrays, maps, enumerated arrays `[Enum]T`, literals of structures, loops through strings and `#reverse for`.
+- Fields of arrays such as `v.x` or `v.xy`, comparisons of arrays which contain pointers or strings.
+- Addresses of variables and fields and elements of slices and arrays whose size may be zero.
+- Ownership of single elements: a pointer to an owned block which was read from an array can't be used or freed.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
 - Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works
@@ -205,7 +209,7 @@ Tracing changes neither the result nor the queries.
 - Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and live n from first`.
   A loop therefore can't go through a list and store pointers to it or remove its nodes.
 - Borrowing from a slice literal, such as `find_name({"a", "b"})` with `ensures live return`.
-- Passing an owned slice as a live parameter or making it `in a`, when nothing is known about its
+- Passing an owned slice or array as a live parameter or making it `in a`, when nothing is known about its
   [elements](proofs.md#pointers-in-elements) and they can contain pointers.
 - Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
 - Contracts which can hold only after more than 16 predicates are unfolded, see

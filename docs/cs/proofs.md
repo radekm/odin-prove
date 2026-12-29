@@ -330,6 +330,7 @@ vrátí například `strings.clone`.
 - Za `xs[i]` ověřovač předpokládá, že `i` je v mezích, protože program by jinak skončil. Index, který je mimo meze vždy, je
   chyba.
 - `xs[i:j]` paměť nečte, takže `xs` tam živý být nemusí.
+- `for &x in xs` je totéž jako použití `&xs[i]`: `x` je živé, dokud je živý `xs`.
 - Porovnání dvou řetězců, i pomocí `switch`, oba čte, takže musí být živé. Porovnání s `""` nečte nic.
 
 ### Ukazatele v prvcích
@@ -362,6 +363,53 @@ proc split:
         invariant parts in a
 ```
 
+### Pole pevné délky
+
+```
+Buffer :: struct {
+	bytes: [64]u8,
+	used:  int,
+}
+
+add :: proc(buffer: ^Buffer, bytes: []u8) {
+	for byte in bytes {
+		if buffer.used < len(buffer.bytes) {
+			buffer.bytes[buffer.used] = byte
+			buffer.used += 1
+		}
+	}
+}
+
+use_buffer :: proc(a: Allocator) {
+	buffer: Buffer
+	add(&buffer, {1, 2})
+	add(&buffer, buffer.bytes[:buffer.used])
+}
+```
+
+```
+proc add:
+
+proc use_buffer:
+```
+
+Pole `[4]T` je součástí proměnné, struktury nebo bloku, ve kterém leží, a platí pro něj totéž co pro prvky a části řezů:
+
+- `xs[i]`, `&xs[i]` a `xs[:]` jsou živé, dokud je živý ten celek. Nejde je uvolnit ani předat přes `owns`, ani kdyby šlo
+  o stejný ukazatel, jaký vrátilo `new`.
+- `p[:]` pro `p: ^[4]T` se počítá jako přístup do `p`, stejně jako adresa pole struktury, takže `p` nesmí být `nil`.
+- Když se z lokálního pole vytvoří řez, používá se tím jeho adresa, takže je to
+  [proměnná v paměti](#adresy-proměnných): po zániku proměnné už část použít nejde.
+- Ověřovač si pamatuje jen to, které ukazatele se do pole uložily, ne na který index. Pole deklarované bez hodnoty nebo
+  vytvořené přes `new` obsahuje `nil`. Po `owns` se o [ukazatelích v prvcích](#ukazatele-v-prvcích) neví nic.
+- Statická data, například řetězcové literály, jde ukládat i v cyklu. Když cyklus ukládá jiné ukazatele, neví se za ním
+  o prvcích nic.
+- `for x in xs` pole nekopíruje. Každá iterace čte prvek z původní paměti, takže musí zůstat živá a změny z předchozích
+  iterací jsou vidět.
+
+Kontrakty prvky zmiňovat nemohou. Pole v parametru smí obsahovat jen ukazatele, které volající drží
+[živé](#živé-parametry).
+
 ## Globální proměnné
 
 Globální proměnnou může změnit kterákoliv procedura, takže si ověřovač její hodnotu nepamatuje. Kontrolovat je potřeba
@@ -380,7 +428,7 @@ z globálních proměnných nejde uložit do paměti, která je `in a`, s výjim
 ## Cykly
 
 Cyklus se označí labelem, nebo pořadím v proceduře od 1. Vnořené procedury se počítají zvlášť. Invariant platí před
-každým vyhodnocením podmínky. Smí používat lokální proměnné, které jsou tam vidět, ale ne proměnnou z `for x in xs`.
+každým vyhodnocením podmínky. Smí používat lokální proměnné, které jsou tam vidět, ale ne proměnné z `for x, i in xs`.
 
 Podmínka a tělo cyklu smí používat jen paměť, kterou vlastní invarianty, nebo kterou si
 [vypůjčí](#vlastněná-paměť-v-cyklu). Ostatní vlastnictví se vrátí až za cyklem.

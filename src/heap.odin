@@ -10,9 +10,15 @@ import "core:strings"
 // crashed, or there is nothing more to verify on it.
 
 OPAQUE :: Term(-1)
+ARRAY :: Term(-2) // `term` of arrays
 
 // `term` is used for booleans, numbers, enumerations, allocators and pointers. Structures have `fields` instead,
 // strings and slices have two: a pointer and a length. Nothing is known about other values and their `term` is `OPAQUE`.
+//
+// Values of elements of arrays aren't tracked. Each pointer in an element of an array is `nil`, refers to static data, or
+// it's the same as in one of `fields`. When these can be any pointers, `fields` have a value made of new symbols.
+// Everything proved about it holds for all elements, so nothing may be assumed about these symbols, and reading an element
+// must return other ones.
 Value :: struct {
 	term:   Term,
 	fields: []Value, // never changed in place
@@ -39,25 +45,21 @@ Chunk :: struct {
 	value:     Value,
 	split:     []int, // fields which were taken out, they are in their own blocks or lost
 
-	// block with elements of a slice, they have no `value`
-	knows_elements: bool, // each pointer in an element is `nil` or it's in the same field of one of `elements`
-	elements:       []Value,
-
 	// predicate
 	predicate: ^Predicate,
 	args:      []Value,
 }
 
-// `&base.field` was used. Blocks are split only on fields from here. It's also used for `&base[i]` and `base[i:j]`, their
-// pointers are new symbols. A part never has the same pointer as the whole slice, even when it's known to start there,
-// because an empty part can be used and described by contracts after the memory is freed. Slices with the same pointer
-// therefore have the same length too.
+// `&base.field` was used. Blocks are split only on fields from here. It's also used for `&base[i]` and `base[i:j]`, where
+// `base` is a slice or an array. Their pointers are new symbols. A part never has the same pointer as the whole slice, even
+// when it's known to start there, because an empty part can be used and described by contracts after the memory is freed.
+// Slices with the same pointer therefore have the same length too.
 Field_Address :: struct {
 	pointer:     Term,
-	type:        string, // of the field, see `memory_type` for parts of slices
+	type:        string, // of the field, see `memory_type` for parts
 	base:        Term,
 	struct_type: string, // likewise
-	field:       int, // -1 for elements and parts of slices
+	field:       int, // -1 for elements and parts
 	text:        string, // for them, how it was written
 }
 
@@ -90,10 +92,11 @@ Loan :: struct {
 }
 
 Local :: struct {
-	entity:    int,
-	value:     Value, // unless its address is used, then the value is in a block
-	pointer:   Term, // of the block, otherwise `OPAQUE`
-	has_ended: bool, // the block doesn't exist anymore
+	entity:       int,
+	value:        Value, // unless its address is used, then the value is in a block
+	pointer:      Term, // of the block, otherwise `OPAQUE`
+	has_ended:    bool, // the block doesn't exist anymore
+	is_reference: bool, // `x` in `for &x in xs`, it's another name for the memory of `pointer`
 }
 
 Global :: struct {
@@ -363,6 +366,13 @@ make_value :: proc(v: ^Verifier, type: string, is_zero := false) -> Value {
 			value.fields[i] = make_value(v, field.type, is_zero)
 		}
 		return value
+	case .Array:
+		value := Value{term = ARRAY}
+		if element := element_type(v.p, type); !is_zero && !is_plain(v.p, element) {
+			value.fields = make([]Value, 1)
+			value.fields[0] = make_value(v, element)
+		}
+		return value
 	case .String, .Slice:
 		value := Value{OPAQUE, make([]Value, 2)}
 		for &field in value.fields {
@@ -372,6 +382,27 @@ make_value :: proc(v: ^Verifier, type: string, is_zero := false) -> Value {
 	case .Unknown:
 	}
 	return {term = OPAQUE}
+}
+
+// Goes through `fields` inside of the value. After an element of an array there can be several results or none, see `Value`.
+inner_values :: proc(value: Value, fields: []Place_Field) -> (values: []Value, is_element: bool) {
+	values = make([]Value, 1)
+	values[0] = value
+	for field in fields {
+		inner: [dynamic]Value
+		for outer in values {
+			if field.index >= 0 {
+				append(&inner, outer.fields[field.index] if field.index < len(outer.fields) else Value{term = OPAQUE})
+			} else if outer.term == ARRAY {
+				append(&inner, ..outer.fields)
+			} else {
+				append(&inner, Value{term = OPAQUE})
+			}
+		}
+		values = inner[:]
+		is_element ||= field.index < 0
+	}
+	return
 }
 
 // The pointer in a pointer, a string or a slice.
@@ -388,7 +419,7 @@ is_empty :: proc(v: ^Verifier, value: Value) -> Term {
 // Nothing is assumed for elements without a size, `make` returns `nil` with the wanted length for them.
 assume_nil_is_empty :: proc(v: ^Verifier, value: Value, type: string) {
 	memory := memory_type(v.p, type)
-	if len(value.fields) == 2 && is_elements(memory) && has_size(v.p, memory[len(ELEMENTS):]) {
+	if len(value.fields) == 2 && is_elements(memory) && has_size(v.p, memory) {
 		assume(v, make_or(v.solver, make_not(v.solver, is_null(v, data_pointer(value))), is_empty(v, value)))
 	}
 }
@@ -404,10 +435,8 @@ memory_type :: proc(p: ^Program, type: string) -> string {
 	#partial switch kind {
 	case .Pointer:
 		return definition[1:]
-	case .String:
-		return ELEMENTS + "u8"
-	case .Slice:
-		return strings.concatenate({ELEMENTS, definition[2:]})
+	case .String, .Slice:
+		return strings.concatenate({ELEMENTS, element_type(p, type)})
 	}
 	return ""
 }
@@ -417,8 +446,11 @@ pointed_type :: proc(p: ^Program, type: string) -> string {
 	return definition[1:] if kind == .Pointer else ""
 }
 
-// The whole slice which owns the block, with an unknown length.
-owned_slice :: proc(v: ^Verifier, block: Chunk) -> (value: Value, type: string) {
+// A pointer to the block, or a slice of it with an unknown length.
+pointer_to_block :: proc(v: ^Verifier, block: Chunk) -> (value: Value, type: string) {
+	if !is_elements(block.type) {
+		return {term = block.pointer}, strings.concatenate({"^", block.type})
+	}
 	type = strings.concatenate({"[]", block.type[len(ELEMENTS):]})
 	value = make_value(v, type)
 	value.fields[0].term = block.pointer
@@ -426,6 +458,9 @@ owned_slice :: proc(v: ^Verifier, block: Chunk) -> (value: Value, type: string) 
 }
 
 proves_same :: proc(v: ^Verifier, a, b: Value) -> bool {
+	if a.term == ARRAY || b.term == ARRAY { // assertions can't read elements, so numbers there don't matter
+		return a.term == b.term && len(a.fields) == len(b.fields) && raw_data(a.fields) == raw_data(b.fields)
+	}
 	if len(a.fields) > 0 && len(a.fields) == len(b.fields) {
 		for field, i in a.fields {
 			proves_same(v, field, b.fields[i]) or_return
@@ -435,11 +470,22 @@ proves_same :: proc(v: ^Verifier, a, b: Value) -> bool {
 	return a.term != OPAQUE && b.term != OPAQUE && proves(v, make_equal(v.solver, a.term, b.term))
 }
 
-// Whether pointers, allocators and values of unknown types are the same, except for the fields in `split`.
+// Whether pointers, allocators and values of unknown types are the same, except for the fields in `split`. For arrays it's
+// enough when everything known about elements of `a` is true for `b` too.
 proves_same_pointers :: proc(v: ^Verifier, a, b: Value, type: string, split: []int = nil) -> bool {
 	#partial switch _, kind := resolve_type(v.p, type); kind {
 	case .Boolean, .Number, .Enum:
 		return true
+	case .Array:
+		elements: for element in b.fields {
+			for other in a.fields {
+				if proves_same_pointers(v, other, element, element_type(v.p, type)) {
+					continue elements
+				}
+			}
+			return false
+		}
+		return a.term == ARRAY && b.term == ARRAY
 	case .Struct:
 		fields := struct_fields(v.p, type)
 		if len(a.fields) != len(fields) || len(b.fields) != len(fields) {
@@ -837,6 +883,10 @@ add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, po
 				add_shared(v, value.fields[i], field.type, allocator, pos)
 			}
 		}
+	case .Array:
+		for element in value.fields {
+			add_shared(v, element, element_type(v.p, type), allocator, pos)
+		}
 	}
 }
 
@@ -857,6 +907,11 @@ check_shared :: proc(
 			}
 			return true
 		}
+	case .Array:
+		for element in value.fields {
+			check_shared(v, element, element_type(v.p, type), allocator, pos, purpose) or_return
+		}
+		return true
 	case .Pointer, .String, .Slice:
 		pointer := data_pointer(value)
 		if pointer == OPAQUE {
@@ -868,9 +923,10 @@ check_shared :: proc(
 		index := find_block(v, pointer, memory_type(v.p, type))
 		wanted := describe_chunk(v, {kind = .Shared, pointer = pointer, allocator = allocator})
 		if index < 0 {
-			if slice_index := find_owned_slice(v, pointer, memory_type(v.p, type)); slice_index >= 0 {
-				base, base_type := owned_slice(v, v.chunks[slice_index])
-				base_purpose := fmt.aprintf("`%s` needs the same for the whole slice", wanted)
+			if array_index, _ := find_owned_array(v, pointer, memory_type(v.p, type)); array_index >= 0 {
+				base, base_type := pointer_to_block(v, v.chunks[array_index])
+				what := "slice" if is_elements(v.chunks[array_index].type) else "array"
+				base_purpose := fmt.aprintf("`%s` needs the same for the whole %s", wanted, what)
 				return check_shared(v, base, base_type, allocator, pos, base_purpose)
 			}
 		}
@@ -896,20 +952,9 @@ check_shared :: proc(
 				}
 			}
 		}
-		if kind == .Slice && !block.knows_elements && !is_plain(v.p, block.type[len(ELEMENTS):]) {
-			stop_unsupported(v, pos, "`%s` where elements of the owned slice have type `%s` and unknown values", wanted,
-			                 block.type[len(ELEMENTS):])
-			return
-		}
 		lose_chunk(v, index, fmt.aprintf("only `%s` is left", wanted))
 		add_shared(v, value, type, allocator, pos) // first, because blocks can point to each other
 		inner_purpose := fmt.aprintf("`%s` needs the same for all its pointers", wanted)
-		if kind != .Pointer {
-			for element in block.elements {
-				check_shared(v, element, block.type[len(ELEMENTS):], allocator, pos, inner_purpose) or_return
-			}
-			return true
-		}
 		return check_shared(v, block.value, block.type, allocator, pos, inner_purpose)
 	case .Unknown:
 	}
@@ -956,6 +1001,10 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 		case .Nil, .Boolean, .Number, .Enum, .Allocator:
 		case .Pointer, .String, .Slice, .Unknown:
 			append(live, candidate)
+		case .Array:
+			if !is_plain(p, candidate.type) {
+				append(live, candidate)
+			}
 		case .Struct:
 			for field in struct_fields(p, candidate.type) {
 				steps := slice.clone_to_dynamic(candidate.steps)
@@ -1026,7 +1075,7 @@ check_live :: proc(
 		loan.reach = join_reach(loan.reach, {chunks = {chunk.id}})
 	}
 
-	definition, kind := resolve_type(v.p, type)
+	_, kind := resolve_type(v.p, type)
 	switch kind {
 	case .Nil, .Boolean, .Number, .Enum, .Allocator:
 		return true
@@ -1038,6 +1087,11 @@ check_live :: proc(
 			}
 			return true
 		}
+	case .Array:
+		for element in value.fields {
+			check_live(v, visited, element, element_type(v.p, type), pos, purpose) or_return
+		}
+		return true
 	case .Pointer, .String, .Slice:
 		pointer := data_pointer(value)
 		if pointer == OPAQUE {
@@ -1075,9 +1129,14 @@ check_live :: proc(
 			if proves_no_memory(v, value) || add_shared_reach(v, visited, pointer) {
 				return true
 			}
-			if slice_index := find_owned_slice(v, pointer, memory_type(v.p, type)); slice_index >= 0 {
-				base, base_type := owned_slice(v, v.chunks[slice_index])
-				return check_live(v, visited, base, base_type, pos, purpose)
+			if array_index, fields := find_owned_array(v, pointer, memory_type(v.p, type)); array_index >= 0 {
+				append(&visited.pointers, pointer)
+				add_owned_reach(v, visited, v.chunks[array_index])
+				values, _ := inner_values(v.chunks[array_index].value, fields)
+				for contents in values { // other fields of the elements can't be reached through the pointer
+					check_live(v, visited, contents, memory_type(v.p, type), pos, purpose) or_return
+				}
+				return true
 			}
 			fail(v, pos, "%s, but `%s` isn't proved to be in live memory%s", purpose, describe_term(v, pointer),
 			     explain_missing(v, .Block, pointer))
@@ -1085,17 +1144,6 @@ check_live :: proc(
 		}
 		append(&visited.pointers, pointer)
 		add_owned_reach(v, visited, v.chunks[index])
-		if kind != .Pointer {
-			block := v.chunks[index]
-			if kind == .Slice && !block.knows_elements && !is_plain(v.p, definition[2:]) {
-				stop_unsupported(v, pos, "passing an owned slice with unknown elements of type `%s`", definition[2:])
-				return
-			}
-			for element in block.elements {
-				check_live(v, visited, element, definition[2:], pos, purpose) or_return
-			}
-			return true
-		}
 		contents, contents_type := v.chunks[index].value, v.chunks[index].type
 		contents = forget_numbers(v, contents, contents_type)
 		v.chunks[index].value = contents // a copy must be passed on, because chunks can move
@@ -1204,6 +1252,8 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 			return true
 		case .Unknown:
 			return false
+		case .Array:
+			return is_plain(p, type)
 		case .Pointer, .String, .Slice, .Struct:
 		}
 		for assertion, i in known {
@@ -1493,7 +1543,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		block.value = make_value(v, block.type)
 		if block.is_unnamed {
 			for local in v.locals {
-				is_in_memory := local.pointer != OPAQUE && !local.has_ended
+				is_in_memory := local.pointer != OPAQUE && !local.is_reference && !local.has_ended
 				if is_in_memory && proves(v, make_equal(v.solver, local.pointer, block.pointer)) {
 					block.allocator, block.is_unnamed = v.stack, false
 					break
@@ -1769,13 +1819,13 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 				continue search
 			}
 		}
-		is_in_slice := false
+		is_in_array := false
 		for address in v.addresses {
 			if !is_same_type(v.p, address.type, type) || !proves(v, make_equal(v.solver, address.pointer, pointer)) {
 				continue
 			}
-			if address.field < 0 { // slices can't be split
-				is_in_slice = true
+			if address.field < 0 { // arrays can't be split
+				is_in_array = true
 				continue
 			}
 			index := find_block(v, address.base, address.struct_type, can_split, is_whole = false)
@@ -1807,7 +1857,7 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 			}
 			continue search
 		}
-		if find_shared(v, pointer) >= 0 || !can_split || is_in_slice {
+		if find_shared(v, pointer) >= 0 || !can_split || is_in_array {
 			break
 		}
 
@@ -1832,14 +1882,14 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 	return -1
 }
 
-// Returns an index to `chunks` of an owned slice when the pointer is known to be inside of it or at its start, otherwise -1.
-// Unfolds predicates.
-find_owned_slice :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
+// Returns an index to `chunks` of owned memory with elements when the pointer is known to be inside of it or at its start,
+// otherwise -1. `fields` lead from there to the pointer. Unfolds predicates.
+find_owned_array :: proc(v: ^Verifier, pointer: Term, type: string) -> (index: int, fields: []Place_Field) {
 	pointer, type := pointer, type
 	search: for {
-		if is_elements(type) {
-			if index := find_block(v, pointer, type, can_split = false); index >= 0 {
-				return index
+		if _, kind := resolve_type(v.p, type); kind == .Array {
+			if index = find_block(v, pointer, type, can_split = false); index >= 0 {
+				return
 			}
 		}
 		for address in v.addresses {
@@ -1847,17 +1897,21 @@ find_owned_slice :: proc(v: ^Verifier, pointer: Term, type: string) -> int {
 				continue
 			}
 			if proves(v, FALSE) { // all pointers are the same, so it could go on forever
-				return -1
+				return -1, nil
+			}
+			if !is_elements(address.type) { // a part has the same elements
+				step := []Place_Field{{address.field, address.type}}
+				fields = slice.concatenate([][]Place_Field{step, fields})
 			}
 			pointer, type = address.base, address.struct_type
 			continue search
 		}
-		return -1
+		return -1, nil
 	}
 }
 
-// Returns where pointers read from the owned slice are, if all of them are in shared memory.
-elements_region :: proc(v: ^Verifier, block: Chunk) -> (region: Term, ok: bool) {
+// Returns where pointers in the values are, if all of them are in shared memory.
+shared_region :: proc(v: ^Verifier, values: []Value, type: string) -> (region: Term, ok: bool) {
 	add_pointers :: proc(v: ^Verifier, reach: ^Reach, value: Value, type: string) -> bool {
 		switch _, kind := resolve_type(v.p, type); kind {
 		case .Nil, .Boolean, .Number, .Enum, .Allocator:
@@ -1868,6 +1922,11 @@ elements_region :: proc(v: ^Verifier, block: Chunk) -> (region: Term, ok: bool) 
 				add_pointers(v, reach, value.fields[i] if i < len(value.fields) else {term = OPAQUE}, field.type) or_return
 			}
 			return len(fields) > 0
+		case .Array:
+			for element in value.fields {
+				add_pointers(v, reach, element, element_type(v.p, type)) or_return
+			}
+			return value.term == ARRAY
 		case .Pointer, .String, .Slice:
 			pointer := data_pointer(value)
 			if pointer == OPAQUE {
@@ -1885,12 +1944,9 @@ elements_region :: proc(v: ^Verifier, block: Chunk) -> (region: Term, ok: bool) 
 		}
 		return false
 	}
-	if !block.knows_elements {
-		return
-	}
 	reach: Reach
-	for element in block.elements {
-		add_pointers(v, &reach, element, block.type[len(ELEMENTS):]) or_return
+	for value in values {
+		add_pointers(v, &reach, value, type) or_return
 	}
 	return region_of(v, reach), true
 }
@@ -2058,12 +2114,12 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 	args := make([]string, len(chunk.args))
 	for arg, i in chunk.args {
 		args[i] = "?"
-		if _, kind := resolve_type(v.p, chunk.predicate.params[i].type); kind != .Struct {
+		if _, kind := resolve_type(v.p, chunk.predicate.params[i].type); kind != .Struct && kind != .Array {
 			args[i] = describe_term(v, data_pointer(arg))
 			continue
 		}
 		#reverse for local in v.locals {
-			if raw_data(local.value.fields) == raw_data(arg.fields) {
+			if len(arg.fields) > 0 && raw_data(local.value.fields) == raw_data(arg.fields) {
 				args[i] = v.p.semantics.entities[local.entity].name
 				break
 			}
@@ -2088,14 +2144,24 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 		return "nil"
 	}
 	// Returns steps from the value to the term.
-	find_steps :: proc(v: ^Verifier, value: Value, type: string, term: Term) -> (steps: string, ok: bool) {
+	find_steps :: proc(
+		v: ^Verifier, value: Value, type: string, term: Term, in_arrays := true,
+	) -> (steps: string, ok: bool) {
 		_, kind := resolve_type(v.p, type)
+		if kind == .Array {
+			for element in value.fields if in_arrays else nil {
+				if inner, found := find_steps(v, element, element_type(v.p, type), term); found {
+					return strings.concatenate({"[_]", inner}), true
+				}
+			}
+			return
+		}
 		if kind != .Struct {
 			return "", data_pointer(value) == term
 		}
 		for field, i in struct_fields(v.p, type) {
 			if i < len(value.fields) {
-				if inner, found := find_steps(v, value.fields[i], field.type, term); found {
+				if inner, found := find_steps(v, value.fields[i], field.type, term, in_arrays); found {
 					return strings.concatenate({".", field.name, inner}), true
 				}
 			}
@@ -2112,10 +2178,12 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 			return strings.concatenate({"&", v.p.semantics.entities[global.entity].name})
 		}
 	}
-	#reverse for local in v.locals {
-		entity := v.p.semantics.entities[local.entity]
-		if steps, found := find_steps(v, local.value, v.p.semantics.types[entity.type], term); found {
-			return strings.concatenate({entity.name, steps})
+	for in_arrays in ([]bool{false, true}) { // names of elements say less
+		#reverse for local in v.locals {
+			entity := v.p.semantics.entities[local.entity]
+			if steps, found := find_steps(v, local.value, v.p.semantics.types[entity.type], term, in_arrays); found {
+				return strings.concatenate({entity.name, steps})
+			}
 		}
 	}
 	for address in v.addresses {

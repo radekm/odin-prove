@@ -1,0 +1,88 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc month_name:
+    ensures live return
+
+proc weekend:
+    ensures live return
+
+proc sum_primes:
+
+proc change_globals:
+
+proc vectors:
+
+proc literals:
+
+proc set_all:
+
+proc fill_local:
+
+proc last:
+    ensures live return from xs
+
+proc sum_pointed:
+
+proc pointed_local:
+
+proc add_bytes:
+
+proc use_buffer:
+
+proc allocate_arrays:
+    loop 1:
+        invariant live pairs from pairs
+    loop 2:
+        invariant live pairs from pairs
+
+proc by_value:
+
+proc copies:
+
+proc first_name:
+    ensures live return from names
+
+proc pass_names:
+
+proc store_static_names:
+
+proc total_length:
+
+proc build_tree:
+    ensures return in a
+    loop 1:
+        invariant n in a
+    loop 2:
+        invariant n in a
+
+proc count_nodes:
+
+proc use_tree:
+    borrows arena(a)
+
+proc borrowed_child:
+
+proc find_child:
+    ensures live return from n
+
+proc intervals:
+
+proc free_in_loop:
+    requires nodes(n, a)
+    loop 1:
+        invariant nodes(n, a)
+
+proc indices:
+
+proc change_nodes:
+    requires nodes in a
+
+proc owned_elements:
+    requires owns xs from a
+    loop 1:
+        invariant live xs from xs
+
+proc unrolled:
+
+proc only_indices:

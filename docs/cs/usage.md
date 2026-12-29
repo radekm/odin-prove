@@ -173,10 +173,12 @@ Výpis nemění výsledek ani dotazy.
 ## Podporovaný kód
 
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo
-  `for x in slice` (i s `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde
-  i konstanty, typy a vnořené procedury.
+  přes čísla, řezy a pole: `for i in 0 ..< n`, `for x, i in xs`, `for &x in xs`
+  (i s `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde i konstanty, typy
+  a vnořené procedury.
 - Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, `xs[i]`, `&xs[i]`,
   `xs[i:j]`, `len(xs)`, aritmetika, porovnání a volání. Literál řezu smí být jen argumentem volání.
+  Literál pole pevné délky musí mít typ, například `[2]int{1, 2}`.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují volání.
 - Alokátor se musí předat výslovně: `new(T, a)`, `make([]T, n, a)` a `delete(xs, a)`, ne `new(T)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `make`
@@ -185,13 +187,15 @@ Výpis nemění výsledek ani dotazy.
 
 ## Co se zatím neověřuje
 
-- Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor a struktura. Paměť, která obsahuje
+- Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor, pole pevné délky a struktura. Paměť, která obsahuje
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
 - Struktury s více než 16 poli jsou podporované, ale po `new` nebo deklaraci bez hodnoty se neví, že jsou jejich pole
   nulová.
-- Pole pevné délky, dynamická pole a mapy, `for i in 0 ..< n`, `for x, i in xs` a `for &x in xs`.
-- Adresy proměnných a polí struktur a prvky řezů, které mohou mít nulovou velikost.
+- Dynamická pole, mapy, pole indexovaná výčtem `[Enum]T`, literály struktur, cykly přes řetězce a `#reverse for`.
+- Složky polí jako `v.x` nebo `v.xy` a porovnání polí, která obsahují ukazatele nebo řetězce.
+- Adresy proměnných a polí struktur a prvky řezů a polí, které mohou mít nulovou velikost.
+- Vlastnictví jednotlivých prvků: ukazatel na vlastněný blok přečtený z pole nejde použít ani uvolnit.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
 - Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)`. `live` v `ensures`
@@ -201,7 +205,7 @@ Výpis nemění výsledek ani dotazy.
 - Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and live n from first`. Cyklus
   proto nemůže seznam procházet a zároveň do něj ukládat ukazatele nebo z něj uzly vyjímat.
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.
-- Předání vlastněného řezu, o jehož [prvcích](proofs.md#ukazatele-v-prvcích) se nic neví a mohou obsahovat ukazatele, jako
+- Předání vlastněného řezu nebo pole, o jehož [prvcích](proofs.md#ukazatele-v-prvcích) se nic neví a mohou obsahovat ukazatele, jako
   živého parametru a jeho převod na `in a`.
 - Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
 - Kontrakty, které mohou platit až po rozbalení více než 16 predikátů, viz

@@ -338,6 +338,7 @@ for strings, which are returned for example by `strings.clone`.
 - After `xs[i]` the verifier assumes that `i` is in bounds, because the program would end otherwise. An index which is always
   out of bounds is an error.
 - `xs[i:j]` doesn't read memory, so `xs` doesn't have to be live there.
+- `for &x in xs` is the same as using `&xs[i]`: `x` is live as long as `xs` is.
 - Comparing two strings, also by `switch`, reads both of them, so they must be live. A comparison with `""` reads nothing.
 
 ### Pointers in elements
@@ -370,6 +371,54 @@ proc split:
         invariant parts in a
 ```
 
+### Fixed arrays
+
+```
+Buffer :: struct {
+	bytes: [64]u8,
+	used:  int,
+}
+
+add :: proc(buffer: ^Buffer, bytes: []u8) {
+	for byte in bytes {
+		if buffer.used < len(buffer.bytes) {
+			buffer.bytes[buffer.used] = byte
+			buffer.used += 1
+		}
+	}
+}
+
+use_buffer :: proc(a: Allocator) {
+	buffer: Buffer
+	add(&buffer, {1, 2})
+	add(&buffer, buffer.bytes[:buffer.used])
+}
+```
+
+```
+proc add:
+
+proc use_buffer:
+```
+
+An array `[4]T` is a part of the variable, the structure or the block in which it is, and what was written about elements
+and parts of slices holds for it too:
+
+- `xs[i]`, `&xs[i]` and `xs[:]` are live as long as that whole is. They can't be freed or passed through `owns`, not even
+  when the pointer is known to be the same as the one from `new`.
+- `p[:]` with `p: ^[4]T` counts as an access to `p`, like the address of a field, so `p` can't be `nil`.
+- When a local array is sliced, its address is used, so it's [a variable in memory](#addresses-of-variables): the part
+  can't be used after the variable ends.
+- The verifier remembers only which pointers were stored to the array, not to which index. An array declared without a value
+  or made by `new` contains `nil`. After `owns` nothing is known about [pointers in elements](#pointers-in-elements).
+- Static data, such as string literals, can be stored even in a loop. When a loop stores other pointers, nothing is known
+  about elements after it.
+- `for x in xs` doesn't copy the array. Each iteration reads the element from the original memory, so it must stay live and
+  changes made by previous iterations are visible.
+
+Contracts can't mention elements. An array in a parameter can contain only pointers which the caller keeps
+[live](#live-parameters).
+
 ## Global variables
 
 Any procedure can change a global variable, so the verifier doesn't remember its value. Checks should use a local copy:
@@ -389,7 +438,7 @@ variables can't be stored to memory which is `in a`, except for strings.
 
 A loop is identified by its label or by its order in the procedure, starting from 1. Nested procedures are counted
 separately. An invariant holds before each evaluation of the condition. It can use local variables visible there, but not
-the variable of `for x in xs`.
+variables of `for x, i in xs`.
 
 The condition and the body of a loop can use only memory which the invariants own or
 [borrow](#owned-memory-in-a-loop). Everything else owned before the loop is available again after it.
@@ -404,6 +453,9 @@ slice up to the old length, possibly behind its end. That's why it's an error to
 loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
 through pointers. The same is true when the address of `xs` is used or when `xs` is a global variable which something in
 the package changes. Otherwise iterate over a copy: `xs := p.xs`.
+
+In `for i in low ..< high` `low` is evaluated once and `high` before each iteration, after the invariants. So `high` can
+use only the same memory as the body. With `..=` it isn't evaluated again after the last iteration.
 
 [Variables whose address is used](#addresses-of-variables) can be used in a loop without an invariant, unless invariants
 own them. Each iteration must keep their ownership. When the loop changes pointers in such a variable, invariants must

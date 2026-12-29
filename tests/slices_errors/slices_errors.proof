@@ -151,3 +151,11 @@ proc switch_after_delete:
 
 proc switch_range_after_delete:
     requires owns s from a
+
+proc loop_without_size:
+    requires owns n from a
+    loop 1:
+        invariant owns n from a
+
+proc switch_from_deleted:
+    requires owns s from a

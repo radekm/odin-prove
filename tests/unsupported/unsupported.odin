@@ -17,8 +17,11 @@ Overlapping :: struct #raw_union {
 	b: int,
 }
 
+Empty :: struct {}
+
 Pair :: struct {
-	a, b: int,
+	a, b:  int,
+	empty: Empty,
 }
 
 global: ^Node
@@ -46,11 +49,12 @@ raw_union :: proc(o: ^Overlapping) -> ^int {
 pointers :: proc(xs: []int, p: rawptr) {
 	pair: Pair
 	x := 1
-	q := &pair.a // ERROR: only addresses of whole variables are supported yet: `&pair.a`
+	q := &pair.empty // ERROR: address of a value with type `Empty` isn't supported yet: `&pair.empty`
+	r := &xs[0] // ERROR: expression isn't supported yet: `xs[0]`
 	y := xs[0] // ERROR: expression isn't supported yet: `xs[0]`
 	n := (^Node)(p) // ERROR: call isn't supported yet: `(^Node)(p)`
 	m := cast(^Node)p // ERROR: expression isn't supported yet
-	_, _, _, _ = q, y, n, m
+	_, _, _, _, _ = q, r, y, n, m
 }
 
 uninitialized :: proc() {

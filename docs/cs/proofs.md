@@ -17,7 +17,7 @@ proc list_destroy:
 - `owns p from a`: `p` není `nil`, vznikl v `a` a nikdo jiný ho nevlastní. Jde uvolnit pomocí `free(p, a)`. Řetězec ani
   řez není prázdný. O ukazatelích v prvcích vlastněného řezu se neví nic.
 - `owns p`: totéž, ale není znám alokátor, takže `p` nejde uvolnit. Může to být i adresa
-  [lokální proměnné](#adresy-proměnných).
+  [lokální proměnné](#adresy-proměnných) nebo [pole struktury](#adresy-polí).
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`. Adresa globální
@@ -255,6 +255,41 @@ alokátor, takže ji převezme jen `owns list` bez `from` a nikdo ji nemůže uv
 `owns p` jde použít pro paměť z libovolného alokátoru, takže `push` může dostat i `List` vytvořený pomocí `new`. Volající
 zná jeho alokátor znovu, jakmile se vlastnictví vrátí a je jisté, že jde o stejný ukazatel. V cyklu
 s `invariant owns p` se alokátor zapomene.
+
+### Adresy polí
+
+```
+State :: struct {
+	list:  List,
+	count: int,
+}
+
+add_to_state :: proc(state: ^State, a: Allocator) {
+	push(&state.list, 1, a)
+	state.count += 1
+}
+```
+
+```
+proc add_to_state:
+    borrows owns state and nodes(state.list.first, a)
+```
+
+`push` potřebuje `owns list`, takže se pole na dobu volání ze `state` vyjme a vlastněný zůstane jen zbytek. Hlášení a výpis
+průběhu to zapisují jako `owns state without .list`. Jakmile se vlastnictví vrátí, je `state` zase celý.
+
+- Do té doby nejde `state` uvolnit, předat přes `owns state` ani přečíst jako celek. Ostatní pole používat jde. Kdyby `push`
+  mělo jen `requires`, už by to tak zůstalo.
+- `&state.list` nejde uvolnit, ani když jde o první pole a samotný `state` uvolnit jde. `owns p from a` proto pro něj nikdy
+  neplatí.
+- Když se `&state.list` uloží do paměti, která je `in a`, musí být `in a` celý `state`. Pokud je vlastněný, převede se.
+- Pole paměti, která je `in a`, živá, vypůjčená nebo v globální proměnné, je paměť stejného druhu.
+- `&state.list` se počítá jako přístup do `state`, i když program jen spočítá adresu. `state` tam proto musí být živý a nesmí
+  být `nil`.
+
+V tvrzení `&` být nemůže. Cyklus, který volá `push(&state.list, 1, a)`, může mít invariant
+`owns state and nodes(state.list.first, a)`. Invariant, který vlastní jen pole, potřebuje proměnnou: `list := &state.list`
+a `invariant owns list`. Zbytek `state` pak cyklus používat nemůže, ledaže je `state` lokální proměnná.
 
 ### Globální proměnné
 

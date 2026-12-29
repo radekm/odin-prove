@@ -150,8 +150,9 @@ Each statement is preceded by what is known there:
 - `facts`: conditions which hold on this path.
 
 Then it says what the statement does: `+` is obtained, `-` is lost (with the reason), `unfold` replaces a predicate by
-its body, `check` is a contract or an invariant which must hold, `assume` is one which is relied on, and `prove` is a
-question with its answer. `no` isn't an error by itself, the verifier only tries something else.
+its body, `join` returns a field to its structure after it was owned separately, `check` is a contract or an invariant
+which must hold, `assume` is one which is relied on, and `prove` is a question with its answer. `no` isn't an error by
+itself, the verifier only tries something else.
 
 The body is verified path by path. `split` means that both answers are possible: the path continues with the written one
 and a later path with the opposite. What the paths have in common is printed only once.
@@ -177,8 +178,8 @@ Tracing changes neither the result nor the queries.
 - Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition
   or `for x in slice` (also with `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, blocks and calls.
   Constants, types and nested procedures can be declared too.
-- Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, arithmetic, comparisons
-  and calls. A slice literal can be only an argument of a call.
+- Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, arithmetic,
+  comparisons and calls. A slice literal can be only an argument of a call.
 - Global variables of the checked package whose values contain no calls.
 - Allocators must be passed explicitly: `new(T, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
@@ -190,7 +191,9 @@ Tracing changes neither the result nor the queries.
 - Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators and structures.
   Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
-- Addresses of fields and elements, such as `&p.next`, and addresses of variables whose size may be zero.
+- Structures with more than 16 fields are supported, but their fields aren't known to be zero after `new` or a declaration
+  without a value.
+- Addresses of elements, such as `&xs[0]`, and addresses of variables and fields whose size may be zero.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
 - Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works

@@ -17,7 +17,7 @@ proc list_destroy:
 - `owns p from a`: `p` isn't `nil`, was allocated from `a` and nobody else owns it. It can be freed with `free(p, a)`.
   A string or a slice isn't empty. Nothing is known about pointers in elements of an owned slice.
 - `owns p`: the same from an unknown allocator, so `p` can't be freed. It can also be the address of a
-  [local variable](#addresses-of-variables).
+  [local variable](#addresses-of-variables) or of a [field](#addresses-of-fields).
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there. The address of a global variable isn't
@@ -262,6 +262,41 @@ has no allocator, so only `owns list` without `from` can take it over, and nobod
 `owns p` can be used for memory from any allocator, so `push` can also get a `List` allocated by `new`. The caller has its
 allocator again when the ownership returns and it's certain that the pointer is the same. In a loop with
 `invariant owns p` the allocator is forgotten.
+
+### Addresses of fields
+
+```
+State :: struct {
+	list:  List,
+	count: int,
+}
+
+add_to_state :: proc(state: ^State, a: Allocator) {
+	push(&state.list, 1, a)
+	state.count += 1
+}
+```
+
+```
+proc add_to_state:
+    borrows owns state and nodes(state.list.first, a)
+```
+
+`push` needs `owns list`, so the field is taken out of `state` for the call and only the rest stays owned: messages and the
+trace write it as `owns state without .list`. When the ownership returns, `state` is whole again.
+
+- Until then `state` can't be freed, passed by `owns state` or read as a whole. Other fields can be used. If `push` had only
+  `requires`, it would stay so.
+- `&state.list` can't be freed, not even when it's the first field and `state` can be freed. So it never satisfies
+  `owns p from a`.
+- When `&state.list` is stored to memory which is `in a`, the whole `state` must be `in a`. If it's owned, it's converted.
+- A field of memory which is `in a`, live, borrowed or in a global variable is the same kind of memory.
+- `&state.list` counts as an access to `state`, although the program only computes the address. So `state` must be live there
+  and can't be `nil`.
+
+Assertions can't contain `&`. A loop which calls `push(&state.list, 1, a)` can have the invariant
+`owns state and nodes(state.list.first, a)`. An invariant which owns only the field needs a variable: `list := &state.list`
+and `invariant owns list`. The loop then can't use the rest of `state`, unless `state` is a local variable.
 
 ### Global variables
 

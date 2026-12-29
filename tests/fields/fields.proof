@@ -1,0 +1,109 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+predicate list(l: ^List, a: Allocator):
+    owns l and nodes(l.first, a)
+
+predicate state_lists(s: ^State, a: Allocator):
+    owns s and nodes(s.list.first, a) and nodes(s.lists.used.first, a) and nodes(s.lists.unused.first, a)
+
+proc push:
+    borrows list(list, a)
+
+proc destroy:
+    requires list(list, a)
+    ensures owns list and list.first == nil
+    loop 1:
+        invariant nodes(n, a) and owns list
+
+proc find:
+    ensures live return from list
+    loop 1:
+        invariant live n
+
+proc set:
+
+proc add_to_state:
+    borrows state_lists(state, a)
+
+proc destroy_state:
+    requires owns state from b
+    requires nodes(state.list.first, a)
+    requires nodes(state.lists.used.first, a) and nodes(state.lists.unused.first, a)
+
+proc on_heap:
+
+proc on_stack:
+
+proc in_result:
+    ensures nodes(state.list.first, a)
+
+proc same_memory:
+    requires owns p from a
+    borrows owns state
+
+proc other_field_changed:
+    borrows owns state and nodes(state.list.first, a)
+
+proc total:
+
+proc passed_as_live:
+
+proc numbers_changed:
+    requires owns p from a
+
+proc in_loop:
+    loop 1:
+        invariant nodes(state.list.first, a)
+
+proc loop_owns_structure:
+    borrows owns state and nodes(state.list.first, a)
+    loop 1:
+        invariant owns state and nodes(state.list.first, a)
+
+proc loop_owns_field:
+    borrows owns state and nodes(state.list.first, a)
+    loop 1:
+        invariant list(list, a)
+
+proc loop_owns_field_of_variable:
+    loop 1:
+        invariant list(list, a)
+
+proc read_in_invariant:
+    loop 1:
+        invariant owns list and nodes(state.list.first, a)
+
+proc chain:
+    borrows nodes(n, a) and n != nil
+
+proc field_of_shared:
+    requires n in a and n != nil
+    ensures return in a
+
+proc value_of:
+    ensures live return from n
+
+proc borrowed_field:
+
+proc moved_to_arena:
+    requires link in a
+
+proc only_field_given:
+    requires state_lists(state, a)
+
+proc take:
+    requires list(list, a)
+
+proc reset_other_arena:
+    borrows arena(b)
+
+proc reset:
+    borrows arena(a)
+
+proc in_large_structure:
+
+proc global_field:
+
+proc deref_and_parentheses:
+    requires owns p from a

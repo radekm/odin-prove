@@ -33,13 +33,24 @@ Chunk :: struct {
 	allocator: Term, // not for predicates, for shared memory it can be a region, see `is_region`
 
 	// block
+	is_field:   bool, // it was taken out of a larger block, which has the same allocator, so it can't be freed
 	is_unnamed: bool, // `owns` had no `from`, so the block could be from any allocator
 	type:      string, // of `value`, see `memory_type`
 	value:     Value,
+	split:     []int, // fields which were taken out, they are in their own blocks or lost
 
 	// predicate
 	predicate: ^Predicate,
 	args:      []Value,
+}
+
+// `&base.field` was used. Blocks are split only on fields from here.
+Field_Address :: struct {
+	pointer:     Term,
+	type:        string, // of the field
+	base:        Term,
+	struct_type: string,
+	field:       int,
 }
 
 // The allocator of an owned block whose ownership was given away by `owns` without `from`. Whoever has it can't free the
@@ -103,6 +114,7 @@ State :: struct {
 	regions:    []Term, // likewise, stand for their allocators, memory from all of them is `live`
 	loans:      [dynamic]Loan,
 	origins:    [dynamic]Origin,
+	addresses:  [dynamic]Field_Address,
 	last_id:    int, // of chunks
 	pos:        tokenizer.Pos, // of the current statement
 	unfoldings: int, // since the last statement or contract
@@ -173,6 +185,7 @@ clone_state :: proc(state: State) -> State {
 	clone.shared = slice.clone_to_dynamic(state.shared[:])
 	clone.loans = slice.clone_to_dynamic(state.loans[:])
 	clone.origins = slice.clone_to_dynamic(state.origins[:])
+	clone.addresses = slice.clone_to_dynamic(state.addresses[:])
 	return clone
 }
 
@@ -399,8 +412,8 @@ proves_same :: proc(v: ^Verifier, a, b: Value) -> bool {
 	return a.term != OPAQUE && b.term != OPAQUE && proves(v, make_equal(v.solver, a.term, b.term))
 }
 
-// Whether pointers, allocators and values of unknown types are the same.
-proves_same_pointers :: proc(v: ^Verifier, a, b: Value, type: string) -> bool {
+// Whether pointers, allocators and values of unknown types are the same, except for the fields in `split`.
+proves_same_pointers :: proc(v: ^Verifier, a, b: Value, type: string, split: []int = nil) -> bool {
 	#partial switch _, kind := resolve_type(v.p, type); kind {
 	case .Boolean, .Number, .Enum:
 		return true
@@ -410,7 +423,9 @@ proves_same_pointers :: proc(v: ^Verifier, a, b: Value, type: string) -> bool {
 			return false
 		}
 		for field, i in fields {
-			proves_same_pointers(v, a.fields[i], b.fields[i], field.type) or_return
+			if !slice.contains(split, i) {
+				proves_same_pointers(v, a.fields[i], b.fields[i], field.type) or_return
+			}
 		}
 		return true
 	}
@@ -420,7 +435,7 @@ proves_same_pointers :: proc(v: ^Verifier, a, b: Value, type: string) -> bool {
 add_block :: proc(v: ^Verifier, block: Chunk) {
 	assume(v, make_not(v.solver, is_null(v, block.pointer)))
 	for chunk in v.chunks {
-		if chunk.kind == .Block {
+		if chunk.kind == .Block && is_same_type(v.p, chunk.type, block.type) {
 			assume(v, make_not(v.solver, make_equal(v.solver, chunk.pointer, block.pointer)))
 		}
 	}
@@ -756,6 +771,21 @@ find_shared :: proc(v: ^Verifier, pointer: Term, allocator := OPAQUE) -> int {
 			return i
 		}
 	}
+	for address in v.addresses { // fields are in the same memory as the structure
+		if !proves(v, make_equal(v.solver, address.pointer, pointer)) {
+			continue
+		}
+		if proves(v, FALSE) { // all pointers are the same, so it could go on forever
+			break
+		}
+		if base := find_shared(v, address.base, allocator); base >= 0 {
+			shared := v.shared[base]
+			shared.pointer = address.pointer
+			append(&v.shared, shared)
+			trace_chunk(v, "+", shared)
+			return len(v.shared) - 1
+		}
+	}
 	return -1
 }
 
@@ -826,6 +856,15 @@ check_shared :: proc(
 		if !proves(v, make_equal(v.solver, block.allocator, allocator)) {
 			fail(v, pos, "%s, but `%s` isn't proved, only `%s` is", purpose, wanted, describe_chunk(v, block))
 			return
+		}
+		if block.is_field { // the whole block must be moved, otherwise the rest of it could never be used as one again
+			for address in v.addresses {
+				if proves(v, make_equal(v.solver, address.pointer, pointer)) {
+					base_purpose := fmt.aprintf("`%s` needs the same for the whole structure", wanted)
+					base_type := strings.concatenate({"^", address.struct_type})
+					return check_shared(v, {term = address.base}, base_type, allocator, pos, base_purpose)
+				}
+			}
 		}
 		if definition, _ := resolve_type(v.p, type); kind == .Slice && !is_plain(v.p, definition[2:]) {
 			stop_unsupported(v, pos, "`%s` where elements of the owned slice have type `%s`", wanted, definition[2:])
@@ -1196,6 +1235,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 }
 
 eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok: bool) {
+	block: Chunk // `value` is from it, set only when some of its fields were taken out
 	switch path.root {
 	case .Unbound:
 		unreachable()
@@ -1218,10 +1258,15 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 			value = v.chunks[index].value
 			break
 		}
+		if index = find_variable(v, local, is_whole = false); index >= 0 && len(path.steps) > 0 {
+			block = v.chunks[index]
+			value = block.value
+			break
+		}
 		is_owned := false
-		for block in scope.owned {
-			if !is_owned && proves(v, make_equal(v.solver, block.pointer, local.pointer)) {
-				value, is_owned = block.value, true
+		for owned in scope.owned {
+			if !is_owned && proves(v, make_equal(v.solver, owned.pointer, local.pointer)) {
+				value, is_owned = owned.value, true
 			}
 		}
 		if !is_owned {
@@ -1235,9 +1280,9 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 		if pointed := pointed_type(v.p, type); pointed != "" {
 			type = pointed
 			found := false
-			for block in scope.owned {
-				if block.type == type && proves(v, make_equal(v.solver, block.pointer, value.term)) {
-					value, found = block.value, true
+			for owned in scope.owned {
+				if owned.type == type && proves(v, make_equal(v.solver, owned.pointer, value.term)) {
+					value, found = owned.value, true
 					break
 				}
 			}
@@ -1247,9 +1292,40 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 				return
 			}
 		}
-		if step != "^" {
-			value = field_value(v, value, type, step)
+		if step == "^" {
+			continue
 		}
+		value = field_value(v, value, type, step)
+		if len(block.split) == 0 {
+			continue
+		}
+		field := field_index(v.p, type, step)
+		if !slice.contains(block.split, field) {
+			block = {}
+			continue
+		}
+		pointer := make_field(v.solver, block.pointer, field)
+		is_found := false
+		search: for blocks in ([][]Chunk{v.chunks[:], scope.owned[:]}) {
+			for candidate in blocks {
+				is_same := candidate.kind == .Block && is_same_type(v.p, candidate.type, path.types[i + 1])
+				if is_same && proves(v, make_equal(v.solver, candidate.pointer, pointer)) {
+					block, is_found = candidate, true
+					break search
+				}
+			}
+		}
+		value = block.value
+		if !is_found {
+			fail(v, v.pos, "`%s` can't be read, because its memory isn't owned%s", path_text(path),
+			     explain_missing(v, .Block, pointer))
+			return
+		}
+	}
+	if len(block.split) > 0 {
+		fail(v, v.pos, "`%s` can't be read, because not all of its memory is owned%s", path_text(path),
+		     explain_missing(v, .Block, block.pointer))
+		return
 	}
 	return value, true
 }
@@ -1379,6 +1455,20 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			}
 		}
 		if block.is_unnamed {
+			search: for address in v.addresses {
+				is_type := is_same_type(v.p, address.type, block.type)
+				if !is_type || !proves(v, make_equal(v.solver, address.pointer, block.pointer)) {
+					continue
+				}
+				for chunk in v.chunks {
+					if slice.contains(chunk.split, address.field) && proves(v, make_equal(v.solver, chunk.pointer, address.base)) {
+						block.allocator, block.is_unnamed, block.is_field = chunk.allocator, chunk.is_unnamed, true
+						break search
+					}
+				}
+			}
+		}
+		if block.is_unnamed {
 			for origin, i in v.origins {
 				if proves(v, make_equal(v.solver, origin.pointer, block.pointer)) {
 					block.allocator, block.is_unnamed = origin.allocator, false
@@ -1437,10 +1527,10 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		}
 		block := v.chunks[index]
 		if wanted.is_unnamed {
-			if !block.is_unnamed && block.allocator != v.stack {
+			if !block.is_unnamed && !block.is_field && block.allocator != v.stack {
 				append(&v.origins, Origin{block.pointer, block.allocator})
 			}
-		} else if !proves(v, make_equal(v.solver, block.allocator, wanted.allocator)) {
+		} else if block.is_field || !proves(v, make_equal(v.solver, block.allocator, wanted.allocator)) {
 			fail(v, v.pos, "%s, but `%s` isn't proved, only `%s` is", scope.purpose, describe_chunk(v, wanted),
 			     describe_chunk(v, block))
 			return
@@ -1507,8 +1597,9 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 	return true
 }
 
-// Pointers which the predicate may own or share, except for those read from its memory.
-predicate_pointers :: proc(v: ^Verifier, predicate: ^Predicate, args: []Value) -> []Term {
+// Pointers to memory of the type (or of all types when it's empty) which the predicate may own or share, except for those
+// read from its memory.
+predicate_pointers :: proc(v: ^Verifier, predicate: ^Predicate, args: []Value, type := "") -> []Term {
 	eval_arg :: proc(v: ^Verifier, args: []Value, path: Path) -> Value {
 		if path.root != .Param {
 			return {term = OPAQUE}
@@ -1520,14 +1611,19 @@ predicate_pointers :: proc(v: ^Verifier, predicate: ^Predicate, args: []Value) -
 		}
 		return value
 	}
-	collect :: proc(v: ^Verifier, pointers: ^[dynamic]Term, assertion: ^Assertion, args: []Value, depth: int) {
+	collect :: proc(
+		v: ^Verifier, pointers: ^[dynamic]Term, assertion: ^Assertion, args: []Value, type: string, depth: int,
+	) {
 		#partial switch assertion.kind {
 		case .And, .Or:
 			for part in assertion.parts {
-				collect(v, pointers, part, args, depth)
+				collect(v, pointers, part, args, type, depth)
 			}
 		case .Owns, .In:
-			if pointer := data_pointer(eval_arg(v, args, assertion.values[0])); pointer != OPAQUE {
+			path := assertion.values[0]
+			pointer := data_pointer(eval_arg(v, args, path))
+			is_wanted := type == "" || is_same_type(v.p, memory_type(v.p, path.types[len(path.steps)]), type)
+			if pointer != OPAQUE && is_wanted {
 				append(pointers, pointer)
 			}
 		case .Predicate:
@@ -1538,11 +1634,11 @@ predicate_pointers :: proc(v: ^Verifier, predicate: ^Predicate, args: []Value) -
 			for path, i in assertion.values {
 				inner_args[i] = eval_arg(v, args, path)
 			}
-			collect(v, pointers, assertion.predicate.body, inner_args, depth - 1)
+			collect(v, pointers, assertion.predicate.body, inner_args, type, depth - 1)
 		}
 	}
 	pointers: [dynamic]Term
-	collect(v, &pointers, predicate.body, args, 4)
+	collect(v, &pointers, predicate.body, args, type, 4)
 	return pointers[:]
 }
 
@@ -1602,25 +1698,22 @@ find_arena :: proc(v: ^Verifier, allocator: Term) -> int {
 	return -1
 }
 
-// Returns an index to `chunks`, -1 when the block isn't owned. Unfolds predicates. With an empty `type` it finds blocks
-// of all types. Unless `can_split` is false, it splits the path when the pointer may be one of several known ones.
-find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true) -> int {
-	is_type :: proc(v: ^Verifier, chunk: Chunk, type: string) -> bool {
-		return type == "" || is_same_type(v.p, chunk.type, type)
-	}
-
+// Returns an index to `chunks`, -1 when the block isn't owned. Unfolds predicates and takes the field out of its block when
+// the pointer is its address. Unless `can_split` is false, it splits the path when the pointer may be one of several known
+// ones. Unless `is_whole` is false, all fields of the result must be in it.
+find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true, is_whole := true) -> int {
 	search: for !v.stopped {
 		for chunk, i in v.chunks {
-			is_candidate := chunk.kind == .Block && is_type(v, chunk, type)
+			is_candidate := chunk.kind == .Block && is_same_type(v.p, chunk.type, type)
 			if is_candidate && proves(v, make_equal(v.solver, chunk.pointer, pointer)) {
-				return i
+				return join_fields(v, i) if is_whole else i
 			}
 		}
 		for chunk, i in v.chunks {
 			if chunk.kind != .Predicate {
 				continue
 			}
-			for candidate in predicate_pointers(v, chunk.predicate, chunk.args) {
+			for candidate in predicate_pointers(v, chunk.predicate, chunk.args, type) {
 				if !proves(v, make_equal(v.solver, candidate, pointer)) {
 					continue
 				}
@@ -1630,6 +1723,39 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true)
 				continue search
 			}
 		}
+		for address in v.addresses {
+			if !is_same_type(v.p, address.type, type) || !proves(v, make_equal(v.solver, address.pointer, pointer)) {
+				continue
+			}
+			index := find_block(v, address.base, address.struct_type, can_split, is_whole = false)
+			if index < 0 || slice.contains(v.chunks[index].split, address.field) {
+				continue
+			}
+			// The field gets its own block, so that it can be owned separately.
+			block := v.chunks[index]
+			part := block
+			part.pointer, part.type, part.is_field, part.split = address.pointer, address.type, true, nil
+			part.value = {term = OPAQUE}
+			if address.field < len(block.value.fields) {
+				part.value = block.value.fields[address.field]
+				block.value.fields = slice.clone(block.value.fields)
+				block.value.fields[address.field] = {term = OPAQUE}
+			}
+			if part.value.term == OPAQUE && len(part.value.fields) == 0 {
+				part.value = make_value(v, address.type) // types of fields of large structures aren't exported
+			}
+			split := slice.clone_to_dynamic(block.split)
+			append(&split, address.field)
+			block.split = split[:]
+			v.chunks[index] = block
+			add_block(v, part)
+			for &loan in v.loans {
+				if slice.contains(loan.chunks, block.id) {
+					loan.reach = join_reach(loan.reach, {chunks = {v.last_id}})
+				}
+			}
+			continue search
+		}
 		if find_shared(v, pointer) >= 0 || !can_split {
 			break
 		}
@@ -1637,14 +1763,14 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true)
 		// It may still be one of several known pointers, try them one by one.
 		for chunk in v.chunks {
 			if chunk.kind == .Block {
-				if is_type(v, chunk, type) && decide(v, make_equal(v.solver, chunk.pointer, pointer)) {
+				if is_same_type(v.p, chunk.type, type) && decide(v, make_equal(v.solver, chunk.pointer, pointer)) {
 					continue search
 				}
 			}
 			if chunk.kind != .Predicate {
 				continue
 			}
-			for candidate in predicate_pointers(v, chunk.predicate, chunk.args) {
+			for candidate in predicate_pointers(v, chunk.predicate, chunk.args, type) {
 				if decide(v, make_equal(v.solver, candidate, pointer)) {
 					continue search
 				}
@@ -1653,6 +1779,49 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true)
 		break
 	}
 	return -1
+}
+
+// Returns all fields to the block. The result is its new index, or -1 when some of them aren't owned.
+join_fields :: proc(v: ^Verifier, index: int) -> int {
+	index := index
+	id := v.chunks[index].id
+	search: for len(v.chunks[index].split) > 0 {
+		block := v.chunks[index]
+		for address in v.addresses {
+			is_from := slice.contains(block.split, address.field) && is_same_type(v.p, address.struct_type, block.type)
+			if !is_from || !proves(v, make_equal(v.solver, address.base, block.pointer)) {
+				continue
+			}
+			part_index := find_block(v, address.pointer, address.type, can_split = false)
+			if part_index < 0 {
+				return -1
+			}
+			part := v.chunks[part_index]
+			trace_chunk(v, "join", part)
+			ordered_remove(&v.chunks, part_index)
+			if address.field < len(block.value.fields) {
+				block.value.fields = slice.clone(block.value.fields)
+				block.value.fields[address.field] = part.value
+			}
+			position, _ := slice.linear_search(block.split, address.field)
+			block.split = slice.concatenate([][]int{block.split[:position], block.split[position + 1:]})
+			for &loan in v.loans {
+				if lost, is_there := slice.linear_search(loan.chunks, part.id); is_there {
+					loan.chunks = slice.concatenate([][]int{loan.chunks[:lost], loan.chunks[lost + 1:]})
+					loan.reach = join_reach(loan.reach, {chunks = {id}})
+				}
+			}
+			for chunk, i in v.chunks { // looking for the field could have moved it
+				if chunk.id == id {
+					index = i
+				}
+			}
+			v.chunks[index] = block
+			continue search
+		}
+		return -1
+	}
+	return index
 }
 
 // Says what happened to the memory and what is owned instead. `term` is a pointer, or an allocator of a missing arena.
@@ -1681,23 +1850,46 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 		return false
 	}
 
-	b := strings.builder_make()
-	is_explained := false
-	#reverse for lost in v.lost {
-		if mentions(v, lost.chunk, kind, term) {
-			fmt.sbprintf(&b, "\n\tlost at %d:%d: %s", lost.lost_pos.line, lost.lost_pos.column, lost.reason)
-			is_explained = true
-			break
+	term := term
+	for chunk in v.chunks { // the block may be owned without some field
+		if kind == .Arena || len(chunk.split) == 0 || !proves(v, make_equal(v.solver, chunk.pointer, term)) {
+			continue
 		}
+		for field in chunk.split {
+			pointer := make_field(v.solver, chunk.pointer, field)
+			is_owned := false
+			for part in v.chunks {
+				is_owned ||= part.kind == .Block && proves(v, make_equal(v.solver, part.pointer, pointer))
+			}
+			if !is_owned {
+				term = pointer
+			}
+		}
+		break
 	}
-	if !is_explained {
+
+	b := strings.builder_make()
+	explain: for {
+		#reverse for lost in v.lost {
+			if mentions(v, lost.chunk, kind, term) {
+				fmt.sbprintf(&b, "\n\tlost at %d:%d: %s", lost.lost_pos.line, lost.lost_pos.column, lost.reason)
+				break explain
+			}
+		}
 		for chunk in v.hidden {
 			if mentions(v, chunk, kind, term) {
 				fmt.sbprintf(&b, "\n\t`%s` is owned outside of the loop, but no invariant mentions it",
 				             describe_chunk(v, chunk))
-				break
+				break explain
 			}
 		}
+		for address in v.addresses {
+			if kind != .Arena && proves(v, make_equal(v.solver, address.pointer, term)) && !proves(v, FALSE) {
+				term = address.base // the field could have been lost with the whole structure
+				continue explain
+			}
+		}
+		break
 	}
 	strings.write_string(&b, "\n\towned here: ")
 	for chunk, i in v.chunks {
@@ -1723,10 +1915,15 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 	switch chunk.kind {
 	case .Block:
-		if chunk.is_unnamed || chunk.allocator == v.stack {
-			return fmt.aprintf("owns %s", describe_term(v, chunk.pointer))
+		text := fmt.aprintf("owns %s", describe_term(v, chunk.pointer))
+		if !chunk.is_unnamed && !chunk.is_field && chunk.allocator != v.stack {
+			text = fmt.aprintf("%s from %s", text, describe_term(v, chunk.allocator))
 		}
-		return fmt.aprintf("owns %s from %s", describe_term(v, chunk.pointer), describe_term(v, chunk.allocator))
+		for field, i in chunk.split {
+			name := struct_fields(v.p, chunk.type)[field].name
+			text = fmt.aprintf("%s%s.%s", text, " without " if i == 0 else ", ", name)
+		}
+		return text
 	case .Shared:
 		pointer := describe_term(v, chunk.pointer)
 		if chunk.allocator == v.static || is_region(v, chunk.allocator) {
@@ -1805,6 +2002,13 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 		entity := v.p.semantics.entities[local.entity]
 		if steps, found := find_steps(v, local.value, v.p.semantics.types[entity.type], term); found {
 			return strings.concatenate({entity.name, steps})
+		}
+	}
+	for address in v.addresses {
+		if address.pointer == term {
+			base := describe_term(v, address.base, depth - 1)
+			field := struct_fields(v.p, address.struct_type)[address.field].name
+			return fmt.aprintf("&%s.%s", strings.trim_prefix(base, "&"), field) if base != "?" else "?"
 		}
 	}
 	in_block :: proc(v: ^Verifier, block: Chunk, term: Term, depth: int) -> string {

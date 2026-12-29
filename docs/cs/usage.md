@@ -146,9 +146,9 @@ Před každým příkazem je to, co se na tom místě ví:
 - `values`: proměnné a pole vlastněné paměti, které mají stejnou hodnotu jako něco jiného.
 - `facts`: podmínky, které na této cestě platí.
 
-Pak následuje, co příkaz dělá: `+` přibylo, `-` ubylo (s důvodem), `unfold` nahradí predikát jeho tělem, `check` je
-kontrakt nebo invariant, který musí platit, `assume` ten, na který se spoléhá, a `prove` je otázka s odpovědí. `no` samo
-o sobě není chyba, ověřovač jen zkusí něco jiného.
+Pak následuje, co příkaz dělá: `+` přibylo, `-` ubylo (s důvodem), `unfold` nahradí predikát jeho tělem, `join` vrátí do
+struktury pole, které se vlastnilo zvlášť, `check` je kontrakt nebo invariant, který musí platit, `assume` ten, na který
+se spoléhá, a `prove` je otázka s odpovědí. `no` samo o sobě není chyba, ověřovač jen zkusí něco jiného.
 
 Tělo se ověřuje po jednotlivých cestách. `split` znamená, že jsou možné obě odpovědi: cesta pokračuje s tou vypsanou a
 některá pozdější s opačnou. Co mají cesty společné, se vypíše jen jednou.
@@ -174,8 +174,8 @@ Výpis nemění výsledek ani dotazy.
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo
   `for x in slice` (i s `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde
   i konstanty, typy a vnořené procedury.
-- Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, aritmetika, porovnání a volání. Literál
-  řezu smí být jen argumentem volání.
+- Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, aritmetika, porovnání
+  a volání. Literál řezu smí být jen argumentem volání.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují volání.
 - Alokátor se musí předat výslovně: `new(T, a)`, ne `new(T)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `strings.clone`
@@ -187,7 +187,9 @@ Výpis nemění výsledek ani dotazy.
 - Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor a struktura. Paměť, která obsahuje
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
-- Adresy polí a prvků, například `&p.next`, a adresy proměnných, které mohou mít nulovou velikost.
+- Struktury s více než 16 poli jsou podporované, ale po `new` nebo deklaraci bez hodnoty se neví, že jsou jejich pole
+  nulová.
+- Adresy prvků, například `&xs[0]`, a adresy proměnných a polí struktur, které mohou mít nulovou velikost.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
 - Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)`. `live` v `ensures`

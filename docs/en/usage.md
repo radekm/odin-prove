@@ -23,7 +23,7 @@ unproved.
 ```
 ./build.sh          # builds build/odin-prove
 ./build.sh test     # runs the tests
-build/odin-prove <package directory> [-check-nil] [odin check flags]
+build/odin-prove <package directory> [-check-nil] [-trace:<procedure>] [-trace-z3:<file>] [odin check flags]
 ```
 
 It runs `odin` from `PATH`, which must be dev-2026-12a or later. Older versions pass larger structures by reference, so
@@ -115,6 +115,56 @@ by lists of procedures which the result relies on:
 
 Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the result relies on something unproved) and
 3 (the check could not run).
+
+## Tracing
+
+`-trace:<procedure>` prints how the procedure is verified, before the usual output. The name is the same as in `.proof`
+files, for example `outer.inner`, and `-trace:` without a name prints all procedures. This is a part of the trace of
+`list_destroy` with the error from [the first proof](#first-proof):
+
+```
+14:3 free(n, a)
+	owned: list(n, a)
+	facts: n != nil
+	prove n == nil: no
+	prove n != nil: yes
+	unfold list(n, a)
+		prove n == nil: no
+		prove n != nil: yes
+		+ owns n from a
+		+ list(n.next, a)
+	- owns n from a: `free(n, a)`
+15:3 n = n.next
+	owned: list(n.next, a)
+	facts: n != nil
+```
+
+Each statement is preceded by what is known there:
+
+- `owned`: what the procedure owns. In loops `owned outside of the loop` can't be used, because no invariant mentions
+  it.
+- `shared`: memory which is `in` some allocator or `live`.
+- `borrowed`: pointers to memory which is reachable from something else.
+- `values`: variables and fields of owned memory with the same value as something else.
+- `facts`: conditions which hold on this path.
+
+Then it says what the statement does: `+` is obtained, `-` is lost (with the reason), `unfold` replaces a predicate by
+its body, `check` is a contract or an invariant which must hold, `assume` is one which is relied on, and `prove` is a
+question with its answer. `no` isn't an error by itself, the verifier only tries something else.
+
+The body is verified path by path. `split` means that both answers are possible: the path continues with the written one
+and a later path with the opposite. What the paths have in common is printed only once.
+
+`t12` is a value for which the program has no name now, for example the previous value of a variable. `f()` is a result
+of the last call. `static` and `live` in `facts` stand for allocators of static data and of live memory.
+
+`-trace-z3:<file>` writes queries for Z3 to the file, for all procedures or only for the one from `-trace`. Comments say
+which line and condition they belong to. The file can be run again by `z3 -smt2 <file>`, `unsat` means `yes` and `sat`
+means `no`. Values are called `t12` there too. Obvious answers aren't in the file, because Z3 isn't asked. The file
+contains also queries from the search for [contradictory assumptions](proofs.md#contradictory-assumptions), for which
+the trace prints only the result.
+
+Tracing changes neither the result nor the queries.
 
 ## Supported code
 

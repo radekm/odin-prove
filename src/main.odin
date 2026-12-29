@@ -16,9 +16,11 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
-USAGE :: `Usage: odin-prove <package directory> [-check-nil] [odin check flags]
+USAGE :: `Usage: odin-prove <package directory> [-check-nil] [-trace:<procedure>] [-trace-z3:<file>] [odin check flags]
 
-	-check-nil  refuse accesses through pointers which may be nil
+	-check-nil          refuse accesses through pointers which may be nil
+	-trace:<procedure>  print the course of its proof, the name is the same as in .proof files
+	-trace-z3:<file>    write queries for Z3 to the file, all of them or only those of the traced procedure
 
 Exit codes:
 	0  everything is proved
@@ -46,6 +48,7 @@ Diagnostic :: struct {
 
 Program :: struct {
 	check_nil:      bool, // every accessed pointer must be proved not to be `nil`
+	trace:          Trace_Options,
 	semantics:      tool_format.Semantics,
 	exported:       map[string]^tool_format.Exported_File, // by full path, only files of the checked package
 	files:          map[string]^ast.File, // by full path, filled lazily
@@ -67,10 +70,22 @@ main :: proc() {
 
 	target := ""
 	check_nil := false
+	trace_options: Trace_Options
 	flags: [dynamic]string
 	for arg in os.args[1:] {
 		if arg == "-check-nil" {
 			check_nil = true
+		} else if strings.has_prefix(arg, "-trace:") {
+			trace_options.procedure = arg[len("-trace:"):]
+			trace_options.output = os.to_stream(os.stdout)
+		} else if strings.has_prefix(arg, "-trace-z3:") {
+			path := arg[len("-trace-z3:"):]
+			file, err := os.create(path)
+			if err != nil {
+				fmt.eprintfln("Cannot create %s: %v", path, err)
+				os.exit(3)
+			}
+			trace_options.queries = os.to_stream(file)
 		} else if strings.has_prefix(arg, "-") {
 			append(&flags, arg)
 		} else if target == "" {
@@ -85,7 +100,7 @@ main :: proc() {
 		os.exit(3)
 	}
 
-	program, ok := check(target, flags[:], check_nil)
+	program, ok := check(target, flags[:], check_nil, trace_options)
 	if !ok {
 		os.exit(3)
 	}
@@ -145,7 +160,9 @@ report :: proc(p: ^Program, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: s
 }
 
 // Everything is allocated with `context.allocator` and never freed. Prints why when it fails.
-check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Program, ok: bool) {
+check :: proc(
+	target: string, flags: []string, check_nil := false, trace_options := Trace_Options{},
+) -> (p: ^Program, ok: bool) {
 	run_odin :: proc(command: []string) -> (stdout: string, ok: bool) {
 		state, out, err_out, err := os.process_exec({command = command}, context.allocator)
 		if err != nil {
@@ -174,7 +191,7 @@ check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Progr
 	}
 
 	p = new(Program)
-	p.check_nil = check_nil
+	p.check_nil, p.trace = check_nil, trace_options
 	p.odin_root = strings.trim_right(strings.trim_space(run_odin({"odin", "root"}) or_return), "/\\")
 
 	directory, path_err := os.get_absolute_path(target, context.allocator)
@@ -399,6 +416,23 @@ check :: proc(target: string, flags: []string, check_nil := false) -> (p: ^Progr
 	for procedure in p.procs {
 		if procedure.lit.body != nil && (procedure.proof == nil || !procedure.proof.trusted) {
 			bind_proc(p, procedure, proofs)
+		}
+	}
+	if p.trace.procedure != "" {
+		is_found := false
+		for procedure in p.procs {
+			if procedure.name != p.trace.procedure {
+				continue
+			}
+			is_found = true
+			is_skipped := procedure.failed || procedure.lit.body == nil && (procedure.proof == nil || !procedure.proof.trusted)
+			if (is_skipped || !are_contracts_bound) && p.trace.output.procedure != nil {
+				fmt.wprintfln(p.trace.output, "%s isn't verified, other errors must be fixed first", procedure.name)
+			}
+		}
+		if !is_found {
+			fmt.eprintfln("Procedure `%s`, which should be traced, doesn't exist in the package", p.trace.procedure)
+			return nil, false
 		}
 	}
 	if are_contracts_bound {

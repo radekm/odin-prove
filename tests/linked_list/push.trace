@@ -1,0 +1,38 @@
+push in linked_list.odin
+path 1
+	check: requirements can hold: Possible
+	assume: `push` requires `list(first, a)`
+	+ list(first, a)
+13:2 n := new(Node, a)
+	owned: list(first, a)
+	prove new().t == nil: no
+	prove new().t != nil: no
+	split: new().t == nil, later paths continue from here with the opposite
+14:2 n.next = first
+	owned: list(first, a)
+	facts: n == nil, new().err != 0
+	prove n == nil: yes
+	prove contradiction: no
+	the path ends
+path 2, it continues from a split with the opposite: new().t != nil
+13:2 n := new(Node, a)
+	owned: list(first, a)
+	facts: new().t != nil
+	+ owns new().t from a
+14:2 n.next = first
+	owned: list(first, a), owns n from a
+	values: n.next = nil, n.dead = false
+	facts: n != nil
+	prove n == nil: no
+15:2 return n
+	owned: list(first, a), owns n from a
+	values: n.next = first, n.dead = false
+	facts: n != nil
+	check: `push` ensures `list(return, a)`
+	prove first == n: no
+	prove n == nil: no
+	prove n != nil: yes
+	- owns n from a: `push` ensures `list(return, a)`
+	- list(first, a): `push` ensures `list(return, a)`
+	the path is proved
+2 paths searched

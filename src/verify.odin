@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:odin/ast"
+import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -20,6 +21,11 @@ Verifier :: struct {
 	stopped:     bool, // the procedure can't be verified, the reason was reported
 	checkpoints: [dynamic]Checkpoint, // of the procedure, in the order in which they were reached
 	using state: State,
+
+	is_output_traced:   bool, // of the procedure
+	are_queries_traced: bool, // likewise
+	path_count:         int,
+	names:              map[Term]Name, // only while the trace is being printed
 }
 
 // An access through a pointer or a call of a `trusted proc`.
@@ -62,6 +68,9 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 
 	v := &Verifier{p = p, allocator = context.allocator}
 	v.solver = start_solver() or_return
+	if p.trace.queries.procedure != nil {
+		fmt.wprintf(p.trace.queries, SOLVER_OPTIONS, RLIMIT, TIMEOUT_MS)
+	}
 	defer stop_solver(v.solver)
 	v.steps = make([dynamic]Step)
 	v.checkpoints = make([dynamic]Checkpoint)
@@ -76,12 +85,23 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 		clear(&v.steps)
 		clear(&v.checkpoints)
 		reset_solver(v.solver)
-		for path_count := 1;; path_count += 1 {
+		is_traced := p.trace.procedure == "" || p.trace.procedure == procedure.name
+		v.is_output_traced = is_traced && p.trace.output.procedure != nil
+		v.are_queries_traced = is_traced && p.trace.queries.procedure != nil
+		for v.path_count = 1;; v.path_count += 1 {
 			v.state = {}
 			rewind_symbols(v.solver)
 			{
 				context.allocator = virtual.arena_allocator(&arena)
-				execute_path(v)
+				if v.path_count == 1 {
+					trace(v, "%s in %s", procedure.name, filepath.base(procedure.file.fullpath), is_heading = true)
+					trace(v, "path 1", is_heading = true)
+				}
+				if execute_path(v) {
+					trace(v, "the path is proved")
+				} else {
+					trace(v, "the path ends")
+				}
 				free_all(context.allocator)
 			}
 			if v.solver.failed {
@@ -93,16 +113,21 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 			if len(v.steps) == 0 || v.stopped {
 				break
 			}
-			if path_count >= MAX_PATHS_WITH_ERROR && procedure.failed {
+			if v.path_count >= MAX_PATHS_WITH_ERROR && procedure.failed {
 				break
 			}
 			v.steps[len(v.steps) - 1] = {answer = false}
-			if path_count == MAX_PATHS {
+			if v.path_count == MAX_PATHS {
 				v.state = {}
 				stop_unsupported(v, procedure.lit.pos, "a procedure with more than %d paths", MAX_PATHS)
 				break
 			}
 		}
+
+		others := ", others were skipped" if len(v.steps) > 0 else ""
+		v.state = {} // its memory was freed
+		clear(&v.steps)
+		trace(v, "%d paths searched%s", v.path_count, others, is_heading = true)
 
 		// Paths which ended with an error could have reached the expression too.
 		if !procedure.failed {
@@ -160,6 +185,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 		if v.step == len(v.steps) { // on the first path
 			pos := contracts[0].pos
 			possibility := find_state(v, v.state, contracts)
+			trace(v, "check: requirements can hold: %v", possibility)
 			switch possibility {
 			case .Impossible:
 				add_diagnostic(v, .Error, pos, "requirements of `%s` contradict each other, so it can never be called",
@@ -201,6 +227,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	scope := Scope{params = v.params}
 	for contract in contracts {
 		if contract.kind != .Ensures {
+			trace(v, "assume: `%s` requires `%s`", procedure.name, assertion_text(contract.assertion))
 			produce(v, &scope, contract.assertion) or_return
 		}
 	}
@@ -216,6 +243,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 		if contract.kind != .Requires {
 			v.unfoldings = 0
 			scope.purpose = fmt.aprintf("`%s` ensures `%s`", procedure.name, assertion_text(contract.assertion))
+			trace(v, "check: %s", scope.purpose)
 			consume(v, &scope, contract.assertion) or_return
 		}
 	}
@@ -591,6 +619,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 	for result, i in callee.results {
 		results[i] = make_value(v, result.type)
 	}
+	v.called, v.results = callee, results
 
 	switch callee.builtin {
 	case .New:
@@ -651,7 +680,9 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 	case .None:
 		is_possible :: proc(v: ^Verifier, state: State) -> bool {
 			if v.step == len(v.steps) {
-				append(&v.steps, Step{answer = find_state(v, state) != .Impossible})
+				possibility := find_state(v, state)
+				trace(v, "check: contracts don't contradict what is known: %v", possibility)
+				append(&v.steps, Step{answer = possibility != .Impossible})
 			}
 			v.step += 1
 			return v.steps[v.step - 1].answer
@@ -663,6 +694,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			if contract.kind != .Ensures {
 				v.unfoldings = 0
 				scope.purpose = fmt.aprintf("`%s` requires `%s`", callee.name, assertion_text(contract.assertion))
+				trace(v, "check: %s", scope.purpose)
 				consume(v, &scope, contract.assertion) or_return
 			}
 		}
@@ -682,6 +714,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			visited := Live_Visited{loan = first_loan + i}
 			purpose := fmt.aprintf("`%s` needs live memory in `%s` and everything reachable from it", callee.name,
 			                       place.name)
+			trace(v, "check: %s", purpose)
 			if literal, is_literal := arg.derived_expr.(^ast.Comp_Lit); is_literal {
 				for contract in callee.proof.contracts {
 					if len(literal.elems) > 0 && returns_from(contract.assertion, place) {
@@ -701,6 +734,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		scope = {params = args, results = results, callee = callee, loan = first_loan}
 		for contract in callee.proof.contracts {
 			if contract.kind != .Requires {
+				trace(v, "assume: `%s` ensures `%s`", callee.name, assertion_text(contract.assertion))
 				produce(v, &scope, contract.assertion) or_return
 			}
 		}
@@ -800,6 +834,12 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	}
 	v.pos = stmt.pos
 	v.unfoldings = 0
+	#partial switch _ in stmt.derived_stmt {
+	case ^ast.Block_Stmt, ^ast.Empty_Stmt:
+	case:
+		trace(v, "%s", code_at(v, v.pos), is_heading = true)
+		trace_state(v)
+	}
 	visible := len(v.locals)
 	#partial switch s in stmt.derived_stmt {
 	case ^ast.Empty_Stmt:
@@ -915,6 +955,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		for invariant in invariants {
 			v.unfoldings = 0
 			scope.purpose = fmt.aprintf("invariant `%s` must hold %s", assertion_text(invariant), place)
+			trace(v, "check: %s", scope.purpose)
 			consume(v, &scope, invariant) or_return
 		}
 		return true
@@ -932,6 +973,8 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	for source in sources {
 		check_loop_source(v, source) or_return
 	}
+
+	trace(v, "any iteration starts here, it can use only memory from the invariants")
 
 	// The body can use only memory from the invariants, because other iterations could have lost the rest.
 	hidden := len(v.hidden)
@@ -984,6 +1027,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 
 	scope = {params = v.params, results = named_results(v), sources = sources[:]}
 	for invariant in invariants {
+		trace(v, "assume: invariant `%s` holds", assertion_text(invariant))
 		produce(v, &scope, invariant) or_return
 	}
 	is_entered := true
@@ -995,7 +1039,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	if iterated != nil {
 		v.unfoldings = 0
 		empty := is_empty(v, iterated_value)
-		is_entered = !proves(v, empty) && decide(v, make_symbol(v.solver, .Bool))
+		is_entered = !proves(v, empty) && decide(v, make_symbol(v.solver, .Bool), "there is another element")
 		if is_entered {
 			assume(v, make_not(v.solver, empty))
 			next_element(v, iterated, iterated_value, variables, finder.entities[:], finder.changes_memory) or_return

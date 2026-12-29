@@ -18,18 +18,20 @@ Modes:
   slices   `make`, `delete`, elements of slices, their addresses, parts of slices and strings
   arrays   fixed arrays in variables and structures, their elements and parts, all kinds of `for ... in`, variables behave
            like in `variables`
+  literals `tiny`, `variables`, `slices` or `arrays` depending on the seed, but whole nodes are often assigned and passed
+           as literals
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','arrays'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','arrays','literals'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
-seed=opt.seed; mode=opt.mode; prover=os.path.abspath(opt.prover)
+seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode=='literals' else opt.mode; prover=os.path.abspath(opt.prover)
 NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12)}[mode] # procedures in a round
-R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{mode}_{seed}'
+R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
 import "base:runtime"
@@ -982,6 +984,36 @@ def gen_returning(p):  # a pointer or a string from live parameters
 def fix(p):  # loop variables can't be assigned
     ro=set(re.findall(r'(v\d+e) in',"\n".join(p.lines)))
     p.lines=[l for l in p.lines if not any(l.strip().startswith(r+' =') for r in ro)]
+def literalize(p):  # replaces assignments of fields by assignments of literals
+    FIELDS=['next','other','name','names','value']
+    def copy(v,changed):
+        c=R.random(); fs=dict(changed); rest=[f for f in FIELDS if f not in fs]
+        if c<.35: rest=R.sample(rest,ch(0,0,1,2))
+        for f in rest: fs[f]=f'{v}.{f}'
+        if R.random()<.2 and 'next' in rest and 'other' in rest: fs['next'],fs['other']=f'{v}.other',f'{v}.next'
+        if len(fs)==5 and R.random()<.3: return '{'+', '.join(fs[f] for f in FIELDS)+'}'
+        return '{'+', '.join(f'{f} = {fs[f]}' for f in R.sample(list(fs),len(fs)))+'}'
+    out=[]; uses=[]
+    for l in p.lines:
+        m=re.fullmatch(r'(\t*)(\w+|<\w+>|[\w.<>^]+\[\w+\])\.(next|other|name|names) = ([^;]+)',l)
+        if m and not (mode=='arrays' and m[3]=='names') and R.random()<.6:  # only `Box` has such an array
+            t,v,f,e=m.groups(); whole=v+'^' if re.fullmatch(r'\w+',v) and v not in ('g0','g1') else v; lit=copy(v,{f:e})
+            if R.random()<.4:
+                p.n+=1; x=f'l{p.n}n'; out.append(f'{t}{x} := Node{lit}; _ = {x}'); uses.append((len(out),x)); out.append(f'{t}{whole} = {x}')
+            else: out.append(f'{t}{whole} = {ch("","Node")}{lit}')
+            continue
+        out.append(re.sub(r'(\bf\d+\()(\w+)\^',lambda m: m[1]+ch('','Node')+copy(m[2],{}) if R.random()<.7 else m[0],l))
+    added={}
+    for i,x in uses:  # the copy is used later in the same block, with its indentation, which the parser of Odin needs
+        depth=0; places=[]
+        for j in range(i,len(out)):
+            if j>i and depth==0 and not re.match(r'\s*(break|continue|return|fallthrough)\b',out[j-1]): places.append(j)
+            if re.match(r'\s*case\b',out[j]) and depth==0: places=[q for q in places if q!=j]; break
+            depth+=out[j].count('{')-out[j].count('}')
+            if depth<0: break
+        for j in R.sample(places,min(len(places),2)):
+            y=ch('next','next','other'); t=re.match(r'\t*',out[i-1])[0]; added.setdefault(j,[]).append(t+ch(f'if {x}.{y} != nil {{ {x}.{y}.value += 1 }}',f'_ = strings.clone({x}.name, b)',f'if {x}.{y} != nil {{ free({x}.{y}, a) }}' if R.random()<.3 else f'_ = {x}'))
+    p.lines=[l for j,o in enumerate(out) for l in added.get(j,[])+[o]]
 def src(p,run=False):
     ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params)
     return f'f{p.i} :: proc({ps}k: int, a, b: Allocator){" -> "+TY[p.ret] if p.ret else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
@@ -1004,7 +1036,7 @@ nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):
     old=list(procs); new=[]
     for _ in range(NP):
-        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays}[mode](nxt); nxt+=1; fix(p); new.append(p)
+        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:

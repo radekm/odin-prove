@@ -1,0 +1,101 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+predicate list(l: ^List, a: Allocator):
+    owns l and nodes(l.first, a)
+
+proc push:
+    borrows list(list, a)
+
+proc destroy:
+    requires list(list, a)
+    ensures owns list and list.first == nil
+    loop 1:
+        invariant nodes(n, a) and owns list
+
+proc zero_list:
+    ensures return.first == nil
+
+proc list_on_stack:
+
+proc list_in_loop:
+    loop 1:
+        invariant nodes(list.first, a)
+
+proc list_in_result:
+    ensures nodes(list.first, a)
+
+proc list_on_heap:
+
+proc sum:
+    loop 1:
+        invariant live n
+
+proc find:
+    ensures live return
+    loop 1:
+        invariant live n
+
+proc read_by_others:
+
+proc borrowed_in_loop:
+    loop 1:
+        invariant live list.first from list
+    loop 2:
+        invariant live n from list
+
+proc numbers:
+    requires owns p from a
+
+proc set:
+
+proc changed_by_call:
+
+proc make_node:
+    ensures return.next == next
+
+proc pointer_to_pointer:
+    requires owns p from a and owns q from a
+
+proc take:
+    borrows owns p and (p^ == nil or owns p^ from a)
+
+proc taken:
+    requires p == nil or owns p from a
+
+proc each_iteration_has_its_own:
+
+proc variable_of_loop:
+
+proc reset:
+    borrows arena(a)
+
+proc list_in_arena:
+    borrows arena(a)
+    loop 1:
+        invariant arena(a) and nodes(list.first, a)
+
+proc init:
+    borrows owns node
+
+proc init_all:
+    requires owns node from a
+    borrows owns other
+
+proc same:
+    requires owns node
+    ensures return == node and owns return
+
+proc returned_with_ownership:
+    requires owns node from a
+
+proc loop_with_pointer:
+    loop 1:
+        invariant list(p, a)
+
+proc stop_early:
+    loop 1:
+        invariant nodes(list.first, a)
+
+proc freed_after_call:
+    requires owns p from a

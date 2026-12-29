@@ -1,0 +1,120 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+predicate node(n: ^Node, a: Allocator):
+    owns n and n.next in a
+
+predicate chain(n: ^Node):
+    n == nil or (owns n and chain(n.next))
+
+proc take:
+    requires owns p from a
+
+proc init:
+    borrows owns p
+
+proc keep:
+    requires owns p
+
+proc two:
+    borrows owns p and owns q
+
+proc reset:
+    borrows arena(a)
+
+proc push:
+    borrows owns list and nodes(list.first, a)
+
+proc find:
+    ensures live return from list
+
+proc returned:
+    ensures owns return
+
+proc returned_live:
+    ensures live return
+
+proc returned_in_field:
+    ensures owns return.next
+
+proc used_after_return_from_loop:
+
+proc reachable_after_block:
+    requires owns p
+
+proc stored_in_arena:
+    requires p in a
+
+proc freed_without_right:
+    requires owns p
+
+proc lost_by_reset:
+    borrows arena(a)
+    requires owns p
+
+proc predicate_lost_by_reset:
+    borrows arena(a)
+    requires node(p, a)
+
+proc long_chain_lost_by_reset:
+    borrows arena(a)
+    requires chain(p)
+
+proc wrong_allocator:
+    requires owns p from a
+
+proc make_node:
+    ensures return == nil or owns return
+
+proc replaced_in_loop:
+    requires owns p from a
+    loop 1:
+        invariant owns p
+
+proc owned_by_invariant:
+    loop 1:
+        invariant owns p
+
+proc number_changed_through_pointer:
+    requires owns p from a
+
+predicate single(n: ^Node):
+    owns n
+
+proc number_changed_in_loop:
+    requires owns p from a
+    loop 1:
+        invariant owns p from a
+
+proc result_in_memory:
+    requires owns p from a
+    ensures return == nil or owns return from a
+
+proc single_node:
+    ensures single(return)
+
+proc freed_and_replaced:
+    requires owns p from a
+
+proc reset_and_replaced:
+    requires owns p from a
+    borrows arena(a)
+
+proc replaced_in_previous_iteration:
+    requires owns p from a
+    loop 1:
+        invariant single(n)
+
+proc advance:
+
+proc changed_by_condition:
+    requires owns p from a
+
+proc changed_in_condition:
+    ensures return == nil
+
+proc list_is_empty:
+    borrows owns list
+
+proc pointer_changed_by_condition:
+    requires owns p from a

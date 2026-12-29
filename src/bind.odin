@@ -43,6 +43,7 @@ Procedure :: struct {
 	loops:   [dynamic]Loop, // in the order of the source code
 	types:   map[^ast.Expr]string, // of all expressions which are values
 	calls:   map[^ast.Call_Expr]Call,
+	pointed: [dynamic]int, // entities of local variables whose address is used
 }
 
 Call :: struct {
@@ -208,7 +209,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			report(p, .Error, values[0].pos, "expected a pointer, a slice or a string, found type `%s`", path_type(values[0]))
 			return
 		}
-		if assertion.kind != .Live {
+		if assertion.kind != .Live && len(values) > 1 {
 			allocator = &values[1]
 		}
 		names.is_guarded ||= assertion.kind == .Owns
@@ -693,6 +694,24 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 		case ^ast.Unary_Expr:
 			#partial switch e.op.kind {
+			case .And:
+				type := bind_expr(b, e.expr)
+				if type == "" {
+					return ""
+				}
+				#partial switch operand in ast.unparen_expr(e.expr).derived_expr {
+				case ^ast.Ident:
+					if !has_size(p, type) { // different variables could have the same address
+						reject(b, e, fmt.aprintf("address of a variable with type `%s` isn't supported yet", type))
+						return ""
+					}
+					append(&b.procedure.pointed, find_entity(p, file, operand.pos.offset))
+					return strings.concatenate({"^", type})
+				case ^ast.Deref_Expr:
+					return strings.concatenate({"^", type})
+				}
+				reject(b, e, "only addresses of whole variables are supported yet")
+				return ""
 			case .Add, .Sub, .Not, .Xor:
 				type := bind_expr(b, e.expr)
 				if type == "" {

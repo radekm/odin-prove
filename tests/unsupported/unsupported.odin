@@ -43,8 +43,9 @@ raw_union :: proc(o: ^Overlapping) -> ^int {
 }
 
 pointers :: proc(xs: []int, p: rawptr) {
+	pair: Pair
 	x := 1
-	q := &x // ERROR: expression isn't supported yet: `&x`
+	q := &pair.a // ERROR: only addresses of whole variables are supported yet: `&pair.a`
 	y := xs[0] // ERROR: expression isn't supported yet: `xs[0]`
 	n := (^Node)(p) // ERROR: call isn't supported yet: `(^Node)(p)`
 	m := cast(^Node)p // ERROR: expression isn't supported yet

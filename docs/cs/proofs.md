@@ -16,6 +16,8 @@ proc list_destroy:
 
 - `owns p from a`: `p` není `nil`, vznikl v `a` a nikdo jiný ho nevlastní. Jde uvolnit pomocí `free(p, a)`. Řetězec ani
   řez není prázdný. O ukazatelích v prvcích vlastněného řezu se neví nic.
+- `owns p`: totéž, ale není znám alokátor, takže `p` nejde uvolnit. Může to být i adresa
+  [lokální proměnné](#adresy-proměnných).
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`.
@@ -84,10 +86,10 @@ neresetuje. Ukazatele, které byly `in a` před voláním `insert`, proto zůsta
 `requires arena(a)` nebo `borrows arena(a)`, smí procedura arénu i resetovat, takže po volání nejde použít nic, co z ní
 pochází, kromě toho, co vrátí `ensures`.
 
-Po `free_all(a)` se ztratí vše z `a`: ukazatele `in a`, `owns p from a` i predikáty s parametrem `a`. Paměť z jiného
-alokátoru `b` zůstane živá, jen když je jisté, že `b` je jiná aréna. Různé hodnoty `Allocator` mohou používat stejnou
-arénu, takže jisté to je, jen když jde `b` používat nezávisle: je to jiný parametr, nebo procedura vlastní i `arena(b)`.
-Alokátor přečtený ze struktury nestačí.
+Po `free_all(a)` se ztratí vše z `a`: ukazatele `in a`, `owns p from a` i predikáty s parametrem `a`. Ztratí se také
+`owns p` bez alokátoru, protože ta paměť může být z `a`. Paměť z jiného alokátoru `b` zůstane živá, jen když je jisté,
+že `b` je jiná aréna. Různé hodnoty `Allocator` mohou používat stejnou arénu, takže jisté to je, jen když jde `b`
+používat nezávisle: je to jiný parametr, nebo procedura vlastní i `arena(b)`. Alokátor přečtený ze struktury nestačí.
 
 `owns p from a` se změní na `p in a`, když je to potřeba, například když se `p` uloží do paměti, která je `in a`. Zpátky
 to nejde a `p` už nejde uvolnit samostatně. Vše, na co `p` ukazuje, musí být také `in a`, takže se s ním převedou i
@@ -207,6 +209,51 @@ rozpor, vypíše to jako `Unproved`.
 Invarianty se takto nekontrolují, protože se dokazují před cyklem. Totéž platí pro `ensures` ověřené procedury: když jsou
 rozporné, procedura se opravdu nikdy nevrátí.
 
+## Adresy proměnných
+
+```
+push :: proc(list: ^List, value: int, a: Allocator) {
+	n := new(Node, a)
+	if n == nil {
+		return
+	}
+	n.value, n.next = value, list.first
+	list.first = n
+}
+
+two_values :: proc(a: Allocator) {
+	list: List
+	defer destroy(&list, a)
+	push(&list, 1, a)
+	push(&list, 2, a)
+}
+```
+
+```
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc push:
+    borrows owns list and nodes(list.first, a)
+
+proc destroy:
+    requires owns list and nodes(list.first, a)
+    ensures owns list
+```
+
+Lokální proměnná, jejíž adresa se někde použije, je blok vlastněný od deklarace do konce svého bloku kódu. Nemá žádný
+alokátor, takže ji převezme jen `owns list` bez `from` a nikdo ji nemůže uvolnit.
+
+- Když blok kódu skončí, třeba i přes `return` nebo `break`, musí být proměnná vlastněná. Kdyby `push` mělo jen
+  `requires`, byl by konec `two_values` chyba. Příkazy odložené ve stejném bloku se provedou ještě předtím.
+- Ukazatele na proměnnou potom nejde použít. Uložit je jde do vlastněné paměti, ale ne do paměti, která je `in a`.
+- `&list` jde předat jako [živý parametr](#živé-parametry) bez jakéhokoliv kontraktu. Pak přes něj jde ukládat jen čísla.
+- Stejně jde používat i výsledky, `push(&result, 1, a)` a pak `return` je v pořádku.
+
+`owns p` jde použít pro paměť z libovolného alokátoru, takže `push` může dostat i `List` vytvořený pomocí `new`. Volající
+zná jeho alokátor znovu, jakmile se vlastnictví vrátí a je jisté, že jde o stejný ukazatel. V cyklu
+s `invariant owns p` se alokátor zapomene.
+
 ## Cykly
 
 Cyklus se označí labelem, nebo pořadím v proceduře od 1. Vnořené procedury se počítají zvlášť. Invariant platí před
@@ -222,7 +269,12 @@ smí cyklus z `a` jen alokovat.
 `for x in xs` čte prvky v každé iteraci, takže paměť `xs` musí být živá před každou z nich. Odin si pamatuje délku `xs`,
 ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl by nový řez až do staré délky, třeba i za
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
-nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Jinak je potřeba procházet kopii: `xs := p.xs`.
+nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když se používá
+adresa `xs`. Jinak je potřeba procházet kopii: `xs := p.xs`.
+
+[Proměnné, jejichž adresa se používá](#adresy-proměnných), jde v cyklu používat i bez invariantu, pokud je invarianty
+nevlastní. Každá iterace musí jejich vlastnictví zachovat. Když cyklus mění ukazatele v takové proměnné, musí invarianty
+říct, co se o nich ví, například `invariant nodes(list.first, a)`. Jinak by se ta paměť ztratila.
 
 ### Živé parametry v cyklu
 
@@ -308,7 +360,7 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 
 assertion = conjunct { "or" conjunct } .
 conjunct  = atom { "and" atom } .
-atom      = "owns" path "from" path
+atom      = "owns" path [ "from" path ]
           | "live" path [ "from" path ]
           | path "in" path
           | value ( "==" | "!=" ) value

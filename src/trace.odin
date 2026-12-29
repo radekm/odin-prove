@@ -154,9 +154,15 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 	names := make(map[Term]Name)
 	names[v.static] = {"static", true}
 	names[v.live] = {"live", true}
+	names[v.stack] = {"stack", true}
 	for place, i in v.places {
 		if v.regions[i] not_in names {
 			names[v.regions[i]] = {fmt.aprintf("live %s", place.name), true}
+		}
+	}
+	for local in v.locals {
+		if local.pointer != OPAQUE {
+			names[local.pointer] = {strings.concatenate({"&", v.p.semantics.entities[local.entity].name}), true}
 		}
 	}
 	#reverse for local in v.locals {
@@ -189,6 +195,9 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 			named[block.pointer] = {}
 			_, kind := resolve_type(v.p, block.type)
 			text := base.text if kind == .Struct else strings.concatenate({base.text, "^"})
+			if strings.has_prefix(base.text, "&") {
+				text = base.text[1:]
+			}
 			add_names(v, &names, block.value, block.type, text, values if i < owned_count else nil)
 			continue search
 		}

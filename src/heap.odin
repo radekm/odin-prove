@@ -33,12 +33,20 @@ Chunk :: struct {
 	allocator: Term, // not for predicates, for shared memory it can be a region, see `is_region`
 
 	// block
+	is_unnamed: bool, // `owns` had no `from`, so the block could be from any allocator
 	type:      string, // of `value`, see `memory_type`
 	value:     Value,
 
 	// predicate
 	predicate: ^Predicate,
 	args:      []Value,
+}
+
+// The allocator of an owned block whose ownership was given away by `owns` without `from`. Whoever has it can't free the
+// block, so when the ownership returns, the allocator is still the same.
+Origin :: struct {
+	pointer:   Term,
+	allocator: Term,
 }
 
 Lost_Chunk :: struct {
@@ -63,8 +71,10 @@ Loan :: struct {
 }
 
 Local :: struct {
-	entity: int,
-	value:  Value,
+	entity:    int,
+	value:     Value, // unless its address is used, then the value is in a block
+	pointer:   Term, // of the block, otherwise `OPAQUE`
+	has_ended: bool, // the block doesn't exist anymore
 }
 
 // State of the current path.
@@ -80,10 +90,12 @@ State :: struct {
 	params:     []Value,
 	allocators: [dynamic]Term, // parameters which the caller doesn't reset during the call
 	static:     Term, // stands for an allocator of immutable static data
+	stack:      Term, // likewise, for local variables
 	live:       Term, // likewise, for memory which the caller only keeps live during the call
 	places:     []Live_Place, // live parameters of the procedure
 	regions:    []Term, // likewise, stand for their allocators, memory from all of them is `live`
 	loans:      [dynamic]Loan,
+	origins:    [dynamic]Origin,
 	last_id:    int, // of chunks
 	pos:        tokenizer.Pos, // of the current statement
 	unfoldings: int, // since the last statement or contract
@@ -153,6 +165,7 @@ clone_state :: proc(state: State) -> State {
 	clone.chunks = slice.clone_to_dynamic(state.chunks[:])
 	clone.shared = slice.clone_to_dynamic(state.shared[:])
 	clone.loans = slice.clone_to_dynamic(state.loans[:])
+	clone.origins = slice.clone_to_dynamic(state.origins[:])
 	return clone
 }
 
@@ -379,6 +392,24 @@ proves_same :: proc(v: ^Verifier, a, b: Value) -> bool {
 	return a.term != OPAQUE && b.term != OPAQUE && proves(v, make_equal(v.solver, a.term, b.term))
 }
 
+// Whether pointers, allocators and values of unknown types are the same.
+proves_same_pointers :: proc(v: ^Verifier, a, b: Value, type: string) -> bool {
+	#partial switch _, kind := resolve_type(v.p, type); kind {
+	case .Boolean, .Number, .Enum:
+		return true
+	case .Struct:
+		fields := struct_fields(v.p, type)
+		if len(a.fields) != len(fields) || len(b.fields) != len(fields) {
+			return false
+		}
+		for field, i in fields {
+			proves_same_pointers(v, a.fields[i], b.fields[i], field.type) or_return
+		}
+		return true
+	}
+	return proves_same(v, a, b)
+}
+
 add_block :: proc(v: ^Verifier, block: Chunk) {
 	assume(v, make_not(v.solver, is_null(v, block.pointer)))
 	for chunk in v.chunks {
@@ -573,6 +604,24 @@ owns_arena :: proc(assertion: ^Assertion, param: int, always: bool) -> bool {
 	return search(&visited, assertion, param, always)
 }
 
+// Whether the predicate, or another one which it uses, contains `owns` without `from`.
+owns_unnamed :: proc(predicate: ^Predicate) -> bool {
+	search :: proc(visited: ^[dynamic]^Predicate, assertion: ^Assertion) -> bool {
+		for part in assertion.parts {
+			if search(visited, part) {
+				return true
+			}
+		}
+		if assertion.kind == .Predicate && !slice.contains(visited[:], assertion.predicate) {
+			append(visited, assertion.predicate)
+			return search(visited, assertion.predicate.body)
+		}
+		return assertion.kind == .Owns && len(assertion.values) == 1
+	}
+	visited: [dynamic]^Predicate
+	return search(&visited, predicate.body)
+}
+
 // Allocators which can be used. An owned arena is different from arenas of all the others.
 usable_allocators :: proc(v: ^Verifier) -> []Term {
 	usable := slice.clone_to_dynamic(v.allocators[:])
@@ -619,13 +668,15 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 				return false, reason
 			}
 		}
-		return false, fmt.aprintf("%s, `%s` may be the same arena as `%s`", reason, describe_term(v, allocator),
-		                          describe_term(v, v.given[0]))
+		name := describe_term(v, allocator)
+		text := "its unknown allocator" if name == "?" else strings.concatenate({"`", name, "`"})
+		return false, fmt.aprintf("%s, %s may be the same arena as `%s`", reason, text, describe_term(v, v.given[0]))
 	}
 
 	if len(v.given) == 0 {
 		return
 	}
+	v.unfoldings = 0
 	for chunks in ([]^[dynamic]Chunk{&v.chunks, &v.shared}) {
 		for i := 0; i < len(chunks); {
 			chunk := chunks[i]
@@ -638,6 +689,12 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 					ok, full_reason = is_live(v, chunk.allocator, reason)
 				}
 			case .Predicate:
+				if owns_unnamed(chunk.predicate) { // the blocks must be checked one by one
+					if unfold(v, i) || len(chunks) == i || chunks[i].id != chunk.id {
+						continue
+					}
+					ok, full_reason = false, fmt.aprintf("%s, some of its memory may be from the same arena", reason)
+				}
 				for param, j in chunk.predicate.params {
 					if _, kind := resolve_type(v.p, param.type); ok && kind == .Allocator {
 						ok, full_reason = is_live(v, chunk.args[j].term, reason)
@@ -654,6 +711,13 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 			append(&v.lost, Lost_Chunk{chunk, v.pos, full_reason})
 			trace_chunk(v, "-", chunk, full_reason)
 			ordered_remove(chunks, i)
+		}
+	}
+	for i := 0; i < len(v.origins); {
+		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok {
+			i += 1
+		} else {
+			unordered_remove(&v.origins, i)
 		}
 	}
 	loans: for i := 0; i < len(v.loans); {
@@ -1133,7 +1197,27 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 	case .Result:
 		value = scope.results[path.index]
 	case .Local:
-		value = find_local(v, path.index).value
+		local := find_local(v, path.index)
+		value = local.value
+		if local.pointer == OPAQUE {
+			break
+		}
+		index := find_variable(v, local)
+		if index >= 0 {
+			value = v.chunks[index].value
+			break
+		}
+		is_owned := false
+		for block in scope.owned {
+			if !is_owned && proves(v, make_equal(v.solver, block.pointer, local.pointer)) {
+				value, is_owned = block.value, true
+			}
+		}
+		if !is_owned {
+			fail(v, v.pos, "`%s` can't be read in `%s`, because its memory isn't owned%s", path.name, path_text(path),
+			     explain_missing(v, .Block, local.pointer))
+			return
+		}
 	}
 	steps: for step, i in path.steps {
 		type := path.types[i]
@@ -1211,6 +1295,8 @@ eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chun
 		if allocator == OPAQUE {
 			allocator = region_of(v, live_reach(v, scope, assertion))
 		}
+	} else if len(assertion.values) == 1 {
+		allocator = make_symbol(v.solver, .Int)
 	} else {
 		allocator = (eval_path(v, scope, assertion.values[1]) or_return).term
 	}
@@ -1221,6 +1307,7 @@ eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chun
 		allocator = allocator,
 		type      = memory_type(v.p, path.types[len(path.steps)]),
 	}
+	chunk.is_unnamed = assertion.kind == .Owns && len(assertion.values) == 1
 	if chunk.pointer == OPAQUE || chunk.allocator == OPAQUE {
 		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
 		return
@@ -1271,6 +1358,24 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		block, value := eval_memory(v, scope, assertion) or_return
 		assume(v, make_not(v.solver, is_empty(v, value)))
 		block.value = make_value(v, block.type)
+		if block.is_unnamed {
+			for local in v.locals {
+				is_in_memory := local.pointer != OPAQUE && !local.has_ended
+				if is_in_memory && proves(v, make_equal(v.solver, local.pointer, block.pointer)) {
+					block.allocator, block.is_unnamed = v.stack, false
+					break
+				}
+			}
+		}
+		if block.is_unnamed {
+			for origin, i in v.origins {
+				if proves(v, make_equal(v.solver, origin.pointer, block.pointer)) {
+					block.allocator, block.is_unnamed = origin.allocator, false
+					unordered_remove(&v.origins, i)
+					break
+				}
+			}
+		}
 		add_block(v, block)
 		append(&scope.owned, block)
 	case .Predicate:
@@ -1320,7 +1425,11 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			return
 		}
 		block := v.chunks[index]
-		if !proves(v, make_equal(v.solver, block.allocator, wanted.allocator)) {
+		if wanted.is_unnamed {
+			if !block.is_unnamed && block.allocator != v.stack {
+				append(&v.origins, Origin{block.pointer, block.allocator})
+			}
+		} else if !proves(v, make_equal(v.solver, block.allocator, wanted.allocator)) {
 			fail(v, v.pos, "%s, but `%s` isn't proved, only `%s` is", scope.purpose, describe_chunk(v, wanted),
 			     describe_chunk(v, block))
 			return
@@ -1601,6 +1710,9 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 	switch chunk.kind {
 	case .Block:
+		if chunk.is_unnamed || chunk.allocator == v.stack {
+			return fmt.aprintf("owns %s", describe_term(v, chunk.pointer))
+		}
 		return fmt.aprintf("owns %s from %s", describe_term(v, chunk.pointer), describe_term(v, chunk.allocator))
 	case .Shared:
 		pointer := describe_term(v, chunk.pointer)
@@ -1663,6 +1775,11 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 		}
 		return
 	}
+	for local in v.locals {
+		if local.pointer == term {
+			return strings.concatenate({"&", v.p.semantics.entities[local.entity].name})
+		}
+	}
 	#reverse for local in v.locals {
 		entity := v.p.semantics.entities[local.entity]
 		if steps, found := find_steps(v, local.value, v.p.semantics.types[entity.type], term); found {
@@ -1678,6 +1795,9 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 			return ""
 		}
 		base := describe_term(v, block.pointer, depth - 1)
+		if strings.has_prefix(base, "&") {
+			return strings.concatenate({base[1:], steps})
+		}
 		return strings.concatenate({base, steps if steps != "" else "^"}) if base != "?" else ""
 	}
 	for chunk in v.chunks {
@@ -1717,6 +1837,9 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 	values := assertion.values
 	switch assertion.kind {
 	case .Owns:
+		if len(values) == 1 {
+			return fmt.aprintf("owns %s", path_text(values[0]))
+		}
 		return fmt.aprintf("owns %s from %s", path_text(values[0]), path_text(values[1]))
 	case .In:
 		return fmt.aprintf("%s in %s", path_text(values[0]), path_text(values[1]))

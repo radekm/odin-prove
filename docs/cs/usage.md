@@ -153,7 +153,12 @@ Tělo se ověřuje po jednotlivých cestách. `split` znamená, že jsou možné
 některá pozdější s opačnou. Co mají cesty společné, se vypíše jen jednou.
 
 `t12` je hodnota, pro kterou program právě nemá jméno, například předchozí hodnota proměnné. `f()` je výsledek
-posledního volání. `static` a `live` ve `facts` zastupují alokátor statických dat a živé paměti.
+posledního volání. `static`, `live` a `stack` ve `facts` zastupují alokátor statických dat, živé paměti a lokálních
+proměnných.
+
+Ověřovač nejdřív předpokládá, že cykly nemění ukazatele v [proměnných, jejichž adresa se
+používá](proofs.md#adresy-proměnných). Když zjistí, že je některý cyklus mění, napíše to do průběhu a ověří proceduru
+znovu od začátku.
 
 `-trace-z3:<soubor>` zapíše do souboru dotazy pro Z3, a to pro všechny procedury, nebo jen pro tu z `-trace`. Komentáře
 říkají, ke kterému řádku a podmínce patří. Soubor jde znovu pustit přes `z3 -smt2 <soubor>`, `unsat` znamená `yes` a
@@ -168,8 +173,8 @@ Výpis nemění výsledek ani dotazy.
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo
   `for x in slice` (i s `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde
   i konstanty, typy a vnořené procedury.
-- Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, aritmetika, porovnání a volání. Literál řezu
-  smí být jen argumentem volání.
+- Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, aritmetika, porovnání a volání. Literál
+  řezu smí být jen argumentem volání.
 - Alokátor se musí předat výslovně: `new(T, a)`, ne `new(T)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `strings.clone`
   a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.
@@ -180,6 +185,7 @@ Výpis nemění výsledek ani dotazy.
 - Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor a struktura. Paměť, která obsahuje
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
+- Adresy polí a prvků, například `&p.next`, a adresy proměnných, které mohou mít nulovou velikost.
 - Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)`. `live` v `ensures`
   funguje jen pro živé parametry.
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam

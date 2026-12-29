@@ -16,6 +16,8 @@ proc list_destroy:
 
 - `owns p from a`: `p` isn't `nil`, was allocated from `a` and nobody else owns it. It can be freed with `free(p, a)`.
   A string or a slice isn't empty. Nothing is known about pointers in elements of an owned slice.
+- `owns p`: the same from an unknown allocator, so `p` can't be freed. It can also be the address of a
+  [local variable](#addresses-of-variables).
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there.
@@ -87,6 +89,7 @@ contains `requires arena(a)` or `borrows arena(a)`, the procedure can also reset
 from it can be used, except for what `ensures` returns.
 
 After `free_all(a)` everything from `a` is lost: pointers `in a`, `owns p from a` and predicates with the parameter `a`.
+`owns p` without an allocator is lost too, because the memory could be from `a`.
 Memory from another allocator `b` stays live only when `b` is known to be a different arena. Different values of
 `Allocator` can use the same arena, so it's known only when `b` can be used independently: it's another parameter, or
 `arena(b)` is owned too. An allocator read from a structure isn't enough.
@@ -212,6 +215,53 @@ such a case nor a contradiction, it reports that as `Unproved`.
 Invariants aren't checked this way, because they are proved before the loop. The same holds for `ensures` of a verified
 procedure: when they are contradictory, the procedure really never returns.
 
+## Addresses of variables
+
+```
+push :: proc(list: ^List, value: int, a: Allocator) {
+	n := new(Node, a)
+	if n == nil {
+		return
+	}
+	n.value, n.next = value, list.first
+	list.first = n
+}
+
+two_values :: proc(a: Allocator) {
+	list: List
+	defer destroy(&list, a)
+	push(&list, 1, a)
+	push(&list, 2, a)
+}
+```
+
+```
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc push:
+    borrows owns list and nodes(list.first, a)
+
+proc destroy:
+    requires owns list and nodes(list.first, a)
+    ensures owns list
+```
+
+A local variable whose address is used is a block which is owned from its declaration to the end of its block of code. It
+has no allocator, so only `owns list` without `from` can take it over, and nobody can free it.
+
+- When the block of code ends, even by `return` or `break`, the variable must be owned. If `push` had only `requires`, the
+  end of `two_values` would be an error. Statements deferred in the same block are executed before that.
+- Pointers to the variable can't be used afterwards. They can be stored to owned memory, but not to memory which is
+  `in a`.
+- `&list` can be passed as a [live parameter](#live-parameters) without any contract. Then only numbers can be stored
+  through it.
+- Results can be used in the same way, `push(&result, 1, a)` followed by `return` is fine.
+
+`owns p` can be used for memory from any allocator, so `push` can also get a `List` allocated by `new`. The caller has its
+allocator again when the ownership returns and it's certain that the pointer is the same. In a loop with
+`invariant owns p` the allocator is forgotten.
+
 ## Loops
 
 A loop is identified by its label or by its order in the procedure, starting from 1. Nested procedures are counted
@@ -229,7 +279,12 @@ don't, the loop can only allocate from `a`.
 length of `xs`, but it reads the pointer again before each iteration. If the loop changed `xs`, it would read the new
 slice up to the old length, possibly behind its end. That's why it's an error to assign to the variable `xs` in the
 loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
-through pointers. Otherwise iterate over a copy: `xs := p.xs`.
+through pointers. The same is true when the address of `xs` is used. Otherwise iterate over
+a copy: `xs := p.xs`.
+
+[Variables whose address is used](#addresses-of-variables) can be used in a loop without an invariant, unless invariants
+own them. Each iteration must keep their ownership. When the loop changes pointers in such a variable, invariants must
+say what is known about them, such as `invariant nodes(list.first, a)`. Without it the memory would be lost.
 
 ### Live parameters in a loop
 
@@ -318,7 +373,7 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 
 assertion = conjunct { "or" conjunct } .
 conjunct  = atom { "and" atom } .
-atom      = "owns" path "from" path
+atom      = "owns" path [ "from" path ]
           | "live" path [ "from" path ]
           | path "in" path
           | value ( "==" | "!=" ) value

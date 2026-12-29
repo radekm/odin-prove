@@ -1,3 +1,2 @@
 proc j:
-    requires owns p
-proc k: // ERROR: expected `from`, found `proc`
+    requires owns p in a // ERROR: expected `predicate`, `proc` or `trusted proc`, found `in`

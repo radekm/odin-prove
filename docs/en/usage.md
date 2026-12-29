@@ -156,7 +156,12 @@ The body is verified path by path. `split` means that both answers are possible:
 and a later path with the opposite. What the paths have in common is printed only once.
 
 `t12` is a value for which the program has no name now, for example the previous value of a variable. `f()` is a result
-of the last call. `static` and `live` in `facts` stand for allocators of static data and of live memory.
+of the last call. `static`, `live` and `stack` in `facts` stand for allocators of static data, of live memory
+and of local variables.
+
+At first the verifier supposes that loops don't change pointers in [variables whose address is
+used](proofs.md#addresses-of-variables). When it finds out that a loop does, it says so in the trace and verifies the
+procedure again from the beginning.
 
 `-trace-z3:<file>` writes queries for Z3 to the file, for all procedures or only for the one from `-trace`. Comments say
 which line and condition they belong to. The file can be run again by `z3 -smt2 <file>`, `unsat` means `yes` and `sat`
@@ -171,8 +176,8 @@ Tracing changes neither the result nor the queries.
 - Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition
   or `for x in slice` (also with `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, blocks and calls.
   Constants, types and nested procedures can be declared too.
-- Expressions: variables, constants, values of enumerations, literals, fields, `p^`, arithmetic, comparisons and calls.
-  A slice literal can be only an argument of a call.
+- Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, arithmetic, comparisons
+  and calls. A slice literal can be only an argument of a call.
 - Allocators must be passed explicitly: `new(T, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
   `free_all`, `strings.clone` and `strings.concatenate`. Contracts for other packages can't be written yet.
@@ -183,6 +188,7 @@ Tracing changes neither the result nor the queries.
 - Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators and structures.
   Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
+- Addresses of fields and elements, such as `&p.next`, and addresses of variables whose size may be zero.
 - Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works
   only for live parameters.
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.

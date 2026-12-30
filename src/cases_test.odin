@@ -78,6 +78,19 @@ test_summary :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_text_match :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	p, ok := check(#directory + "/../examples/text_match", {})
+	testing.expect(t, ok)
+	for d in p.diagnostics {
+		testing.expectf(t, d.kind == .Unproved, "%s(%d:%d): %s", d.pos.file, d.pos.line, d.pos.column, d.text)
+	}
+	testing.expect_value(t, summarize(p), `32 of 32 procedures proved
+trusted: gsub_allocator, gsub_builder, gsub_with, matcher_capture, matcher_capture_raw, matcher_find, matcher_match, pattern_case_insensitive_allocator, pattern_case_insensitive_builder, strings.index_byte, unicode.is_control, unicode.is_digit, unicode.is_graphic, unicode.is_letter, unicode.is_lower, unicode.is_punct, unicode.is_space, unicode.is_upper, unicode.to_lower, utf8.decode_rune_in_string
+`)
+}
+
+@(test)
 test_trace :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	directory :: #directory + "/../tests/linked_list"

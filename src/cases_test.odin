@@ -5,7 +5,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:testing"
 
-// Each directory in `tests` is a package. In its `.odin` and `.proof` files `// ERROR: text` and `// UNPROVED: text` mark
+// Each directory in `tests` is a package. In all files inside `// ERROR: text` and `// UNPROVED: text` mark
 // lines of all expected diagnostics, `text` must be a part of the message. Packages with names ending in `_check_nil` are checked with `-check-nil`.
 @(test)
 test_cases :: proc(t: ^testing.T) {
@@ -19,9 +19,11 @@ test_cases :: proc(t: ^testing.T) {
 			continue
 		}
 		found := make([]bool, len(p.diagnostics))
-		entries, entries_err := os.read_all_directory_by_path(pkg.fullpath, context.allocator)
-		testing.expect(t, entries_err == nil)
-		for entry in entries {
+		walker := os.walker_create(pkg.fullpath)
+		for entry in os.walker_walk(&walker) {
+			if entry.type == .Directory {
+				continue
+			}
 			src, read_err := os.read_entire_file(entry.fullpath, context.allocator)
 			testing.expect(t, read_err == nil)
 			for line, i in strings.split_lines(string(src)) {
@@ -37,7 +39,7 @@ test_cases :: proc(t: ^testing.T) {
 					}
 					is_found := false
 					for d, j in p.diagnostics {
-						is_here := d.pos.line == i + 1 && filepath.base(d.pos.file) == entry.name
+						is_here := d.pos.line == i + 1 && d.pos.file == entry.fullpath
 						if is_here && d.kind == kind && strings.contains(d.text, expected) {
 							found[j], is_found = true, true
 						}
@@ -46,6 +48,8 @@ test_cases :: proc(t: ^testing.T) {
 				}
 			}
 		}
+		_, walk_err := os.walker_error(&walker)
+		testing.expect(t, walk_err == nil)
 		for d, i in p.diagnostics {
 			testing.expectf(t, found[i], "%s/%s(%d:%d): unexpected %v: %s", pkg.name, filepath.base(d.pos.file), d.pos.line,
 			                d.pos.column, d.kind, d.text)

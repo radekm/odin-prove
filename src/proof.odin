@@ -89,6 +89,14 @@ Token :: struct {
 	text: string, // empty at the end of the file
 }
 
+is_name_byte :: proc(c: u8) -> bool {
+	switch c {
+	case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', 0x80 ..= 0xff:
+		return true
+	}
+	return false
+}
+
 // The grammar is in `docs/en/proofs.md`. Reports the first syntax error.
 parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (ok: bool) {
 	Parser :: struct {
@@ -102,13 +110,6 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			return false
 		}
 		return is_name_byte(s[0])
-	}
-	is_name_byte :: proc(c: u8) -> bool {
-		switch c {
-		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '_', 0x80 ..= 0xff:
-			return true
-		}
-		return false
 	}
 	peek :: proc(q: ^Parser, distance := 0) -> string {
 		return q.tokens[min(q.index + distance, len(q.tokens) - 1)].text

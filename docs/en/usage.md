@@ -204,7 +204,8 @@ Tracing changes neither the result nor the queries.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
   `free_all`, `make` and `delete` for slices and strings, `strings.clone` and `strings.concatenate`.
   Contracts for other packages can't be written yet.
-- Types are exported without names of packages. When two different types have the same name, using their fields is refused.
+- Types are exported without names of packages. When two different types have the same name, using their fields is refused,
+  even when the program names only one of them and the other is used just by another package.
   Your own type named `Allocator` or `Allocator_Error` therefore can't be used, even if the program never names the one
   from `runtime`.
 

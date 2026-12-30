@@ -245,6 +245,7 @@ check :: proc(
 	if p.types["Allocator_Error"] != ALLOCATOR_ERROR_DEFINITION {
 		p.types["Allocator_Error"] = "" if "Allocator_Error" in p.types else ALLOCATOR_ERROR_DEFINITION
 	}
+	find_ambiguous_types(p)
 
 	for library in LIBRARY_PROOFS {
 		proofs := new(Proofs)

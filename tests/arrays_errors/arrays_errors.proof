@@ -109,3 +109,5 @@ proc changed_elements:
 proc changed_empty_elements:
 
 proc part_of_nil:
+
+proc copied_element:

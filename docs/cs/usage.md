@@ -172,7 +172,7 @@ výsledek.
 
 Výpis nemění výsledek ani dotazy.
 
-## Větší příklad
+## Větší příklady
 
 V [`examples/text_match`](../../examples/text_match) je nezměněný balíček `core:text/match` a k němu důkazy. Z jeho 41 procedur
 je jich dokázaných 32 a zbylých 9 je `trusted`:
@@ -185,6 +185,16 @@ je jich dokázaných 32 a zbylých 9 je `trusted`:
 Poslední skupina ukazuje, proč je potřeba `trusted` kontrakty promýšlet. Nabízí se, že `matcher_capture` vrací část textu,
 tedy `ensures live return from matcher`. Neplatí to: vzor `hello()` si zapamatuje pozici za `hello`, a když tam text končí,
 vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku nic neslibuje a ověřovač nedovolí ho číst.
+
+V [`examples/slashpath`](../../examples/slashpath) je nezměněný balíček `core:path/slashpath`. Dokázaných je všech jeho 17
+procedur a věří se jen kontraktům volaných knihovních procedur. Některé kontrakty říkají méně, než co procedury dělají:
+
+- `base`, `ext` a `name` vrací část cesty, nebo její kopii, když je `new` `true`. Tvrzení nemohou zmiňovat `bool`, takže
+  volající o výsledku nic neví.
+- `split_elements` vrací vlastněný řez, ale o řetězcích v něm nejde nic říct.
+- `clean`, `dir` a `join` mohou vrátit jen začátek alokovaného bloku, který nejde samostatně uvolnit, takže výsledek je jen
+  `in allocator`.
+- `join` potřebuje `arena(context.temp_allocator)`, viz [stráže](proofs.md#stráže-dočasného-alokátoru).
 
 ## Podporovaný kód
 
@@ -202,6 +212,9 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
 - Převody mezi čísly, `bool` a výčty: `int(x)`, `cast(int)x`, `transmute(u32)x` a `auto_cast x`. Že se převodem hodnota
   nezměnila, se ví, jen když nový typ obsahuje všechny hodnoty původního. `int` může mít podle cílové platformy 32 nebo
   64 bitů, takže to neplatí pro `int(x)`, kde `x` je `i64`.
+- Převody bajtů na řetězec: `string(bytes)`, `cast(string)bytes` a `transmute(string)bytes`.
+- Adresy literálů struktur a polí pevné délky `&Node{value = 1}`, kromě hlaviček cyklů a `case`.
+- Porovnání alokátorů `a == b`. Když se liší, pořád se neví, jestli používají různé arény.
 - Podmíněné výrazy `x if c else y` a `c ? x : y`. Rozdělí cestu stejně jako `if`. Prvky jejich polí pevné délky číst nejde,
   například `(a if c else b)[0]` a `for x in a if c else b`. Překladač totiž pole nekopíruje, takže by byly vidět i pozdější
   změny `a` nebo `b`. Výsledek se musí nejdřív uložit do proměnné.
@@ -223,7 +236,7 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
   proměnnou, ve které je ukazatel, se musí předat výslovně. U knihovních procedur se znají jen hodnoty zapsané přímo
   v deklaraci, ne konstanty.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy
-  a řetězce. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
+  a řetězce, `copy` a `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
   [`contracts`](../../contracts), další jde [doplnit](proofs.md#knihovní-procedury). Kontrakty balíčků, které nejsou
   součástí Odinu, zatím psát nejde.
 - Typy z jiných balíčků, i když je program nejmenuje: po `m := match.matcher_init(s, "%a+")` jdou číst pole `m` a psát
@@ -241,8 +254,8 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
 - Pole struktur, jejichž typ ověřovač nedokáže zjistit, například `[size_of(T)]u8`: po `new`, deklaraci bez hodnoty nebo
   v literálu, který je neuvádí, se neví, že jsou nulová.
 - Dynamická pole, mapy, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
-- Převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
-- Adresy literálů `&Node{...}`, literály řezů mimo volání a literály s poli dostupnými přes `using`.
+- Ostatní převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
+- Literály řezů mimo volání a literály s poli dostupnými přes `using`.
 - Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.
 - Složky polí jako `v.x` nebo `v.xy` a porovnání polí, která obsahují ukazatele nebo řetězce.
 - Adresy proměnných a polí struktur a prvky řezů a polí, které mohou mít nulovou velikost.

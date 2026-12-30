@@ -176,7 +176,7 @@ the trace prints only the result.
 
 Tracing changes neither the result nor the queries.
 
-## Larger example
+## Larger examples
 
 [`examples/text_match`](../../examples/text_match) contains an unchanged copy of `core:text/match` with its proofs. 32 of its
 41 procedures are proved and the other 9 are `trusted`:
@@ -190,6 +190,16 @@ The last group shows why `trusted` contracts need care. It seems that `matcher_c
 would be `ensures live return from matcher`. That doesn't hold: the pattern `hello()` captures the position after `hello`, and
 when the text ends there, `matcher_capture` returns the byte after its end. Its contract therefore promises nothing about the
 result and the verifier doesn't allow reading it.
+
+[`examples/slashpath`](../../examples/slashpath) is an unchanged copy of `core:path/slashpath`. All its 17 procedures are proved
+and only contracts of called library procedures are trusted. Some contracts say less than the procedures do:
+
+- `base`, `ext` and `name` return a part of the path, or a clone when `new` is `true`. Assertions can't mention booleans, so
+  callers know nothing about the result.
+- `split_elements` returns an owned slice, but nothing can be said about strings in it.
+- `clean`, `dir` and `join` can return just the beginning of an allocated block, which can't be freed separately, so the result is
+  only `in allocator`.
+- `join` needs `arena(context.temp_allocator)`, see [guards](proofs.md#guards-of-the-temporary-allocator).
 
 ## Supported code
 
@@ -207,6 +217,9 @@ result and the verifier doesn't allow reading it.
 - Conversions between numbers, booleans and enumerations: `int(x)`, `cast(int)x`, `transmute(u32)x` and `auto_cast x`. The
   value is known to stay the same only when the new type contains all values of the original one. `int` has 32 or 64 bits
   depending on the target, so it isn't true for `int(x)` where `x` is `i64`.
+- Conversions of bytes to a string: `string(bytes)`, `cast(string)bytes` and `transmute(string)bytes`.
+- Addresses of literals `&Node{value = 1}` of structures and fixed arrays, except for headers of loops and `case`.
+- Comparisons of allocators `a == b`. When they differ, it still isn't known whether they use different arenas.
 - Conditional expressions `x if c else y` and `c ? x : y`. They split the path in the same way as `if`. Elements of their
   fixed arrays can't be read, such as `(a if c else b)[0]` and `for x in a if c else b`. The compiler doesn't copy the array,
   so later changes of `a` or `b` would be visible. The result must be stored to a variable first.
@@ -229,7 +242,8 @@ result and the verifier doesn't allow reading it.
   global variable with a pointer, must be passed explicitly. In library procedures only values written directly in the
   declaration are known, not constants.
 - A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
-  for slices and strings. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
+  for slices and strings, `copy` and `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate statement in a
+  block. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
   the directory [`contracts`](../../contracts), others can be [added](proofs.md#library-procedures). Contracts of packages
   which aren't a part of Odin can't be written yet.
 - Types from other packages, even if the program never names them: after `m := match.matcher_init(s, "%a+")` fields of `m`
@@ -249,8 +263,8 @@ result and the verifier doesn't allow reading it.
 - Fields whose type the verifier can't find out, for example `[size_of(T)]u8`: they aren't known to be zero after `new`,
   a declaration without a value or in a literal which doesn't mention them.
 - Dynamic arrays, maps, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
-- Conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
-- Addresses of literals `&Node{...}`, slice literals outside of calls and literals with fields found through `using`.
+- Other conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
+- Slice literals outside of calls and literals with fields found through `using`.
 - Fields of constants whose type is a structure: the constant can be used, but nothing is known about its pointers and
   strings.
 - Fields of arrays such as `v.x` or `v.xy`, comparisons of arrays which contain pointers or strings.

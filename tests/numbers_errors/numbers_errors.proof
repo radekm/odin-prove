@@ -1,0 +1,36 @@
+proc truncated:
+    requires owns p from a
+
+proc negative:
+    requires owns p from a
+
+proc transmuted:
+    requires owns p from a
+
+proc to_enumeration:
+    requires owns p from a
+
+proc to_int:
+    requires owns p from a
+
+proc largest_int:
+    requires owns p from a
+
+proc rounded:
+    requires owns p from a
+
+proc minimum:
+    requires owns p from a
+
+proc not_a_number:
+    requires owns p from a
+
+proc evaluated:
+    requires owns p from a
+
+proc free_node:
+    requires owns p from a
+
+proc outside:
+
+proc unsupported:

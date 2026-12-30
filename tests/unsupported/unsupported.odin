@@ -60,7 +60,7 @@ pointers :: proc(xs: []int, p: rawptr) {
 	pointer_to_slice: ^[]int
 	y := pointer_to_slice[0] // ERROR: elements of type `^[]int` aren't supported yet: `pointer_to_slice[0]`
 	n := (^Node)(p) // ERROR: call isn't supported yet: `(^Node)(p)`
-	m := cast(^Node)p // ERROR: expression isn't supported yet
+	m := cast(^Node)p // ERROR: conversion from type `rawptr` to `^Node` isn't supported yet
 	_, _, _, _, _ = q, r, y, n, m
 }
 

@@ -585,6 +585,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		if e.op.kind == .Not {
 			return {term = make_not(s, value.term)}, true
 		}
+		if e.op.kind == .Sub && type == "untyped integer" && s.terms[value.term].kind == .Constant {
+			return {term = make_integer(s, -s.terms[value.term].value)}, true
+		}
 		return make_value(v, type), true
 
 	case ^ast.Binary_Expr:
@@ -671,7 +674,14 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		return part, true
 
 	case ^ast.Call_Expr:
-		if e not_in v.procedure.calls { // `len`
+		if e not_in v.procedure.calls {
+			entity, name := called_entity(v.p, v.procedure.file, e)
+			if v.p.semantics.entities[entity].kind == .Type {
+				return cast_value(v, eval(v, e.args[0]) or_return, v.procedure.types[e.args[0]], type), true
+			}
+			if name == "min" || name == "max" {
+				return eval_min_max(v, e, name == "min")
+			}
 			if array := array_type(v.p, v.procedure.types[e.args[0]]); array != "" {
 				return {term = make_integer(s, array_length(array))}, true // the compiler doesn't evaluate the argument
 			}
@@ -681,8 +691,65 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		}
 		results := eval_call(v, e) or_return
 		return results[0] if len(results) > 0 else Value{term = OPAQUE}, true
+
+	case ^ast.Type_Cast:
+		return cast_value(v, eval(v, e.expr) or_return, v.procedure.types[e.expr], type), true
+
+	case ^ast.Auto_Cast:
+		return cast_value(v, eval(v, e.expr) or_return, v.procedure.types[e.expr], type), true
 	}
 	unreachable()
+}
+
+// Converts a number, a boolean or a value of an enumeration. The result is a new symbol, unless it's surely the same.
+cast_value :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
+	_, from_kind := resolve_type(v.p, from)
+	_, to_kind := resolve_type(v.p, to)
+	if is_same_type(v.p, from, to) || from_kind == .Boolean && to_kind == .Boolean {
+		return value
+	}
+	from_low, from_high, is_from_known := integer_range(v.p, from, word_bits = 64)
+	to_low, to_high, is_to_known := integer_range(v.p, to, word_bits = 32)
+	if info := v.solver.terms[value.term]; info.kind == .Constant && info.sort == .Int && !is_float(v.p, from) {
+		from_low, from_high, is_from_known = info.value, info.value, true
+	}
+	if is_from_known && is_to_known && to_low <= from_low && from_high <= to_high {
+		return value
+	}
+	return make_value(v, to)
+}
+
+eval_min_max :: proc(v: ^Verifier, expr: ^ast.Call_Expr, is_min: bool) -> (result: Value, ok: bool) {
+	s := v.solver
+	type := v.procedure.types[expr]
+	if len(expr.args) == 1 { // of all values of the type
+		low, high, is_known := integer_range(v.p, type, word_bits = 32)
+		low_64, high_64, _ := integer_range(v.p, type, word_bits = 64)
+		_, kind := resolve_type(v.p, type)
+		if !is_known || kind == .Enum || low != low_64 && is_min || high != high_64 && !is_min {
+			return make_value(v, type), true
+		}
+		return {term = make_integer(s, low if is_min else high)}, true
+	}
+	for arg, i in expr.args {
+		value := eval(v, arg) or_return
+		if i == 0 {
+			result = value
+			continue
+		}
+		is_better := make_less(s, value.term, result.term) if is_min else make_less(s, result.term, value.term)
+		if is_better == TRUE || is_better == FALSE {
+			result = value if is_better == TRUE else result
+			continue
+		}
+		selected := make_symbol(s, .Int)
+		for other in ([]Term{result.term, value.term}) {
+			assume(v, make_not(s, make_less(s, other, selected) if is_min else make_less(s, selected, other)))
+		}
+		assume(v, make_or(s, make_equal(s, selected, result.term), make_equal(s, selected, value.term)))
+		result.term = selected
+	}
+	return result, true
 }
 
 // Remembers that the new pointer is inside of the slice.
@@ -840,9 +907,8 @@ compare :: proc(
 
 	is_equality := operator == .Cmp_Eq || operator == .Not_Eq
 	for type in ([]string{left_type, right_type}) {
-		definition, kind := resolve_type(v.p, type)
-		switch definition {
-		case "f16", "f32", "f64", "untyped float":
+		_, kind := resolve_type(v.p, type)
+		if is_float(v.p, type) {
 			return make_value(v, "bool") // NaN isn't equal to itself
 		}
 		if kind == .Slice && is_equality { // the other side is `nil`

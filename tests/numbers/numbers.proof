@@ -1,0 +1,27 @@
+proc widened:
+    requires owns p from a
+
+proc enumerations:
+    requires owns p from a
+
+proc to_int:
+    requires owns p from a
+
+proc same_type:
+    requires owns p from a
+
+proc constants:
+    requires owns p from a
+
+proc booleans:
+    requires owns p from a
+
+proc others:
+
+proc smaller:
+    requires owns p from a
+
+proc larger:
+    requires owns p from a
+
+proc index:

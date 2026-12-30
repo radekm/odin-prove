@@ -288,6 +288,17 @@ array_type :: proc(p: ^Program, type: string) -> string {
 	return definition if kind == .Array else ""
 }
 
+// Pointers to arrays, slices and strings can be indexed directly, the result is then the type to which they point.
+indexed_type :: proc(p: ^Program, type: string) -> string {
+	if definition, kind := resolve_type(p, type); kind == .Pointer {
+		#partial switch _, pointed_kind := resolve_type(p, definition[1:]); pointed_kind {
+		case .Array, .Slice, .String:
+			return definition[1:]
+		}
+	}
+	return type
+}
+
 array_length :: proc(definition: string) -> i128 {
 	length, ok := strconv.parse_i128(definition[1:strings.index_byte(definition, ']')])
 	assert(ok)

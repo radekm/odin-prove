@@ -113,7 +113,7 @@ M={
 'sliceloopsize':('verify','	if !is_elements(type) || has_size(v.p, type) {\n','	if true {\n'),
 'slicereread':('verify','	if source.expr == nil || !finder.has_calls {','	if true || source.expr == nil {'),
 'slicerereadshared':('verify','	if block.kind == .Shared && is_region(v, block.allocator) {\n		return true //','	if block.kind == .Shared {\n		return true //'),
-'slicerereadglobal':('verify','; root in v.p.globals && root not_in v.p.changed_globals {','; root in v.p.globals {'),
+'slicerereadglobal':('verify','; sliced == type && root in v.p.globals && root not_in v.p.changed_globals {','; sliced == type && root in v.p.globals {'),
 'slicecopied':('verify','		whole = ast.unparen_expr(part.expr)\n','		break\n'),
 'slicecopiedzero':('verify','ok && number != 0 {\n					return whole','ok {\n					return whole'),
 'arrayunknown':('heap','		if element := element_type(v.p, type); !is_zero && !is_plain(v.p, element) {','		if element := element_type(v.p, type); false && !is_plain(v.p, element) {'),

@@ -687,7 +687,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			if array := array_type(v.p, v.procedure.types[e.args[0]]); array != "" {
 				return {term = make_integer(s, array_length(array))}, true // the compiler doesn't evaluate the argument
 			}
-			value = eval(v, e.args[0]) or_return
+			value, _ = eval_sliced(v, e.args[0]) or_return
 			assume(v, make_not(s, make_less(s, value.fields[1].term, make_integer(s, 0))))
 			return value.fields[1], true
 		}
@@ -821,14 +821,21 @@ uncopied_slice :: proc(v: ^Verifier, expr: ^ast.Expr) -> ^ast.Expr {
 	return whole
 }
 
-// Evaluates `xs` in `xs[i]` or `xs[i:j]`. `source` is where it was read from, its `expr` is nil when it wasn't in memory.
+// Evaluates `xs` in `xs[i]`, `xs[i:j]` or `len(xs)`, it can also be a pointer to a slice or a string. `source` is where the
+// slice was read from, its `expr` is nil when it wasn't in memory.
 eval_sliced :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, source: Place, ok: bool) {
 	operand := uncopied_slice(v, expr)
-	if !is_in_memory(v, operand) {
+	type := v.procedure.types[operand]
+	if pointed := pointed_type(v.p, type); pointed != "" {
+		pointer := eval(v, operand) or_return
+		source = {entity = -1, pointer = pointer.term, type = pointed, expr = operand}
+		type = pointed
+	} else if is_in_memory(v, operand) {
+		source = eval_place(v, operand) or_return
+	} else {
 		return eval(v, operand) or_return, {}, true
 	}
-	source = eval_place(v, operand) or_return
-	return read_place(v, source, v.procedure.types[operand]) or_return, source, true
+	return read_place(v, source, type) or_return, source, true
 }
 
 // After indices are evaluated, the compiler can read the length or the pointer again. They must be the same as in `value`.
@@ -859,14 +866,16 @@ check_sliced :: proc(v: ^Verifier, source: Place, value: Value, indices: []^ast.
 	if source.expr == nil || !finder.has_calls {
 		return true
 	}
-	if root := root_entity(v, source.expr); root in v.p.globals && root not_in v.p.changed_globals {
+	type := v.procedure.types[source.expr]
+	sliced := indexed_type(v.p, type)
+	if root := root_entity(v, source.expr); sliced == type && root in v.p.globals && root not_in v.p.changed_globals {
 		return true
 	}
 	block, _ := access(v, source) or_return
 	if block.kind == .Shared && is_region(v, block.allocator) {
 		return true // no pointers can be stored there
 	}
-	if !proves_same(v, value, read_place(v, source, v.procedure.types[source.expr]) or_return) {
+	if !proves_same(v, value, read_place(v, source, sliced) or_return) {
 		fail(v, source.expr.pos,
 		     "`%s` may be changed by the call in its index, evaluate the index before and store it in a variable",
 		     expr_text(v, source.expr))
@@ -1385,7 +1394,8 @@ eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 			check_index(v, e, make_integer(v.solver, array_length(array))) or_return
 		} else {
 			value, source := eval_sliced(v, e.expr) or_return
-			place = {entity = -1, pointer = data_pointer(value), type = memory_type(v.p, type), expr = expr}
+			place = {entity = -1, pointer = data_pointer(value), expr = expr}
+			place.type = memory_type(v.p, indexed_type(v.p, type))
 			check_index(v, e, value.fields[1].term) or_return
 			check_sliced(v, source, value, {e.index}) or_return
 		}

@@ -856,13 +856,12 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		return ""
 	}
 
-	// Returns the type of elements of a slice, a string, an array or a pointer to an array, empty after an error.
+	// Returns the type of elements of a slice, a string, an array or a pointer to one of them, empty after an error.
 	bind_elements :: proc(b: ^Binder, node: ^ast.Node, type: string) -> string {
 		if type == "" {
 			return ""
 		}
-		array := array_type(b.p, type)
-		element := element_type(b.p, array if array != "" else type)
+		element := element_type(b.p, indexed_type(b.p, type))
 		if element == "" {
 			reject(b, node, fmt.aprintf("elements of type `%s` aren't supported yet", type))
 			return ""
@@ -1118,7 +1117,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				return strings.concatenate({"[]", element_type(p, array)})
 			}
-			return "" if !is_valid else "string" if type == "untyped string" else type
+			return "" if !is_valid else "string" if type == "untyped string" else indexed_type(p, type)
 
 		case ^ast.Comp_Lit:
 			type := expected
@@ -1255,7 +1254,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			if kind == .Builtin && name == "len" && len(e.args) == 1 {
 				type := bind_expr(b, e.args[0])
-				if _, kind := resolve_type(p, type); type != "" && kind != .Slice && kind != .String && array_type(p, type) == "" {
+				_, type_kind := resolve_type(p, indexed_type(p, type))
+				if type != "" && type_kind != .Slice && type_kind != .String && type_kind != .Array {
 					reject(b, e, fmt.aprintf("`len` of type `%s` isn't supported yet", type))
 					return ""
 				}

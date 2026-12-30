@@ -1,0 +1,44 @@
+proc count:
+
+proc sum:
+
+proc call_count:
+
+proc skip:
+    borrows owns rest and rest^ in a
+
+proc skip_all:
+    requires s in a
+    loop 1:
+        invariant rest in a
+
+proc split:
+    borrows owns rest and rest^ in a
+    ensures return in a
+
+proc use_split:
+    requires s in a
+
+proc field:
+    requires text in a
+    ensures return in a
+
+proc first_name:
+    ensures live return from nodes
+
+proc change_nodes:
+    borrows owns nodes and nodes^ in a
+
+proc distinct_name:
+    ensures live return from name
+
+proc in_global:
+
+proc pointer_to_pointer:
+
+proc rows:
+
+proc call_in_index:
+
+proc part_kept:
+    requires owns xs and xs^ in a

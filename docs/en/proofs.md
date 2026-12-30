@@ -366,6 +366,9 @@ for strings, which are returned for example by `strings.clone`.
 - After `xs[i]` the verifier assumes that `i` is in bounds, because the program would end otherwise. An index which is always
   out of bounds is an error.
 - `xs[i:j]` doesn't read memory, so `xs` doesn't have to be live there.
+- `p[i]`, `p[i:j]` and `len(p)` for `p: ^[]T` or `p: ^string` mean `p^[i]`, `p^[i:j]` and `len(p^)`. They read the slice
+  through `p`, so `p` must be live too and it can't be `nil`. Not even `p[:]` is an address: when `p^` changes later, the
+  part stays as it was.
 - In `p.xs[find(p)]` and `p.xs[find(p):]` the program can read `p.xs` again after the call. If the call changed it, the
   old pointer would be used with the new length, or the new slice would be used. That's why it's an error, unless `p.xs`
   surely stays the same. For memory which is `in a` it's never sure, so the index must be stored in a variable before:

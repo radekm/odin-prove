@@ -357,6 +357,8 @@ vrátí například `strings.clone`.
 - Za `xs[i]` ověřovač předpokládá, že `i` je v mezích, protože program by jinak skončil. Index, který je mimo meze vždy, je
   chyba.
 - `xs[i:j]` paměť nečte, takže `xs` tam živý být nemusí.
+- `p[i]`, `p[i:j]` a `len(p)` pro `p: ^[]T` nebo `p: ^string` znamenají `p^[i]`, `p^[i:j]` a `len(p^)`. Čtou řez přes `p`,
+  takže živý musí být i `p` a nesmí být `nil`. Ani `p[:]` není adresa: když se `p^` potom změní, část zůstane, jaká byla.
 - V `p.xs[find(p)]` a `p.xs[find(p):]` může program číst `p.xs` znovu až po volání. Kdyby ho volání změnilo, použil by
   starý ukazatel s novou délkou, nebo nový řez. Je to proto chyba, pokud není jisté, že se `p.xs` nezměnil. U paměti, která
   je `in a`, to jisté není nikdy, takže index musí být předem v proměnné: `i := find(p)`.

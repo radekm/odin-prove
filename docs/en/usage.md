@@ -259,6 +259,8 @@ result and the verifier doesn't allow reading it.
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
 - Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and live n from first`.
   A loop therefore can't go through a list and store pointers to it or remove its nodes.
+- Calls `f(g())` where `g` returns several values and each of them is one argument. The values must be stored to variables
+  first.
 - Borrowing from a slice literal, such as `find_name({"a", "b"})` with `ensures live return`.
 - Passing an owned slice or array as a live parameter or making it `in a`, when nothing is known about its
   [elements](proofs.md#pointers-in-elements) and they can contain pointers.

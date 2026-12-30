@@ -9,12 +9,12 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context` and `next` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
-# `arrays`, `literals`, `exits`, `indirect`, `live`, `context` and `iterators`
+# `indirect`, `behind`, `context`, `next` and `copy` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
+# `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators` and `copies`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
-'storelive':('verify','			if !is_plain(v.p, v.procedure.types[place.expr]) {\n				is_loan','			if find_loan(v, block.allocator) < 0 {\n				return true\n			}\n			if !is_plain(v.p, v.procedure.types[place.expr]) {\n				is_loan'),
+'storelive':('verify','			if !is_plain(v.p, type) {\n				is_loan','			if find_loan(v, block.allocator) < 0 {\n				return true\n			}\n			if !is_plain(v.p, type) {\n				is_loan'),
 'nocheck':('verify','			check_live(v, &visited, value, place.type, arg.pos, purpose) or_return','			_, _ = check_live, value'),
 'keeps':('heap','			search(p, visited, known, param, inner[:], field.type) or_return','			_ = search(p, visited, known, param, inner[:], field.type)'),
 'sharedany':('heap','	if inner == outer || inner == v.static {','	if inner == outer || inner == v.static || inner == v.live {'),
@@ -45,7 +45,7 @@ M={
 'walkallocators':('heap','	region := region_of(v, reach)\n	add_shared','	region := region_of(v, {chunks = reach.chunks})\n	add_shared'),
 'walkpath':('heap','	return a.root == b.root && a.index == b.index &&','	return a.root == b.root &&'),
 'walkshared':('heap','find_shared(v, pointer, region) >= 0) {','find_shared(v, pointer) >= 0) {'),
-'varsend':('verify','		lose_chunk(v, index, fmt.aprintf("`%s` ended", entity.name))\n',''),
+'varsend':('verify','		lose_chunk(v, index, fmt.aprintf("`%s` ended", local.name))\n',''),
 'varslost':('verify','		if index < 0 {\n			fail(v, v.pos, "`%s` ends','		if index < 0 {\n			continue\n		}\n		if index < 0 {\n			fail(v, v.pos, "`%s` ends'),
 'varsreturn':('verify','	v.pos = pos\n	end_locals(v, visible) or_return\n','	v.pos = pos\n	if flow.kind == .Next {\n		end_locals(v, visible) or_return\n	}\n'),
 'varsunnamed':('heap','				append(&v.origins, Origin{block.pointer, block.allocator})\n','				append(&v.origins, Origin{block.pointer, v.params[len(v.params) - 1].term})\n'),
@@ -58,7 +58,7 @@ M={
 'varschangedend':('verify','			end_loans(v, block^, fmt.aprintf("`%s` may be changed','			_ = (fmt.aprintf("`%s` may be changed'),
 'varscond':('verify','	if cond != nil {\n		ast.walk(','	if false {\n		ast.walk('),
 'varskept':('verify','				if !is_kept {\n','				if false && !is_kept {\n'),
-'varsnumbers':('verify','		block.value = forget_numbers(v, block.value, type)\n		append','		append'),
+'varsnumbers':('verify','		block.value = forget_numbers(v, block.value, local.type)\n		append','		append'),
 'varsresult':('verify','		v.chunks[chunk].value = value\n','		_ = value\n'),
 'varsresultlocal':('verify','	} else if local.pointer == OPAQUE {\n		local.value = value\n','	} else if local.pointer == OPAQUE {\n		_ = local\n'),
 'varsglobalstore':('heap','	if inner == outer || inner == v.static {','	if inner == outer || inner == v.static || outer == v.forever && is_region(v, inner) {'),
@@ -101,7 +101,7 @@ M={
 'slicemoved':('heap','				return check_shared(v, base, base_type, allocator, pos, base_purpose)\n','				_, _, _ = base, base_type, base_purpose\n				return true\n'),
 'slicelivepart':('heap','					check_live(v, visited, contents, memory_type(v.p, type), pos, purpose) or_return\n','					_ = contents\n'),
 'slicestored':('verify','	if is_static(v, element, type) {\n','	if is_static(v, element, type) || true {\n'),
-'sliceloan':('verify','		if !is_plain(v.p, v.procedure.types[place.expr]) {\n			end_loans','		if !is_elements(block.type) && !is_plain(v.p, v.procedure.types[place.expr]) {\n			end_loans'),
+'sliceloan':('verify','		if !is_plain(v.p, type) {\n			end_loans','		if !is_elements(block.type) && !is_plain(v.p, type) {\n			end_loans'),
 'sliceread':('heap','			return index >= 0\n		case .Unknown:','			return true\n		case .Unknown:'),
 'slicemake':('verify','		if decide(v, is_null(v, pointer)) {\n			results[0] = make_value(','		if proves(v, is_null(v, pointer)) {\n			results[0] = make_value('),
 'slicenilsize':('heap',' && has_size(v.p, memory) {',' {'),
@@ -162,7 +162,7 @@ M={
 'exitglobal':('main','case ^ast.Type_Cast, ^ast.Auto_Cast: //','case ^ast.Or_Else_Expr: //'),
 'exitselected':('verify','		selected := e.x if decide(v, (eval(v, e.cond) or_return).term) else e.y\n','		selected := e.y if decide(v, (eval(v, e.cond) or_return).term) else e.x\n'),
 'exitelements':('bind','			case ^ast.Ternary_If_Expr:\n				reject(b, expr, "elements of a conditional expression aren\'t supported yet")\n				return false\n',''),
-'exitheader':('bind','			if b.in_header {','			if false {'),
+'exitheader':('bind','			if b.in_header {\n				// In','			if false {\n				// In'),
 'exithidden':('verify','			append(&v.chunks, ..v.hidden[hidden:]) // it could','			_ = 0 // it could'),
 'exitstored':('verify','		store_result(v, index, value)\n		flow','		flow'),
 'exitresult':('verify','		flow.results[index] = value\n',''),
@@ -202,6 +202,19 @@ M={
 'nextvalue':('verify','convert(v, values[i], types[i], type))\n','make_value(v, type, is_zero = true))\n'),
 'nextelements':('bind','	return kind != .Enum // `#opt','	_, first_kind := resolve_type(p, types[0])\n	return kind != .Enum && first_kind != .Slice // `#opt'),
 'nextallocator':('bind','	return kind != .Enum // `#opt','	return kind != .Unknown // `#opt'),
+'copyread':('verify','		store(v, places[0], read_place(v, places[1], element) or_return) or_return\n','		store(v, places[0], make_value(v, element, is_zero = true)) or_return\n'),
+'copywrite':('verify','		store(v, places[0], read_place(v, places[1], element) or_return) or_return\n','		read_place(v, places[1], element) or_return\n'),
+'copycount':('verify','		assume(v, is_same)\n','		_ = is_same\n		assume(v, make_equal(s, count, args[0].fields[1].term))\n'),
+'copyempty':('verify','		if decide(v, make_equal(s, count, make_integer(s, 0))) {\n			break','		if proves(v, make_equal(s, count, make_integer(s, 0))) {\n			break'),
+'copyreread':('verify','			whole = ast.unparen_expr(converted)\n			continue\n','			break\n'),
+'copybytes':('bind',' || from_kind == .Slice && element == "u8" {',' || from_kind == .Slice && element != "" {'),
+'copyliteralend':('verify','		if local.pointer == OPAQUE || local.is_reference || local.has_ended {\n			continue','		if local.pointer == OPAQUE || local.is_reference || local.has_ended || local.entity < 0 {\n			continue'),
+'copyliteralheader':('bind','					if b.in_header { // each','					if false { // each'),
+'copyliteralfree':('verify','pointer = pointer, allocator = v.stack, type = type','pointer = pointer, allocator = v.stack if entity >= 0 else v.contexts[0].term, type = type'),
+'copyguard':('verify','			v.guard = allocator\n','			v.guard = nil\n'),
+'copyguardarena':('verify','			find_owned_arena(v, allocator, expr.pos, fmt.aprintf("`%s`", expr_text(v, expr))) or_return\n','			if find_arena(v, allocator) < 0 {\n				break\n			}\n'),
+'copyguardignore':('verify','		if !decide(v, args[0].term) { //','		if !decide(v, args[0].term) && call.args[0] == nil { //'),
+'copyguardnested':('bind','callee.builtin == .Temp_Guard && b.guard != expr {','false {'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -217,7 +230,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

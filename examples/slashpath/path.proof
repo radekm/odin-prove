@@ -4,9 +4,9 @@ proc is_separator:
 
 proc is_abs:
 
-// The result is a part of `path` or a clone, depending on `new`, which contracts can't mention. The same holds for `ext` and
-// `name`.
 proc base:
+    ensures new or live last_element from path
+    ensures !new or last_element == nil or owns last_element from allocator
     loop 1:
         invariant live path from path
 
@@ -37,8 +37,12 @@ proc join:
         invariant arena(context.temp_allocator)
 
 proc ext:
+    ensures new or live return from path
+    ensures !new or return == nil or owns return from allocator
 
 proc name:
+    ensures new or live name from path
+    ensures !new or name == nil or owns name from allocator
     loop 1:
         invariant live name from path
 

@@ -30,9 +30,10 @@ proc list_destroy:
   pro všechny ukazatele v nich.
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
-- `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání, viz [níže](#or).
+- `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání nebo `bool`, viz [níže](#or).
 - `==`, `!=`: ukazatel, řez nebo řetězec s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`. Prázdný řez nebo
   řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
+- `x`, `!x`: `x` typu `bool` je `true`, nebo `false`.
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
   tomu použití předcházet `owns`. Alokátory v predikátu musí být jeho parametry.
 
@@ -45,7 +46,7 @@ Paměť má jen jednoho vlastníka, takže `owns p from a and owns q from a` zna
 by `free(p, a)` a po něm `free(q, a)` mohlo uvolnit tentýž blok dvakrát. Ze stejného důvodu
 `owns n from a and list(n.next, a)` znamená, že `n` není ve zbytku seznamu.
 
-Týká se to jen `owns`, `arena` a predikátů, které je obsahují. `in`, `live` a porovnání nic nevlastní:
+Týká se to jen `owns`, `arena` a predikátů, které je obsahují. `in`, `live`, porovnání a `bool` nic nevlastní:
 
 - `p in a and q in a`: `p` a `q` se smí rovnat.
 - `owns p from a and p != nil`: obě části mluví o `p`, vlastní ho jen první.
@@ -60,11 +61,38 @@ to s několika `ensures` a s několika invarianty jednoho cyklu.
 Když `A` platí, `A or B` o `B` nic neříká. `n == nil or owns n from a` tedy znamená, že buď je `n` `nil` a nevlastní se
 nic, nebo `n` není `nil` a vlastní se.
 
-Ověřovač pokračuje pro každou možnost zvlášť, takže je musí umět rozlišit. Porovnání se rozhodnout dá, vlastnictví ne:
-za běhu nic neříká, která část `owns p from a or owns q from a` platí, takže by nešlo uvolnit ani jeden z ukazatelů. Proto
-vlevo nesmí být `owns`, `in`, `live`, `arena`, predikát ani `and`.
+Ověřovač pokračuje pro každou možnost zvlášť, takže je musí umět rozlišit. Porovnání a `bool` se rozhodnout dají,
+vlastnictví ne: za běhu nic neříká, která část `owns p from a or owns q from a` platí, takže by nešlo uvolnit ani jeden
+z ukazatelů. Proto vlevo nesmí být `owns`, `in`, `live`, `arena`, predikát ani `and`.
 
-Možností může být víc, všechny kromě poslední musí být porovnání: `p == nil or p == q or owns p from a`.
+Možností může být víc, všechny kromě poslední musí být porovnání nebo `bool`: `p == nil or p == q or owns p from a`.
+
+Kontrakt může záviset na parametru nebo na jiném výsledku:
+
+```
+base :: proc(path: string, new := false, a := context.allocator) -> string {
+	res := path[strings.last_index(path, "/") + 1:]
+	return strings.clone(res, a) if new else res
+}
+
+create :: proc(a: Allocator) -> (n: ^Node, ok: bool) {
+	n = new(Node, a)
+	return n, n != nil
+}
+```
+
+```
+proc base:
+    ensures new or live return from path
+    ensures !new or return == nil or owns return from a
+
+proc create:
+    ensures !ok or owns n from a
+```
+
+`!new or B` se čte „když platí `new`, platí `B`“. Po `base(path)` volající ví, že výsledek je část `path`, po
+`base(path, true, a)` může výsledek uvolnit. Po `n, ok := create(a)` může `n` uvolnit jen tam, kde zkontroloval `ok`. V cyklu,
+který `n` uvolňuje, může být invariant `is_freed or owns n from a`.
 
 ## Arény
 
@@ -890,6 +918,7 @@ atom      = "owns" path [ "from" path ]
           | "live" path [ "from" path ]
           | path "in" path
           | value ( "==" | "!=" ) value
+          | [ "!" ] path
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
 value     = path | '""' .

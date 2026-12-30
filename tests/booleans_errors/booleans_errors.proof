@@ -1,0 +1,42 @@
+predicate maybe_owned(n: ^Node, is_lost: bool, a: Allocator):
+    is_lost or n == nil or (owns n from a and n.next == nil)
+
+proc read_maybe_owned:
+    requires maybe_owned(n, is_lost, a)
+
+proc choose:
+    ensures is_new or live return from n
+    ensures !is_new or return == nil or owns return from a
+
+proc wrong_choice:
+    ensures is_new or live return from n
+
+proc free_chosen:
+
+proc chosen_after_free:
+
+proc not_checked:
+
+proc create:
+    ensures !ok or owns n from a
+
+proc take:
+    requires !is_owned or owns n from a
+
+proc give:
+
+proc given:
+    requires owns n from a
+
+proc free_in_loop:
+    requires owns n from a
+    loop 1:
+        invariant is_freed or owns n from a
+
+proc must_hold:
+    requires x
+
+proc call:
+
+proc contradiction:
+    requires x and !x // ERROR: requirements of `contradiction` contradict each other

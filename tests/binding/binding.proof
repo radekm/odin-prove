@@ -25,6 +25,8 @@ predicate unknown_type(n: Missing): // ERROR: type `Missing` of parameter `n` is
 
 proc outer:
     requires last == nil // ERROR: `last` is a result
+    requires first // ERROR: expected a boolean, found type `^Node`
+    requires first == nil or !a // ERROR: expected a boolean, found type `Allocator`
     requires return == nil // ERROR: `return` can be used only in `ensures`
     ensures return in a and last in a
     requires live first // ERROR: `live` is needed here only for values behind pointers from `owns`

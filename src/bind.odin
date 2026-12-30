@@ -285,6 +285,12 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			return
 		}
 
+	case .True, .False:
+		if path_kind(p, values[0]) != .Boolean {
+			report(p, .Error, values[0].pos, "expected a boolean, found type `%s`", path_type(values[0]))
+			return
+		}
+
 	case .Arena:
 		if len(values) != 1 {
 			report(p, .Error, assertion.pos, "`arena` needs one argument, there are %d", len(values))

@@ -1,2 +1,2 @@
 proc h:
-    requires (p in p or p == nil) // ERROR: only a comparison can be on the left side of `or`
+    requires (p in p or p == nil) // ERROR: only a comparison or a boolean can be on the left side of `or`

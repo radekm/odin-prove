@@ -189,8 +189,6 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
 V [`examples/slashpath`](../../examples/slashpath) je nezměněný balíček `core:path/slashpath`. Dokázaných je všech jeho 17
 procedur a věří se jen kontraktům volaných knihovních procedur. Některé kontrakty říkají méně, než co procedury dělají:
 
-- `base`, `ext` a `name` vrací část cesty, nebo její kopii, když je `new` `true`. Tvrzení nemohou zmiňovat `bool`, takže
-  volající o výsledku nic neví.
 - `split_elements` vrací vlastněný řez, ale o řetězcích v něm nejde nic říct.
 - `clean`, `dir` a `join` mohou vrátit jen začátek alokovaného bloku, který nejde samostatně uvolnit, takže výsledek je jen
   `in allocator`.

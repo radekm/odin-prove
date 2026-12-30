@@ -9,8 +9,9 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next` and `copy` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
-# `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators` and `copies`
+# `indirect`, `behind`, `context`, `next`, `copy` and `bool` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
+# `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators`, `copies` and
+# `booleans`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -215,6 +216,10 @@ M={
 'copyguardarena':('verify','			find_owned_arena(v, allocator, expr.pos, fmt.aprintf("`%s`", expr_text(v, expr))) or_return\n','			if find_arena(v, allocator) < 0 {\n				break\n			}\n'),
 'copyguardignore':('verify','		if !decide(v, args[0].term) { //','		if !decide(v, args[0].term) && call.args[0] == nil { //'),
 'copyguardnested':('bind','callee.builtin == .Temp_Guard && b.guard != expr {','false {'),
+'boolvalue':('heap','		return make_not(v.solver, a.term) if assertion.kind == .False else a.term, true\n','		return a.term, true\n'),
+'boolproved':('heap','	case .Equal, .Not_Equal, .True, .False:\n		if !proves(','	case .True, .False:\n	case .Equal, .Not_Equal:\n		if !proves('),
+'boolskipped':('heap','				return true\n			}\n		}\n		return consume(v, scope, assertion.parts[last])\n','				return true\n			}\n			if part.kind == .True || part.kind == .False {\n				return true\n			}\n		}\n		return consume(v, scope, assertion.parts[last])\n'),
+'boolkeeps':('heap','		if assertion.kind != .Equal {\n','		if assertion.kind == .True || assertion.kind == .False {\n			return true\n		}\n		if assertion.kind != .Equal {\n'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -230,7 +235,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

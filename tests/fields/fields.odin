@@ -276,7 +276,7 @@ reset :: proc(a: Allocator) {
 
 config: State
 
-// Types of its fields aren't exported.
+// The exported definition has only the number of fields.
 Large :: struct {
 	a0, a1, a2, a3, a4, a5, a6, a7, a8, a9: int,
 	b0, b1, b2, b3, b4, b5, b6, b7, b8, b9: int,
@@ -289,7 +289,6 @@ in_large_structure :: proc(a: Allocator) {
 	if large == nil {
 		return
 	}
-	large.list.first = nil
 	push(&large.list, 1, a)
 	large.b1 = 1
 	set(&large.b2, 2)

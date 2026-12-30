@@ -1994,7 +1994,7 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 				block.value.fields[address.field] = {term = OPAQUE}
 			}
 			if part.value.term == OPAQUE && len(part.value.fields) == 0 {
-				part.value = make_value(v, address.type) // types of fields of large structures aren't exported
+				part.value = make_value(v, address.type) // the type of the field could be unknown
 			}
 			split := slice.clone_to_dynamic(block.split)
 			append(&split, address.field)

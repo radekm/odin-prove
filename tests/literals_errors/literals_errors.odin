@@ -18,11 +18,12 @@ Box :: struct {
 	nodes: [2]Node,
 }
 
-// Types of its fields aren't in the definition.
+// The exported definition has only the number of fields.
 Large :: struct {
 	f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15: int,
 	node:                                                                 ^Node,
 	name:                                                                 string,
+	sized:                                                                [size_of(u16)]^Node, // the verifier can't evaluate the length
 }
 
 wrong_field :: proc(first: ^Node, a: Allocator) -> ^Node {
@@ -104,8 +105,8 @@ freed_in_large :: proc(x: ^Node, a: Allocator) {
 
 unknown_in_large :: proc() {
 	l := Large{f0 = 1}
-	if l.node != nil {
-		l.node.value = 1 // ERROR: `l.node.value` isn't proved to be in live memory
+	if l.sized[0] != nil {
+		l.sized[0].value = 1 // ERROR: `l.sized[0].value` isn't proved to be in live memory
 	}
 }
 

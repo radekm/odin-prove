@@ -7,7 +7,6 @@ import tool_format "core:odin/tool-format"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
-import "core:strconv"
 import "core:strings"
 
 Variable :: struct {
@@ -190,7 +189,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				return
 			}
 			if next == "" {
-				report(p, .Error, path.pos, "the type of `%s` isn't known, because its structure has too many fields", step)
+				report(p, .Error, path.pos, "the type of `%s` isn't known, for example because its declaration depends on the target", step)
 				return
 			}
 			type = next
@@ -577,33 +576,10 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 		}
 
 		file := load_file(p, path) if path != "" else nil
-		Finder :: struct {
-			offset: int,
-			lit:    ^ast.Proc_Lit,
-		}
-		finder := Finder{offset = entity.offset}
-		visitor := ast.Visitor {
-			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
-				finder := (^Finder)(v.data)
-				if node == nil || finder.lit != nil {
-					return nil
-				}
-				if decl, is_decl := node.derived.(^ast.Value_Decl); is_decl && len(decl.names) == 1 && len(decl.values) == 1 {
-					if decl.names[0].pos.offset == finder.offset {
-						finder.lit, _ = decl.values[0].derived_expr.(^ast.Proc_Lit)
-					}
-				}
-				return v
-			},
-			data = &finder,
-		}
-		if file != nil {
-			for decl in file.decls {
-				ast.walk(&visitor, decl)
+		if declaration := find_declaration(file, entity.offset) if file != nil else {}; declaration.value != nil {
+			if lit, is_lit := declaration.value.derived_expr.(^ast.Proc_Lit); is_lit {
+				callee, _ = make_procedure(p, entity.name, entity_index, file, lit)
 			}
-		}
-		if finder.lit != nil {
-			callee, _ = make_procedure(p, entity.name, entity_index, file, finder.lit)
 		}
 		if callee == nil {
 			report(p, .Error, pos, "the declaration of `%s` isn't supported yet", entity.name)
@@ -919,42 +895,6 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		report(b.p, .Error, node.pos, "%s: `%s`", what, first_line)
 	}
 
-	// The type the way it's exported, empty when it isn't supported.
-	type_text :: proc(b: ^Binder, expr: ^ast.Expr) -> string {
-		inner: string
-		#partial switch e in expr.derived_expr {
-		case ^ast.Paren_Expr:
-			return type_text(b, e.expr)
-		case ^ast.Ident:
-			return e.name
-		case ^ast.Selector_Expr:
-			return e.field.name
-		case ^ast.Pointer_Type:
-			inner = type_text(b, e.elem)
-			return strings.concatenate({"^", inner}) if inner != "" else ""
-		case ^ast.Array_Type:
-			inner = type_text(b, e.elem)
-			if inner == "" || e.tag != nil {
-				return ""
-			}
-			if e.len == nil {
-				return strings.concatenate({"[]", inner})
-			}
-			text := ""
-			#partial switch length in ast.unparen_expr(e.len).derived_expr {
-			case ^ast.Basic_Lit:
-				text = length.tok.text
-			case ^ast.Ident:
-				if entity := find_entity(b.p, b.procedure.file, length.pos.offset); entity >= 0 {
-					text = b.p.semantics.entities[entity].value
-				}
-			}
-			count, ok := strconv.parse_i128(text)
-			return fmt.aprintf("[%d]%s", count, inner) if ok else ""
-		}
-		return ""
-	}
-
 	// Returns the type of elements of a slice, a string, an array or a pointer to one of them, empty after an error.
 	bind_elements :: proc(b: ^Binder, node: ^ast.Node, type: string) -> string {
 		if type == "" {
@@ -1067,6 +1007,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 	// Returns an empty type after an error. Literals without a type have the `expected` one.
 	bind_expr :: proc(b: ^Binder, expr: ^ast.Expr, expected := "") -> string {
 		type := bind_expr_type(b, expr, expected)
+		if is_qualified(type) {
+			reject(b, expr, fmt.aprintf("type `%s` can't be told apart from another one with the same name", type))
+			type = ""
+		}
 		b.procedure.types[expr] = type
 		return type
 	}
@@ -1243,11 +1187,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				_, is_counted = array.len.derived_expr.(^ast.Unary_Expr) // `[?]T`
 			}
 			if is_counted {
-				if inner := type_text(b, array.elem); inner != "" && array.tag == nil {
+				if inner := type_from_ast(b.p, b.procedure.file, array.elem); inner != "" && array.tag == nil {
 					type = fmt.aprintf("[%d]%s", len(e.elems), inner)
 				}
 			} else if e.type != nil {
-				type = type_text(b, e.type)
+				type = type_from_ast(b.p, b.procedure.file, e.type)
 			}
 			_, kind := resolve_type(p, type)
 			// `{}` is a zero value of any type.
@@ -1340,11 +1284,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			index, name := called_entity(p, file, e)
 			kind := p.semantics.entities[index].kind if index >= 0 else .Invalid
 			if kind == .Type && len(e.args) == 1 {
-				return bind_cast(b, e, e.args[0], type_text(b, e.expr))
+				return bind_cast(b, e, e.args[0], type_from_ast(b.p, b.procedure.file, e.expr))
 			}
 			if kind == .Builtin && (name == "min" || name == "max") {
 				if len(e.args) == 1 { // of all values of a type
-					type := type_text(b, e.args[0])
+					type := type_from_ast(b.p, b.procedure.file, e.args[0])
 					if _, type_kind := resolve_type(p, type); type_kind != .Number && type_kind != .Enum {
 						reject(b, e, UNSUPPORTED)
 						return ""
@@ -1422,7 +1366,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					continue
 				}
 				if (callee.builtin == .New || callee.builtin == .Make) && i == 0 {
-					result = type_text(b, arg)
+					result = type_from_ast(b.p, b.procedure.file, arg)
 					if result == "" {
 						reject(b, arg, "allocating this type isn't supported yet")
 						ok = false
@@ -1484,7 +1428,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return bind_exit(b, e, e.expr)
 
 		case ^ast.Type_Cast:
-			return bind_cast(b, e, e.expr, type_text(b, e.type), is_transmute = e.tok.kind == .Transmute)
+			return bind_cast(b, e, e.expr, type_from_ast(b.p, b.procedure.file, e.type), is_transmute = e.tok.kind == .Transmute)
 
 		case ^ast.Auto_Cast:
 			return bind_cast(b, e, e.expr, expected)
@@ -1716,6 +1660,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				_, kind := resolve_type(b.p, type)
 				array := array_type(b.p, type)
 				is_supported &&= !is_bound || kind == .Slice || array != ""
+				if element := element_type(b.p, array if array != "" else type); is_bound && is_supported && is_qualified(element) {
+					reject(b, s, fmt.aprintf("type `%s` can't be told apart from another one with the same name", element))
+					is_bound = false
+				}
 				if is_reference && is_supported && is_bound {
 					is_bound = bind_elements(b, s, type) != ""
 					if is_bound && kind == .Array {

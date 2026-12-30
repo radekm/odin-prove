@@ -1,0 +1,9 @@
+proc count_words:
+    loop 1:
+        invariant live matcher from matcher
+
+proc first_capture:
+
+proc freed_haystack:
+
+proc own_error:

@@ -64,7 +64,8 @@ proc loops:
         invariant first in a
 
 proc many_fields:
-    requires big.a == nil // ERROR: the type of `a` isn't known
+    requires big.a == nil
+    requires big.r == nil // ERROR: the type of `r` isn't known
 
 proc two_results:
     ensures return == nil // ERROR: `return` needs exactly one result, there are 2

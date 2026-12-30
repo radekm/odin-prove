@@ -123,7 +123,7 @@ literals :: proc(a: Allocator) {
 	promoted := Counts{next = nil} // ERROR: field of type `Counts` isn't supported yet: `next = nil`
 	unknown := Counts{by_kind = {}} // ERROR: literal of type `[Kind]int` isn't supported yet: `{}`
 	inner := Counts{names = {"a"}} // ERROR: literal of type `[]string` isn't supported yet: `{"a"}`
-	anonymous := struct{x: int}{1} // ERROR: expression isn't supported yet
+	anonymous := struct #packed {x: int}{1} // ERROR: expression isn't supported yet
 	kinds: bit_set[Kind] = {.A} // ERROR: literal of type `bit_set[Kind]` isn't supported yet: `{.A}`
 	allocator := Allocator{data = nil} // ERROR: literal of type `Allocator` isn't supported yet
 	_, _, _, _, _, _ = n, names, by_kind, no_name, promoted, unknown

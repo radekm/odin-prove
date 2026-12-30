@@ -46,6 +46,7 @@ ambiguous_field :: proc(n: ^Node) -> ^Node {
 
 Big :: struct {
 	a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p, q: ^Other,
+	r:                                                 [size_of(u16)]^Other,
 }
 many_fields :: proc(big: ^Big) -> ^Other {
 	return big.q

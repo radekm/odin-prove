@@ -59,6 +59,9 @@ Program :: struct {
 	odin_root:       string,
 	types:           map[string]string, // definitions by names, empty when ambiguous
 	type_entities:   map[string]int, // the first entity of that name
+	type_names:      map[^ast.Expr]string, // names in `types` by values of declarations
+	undefined_types: [dynamic]Declaration, // those which aren't exported, see `complete_types`
+	packages:        map[string]map[string]Declaration, // constants by directories, empty when ambiguous, filled lazily
 	globals:         map[int]struct{}, // entities of supported global variables
 	changed_globals: map[int]struct{}, // those of them which something in the package may change
 	contracts:       string, // directory with contracts of library procedures, empty when there is none
@@ -257,7 +260,10 @@ check :: proc(
 	if p.types["Allocator_Error"] != ALLOCATOR_ERROR_DEFINITION {
 		p.types["Allocator_Error"] = "" if "Allocator_Error" in p.types else ALLOCATOR_ERROR_DEFINITION
 	}
-	find_ambiguous_types(p)
+	for &exported in p.semantics.exported {
+		p.exported[p.semantics.files[exported.file]] = &exported
+	}
+	complete_types(p)
 
 	proofs := new(Proofs)
 	entries, entries_err := os.read_all_directory_by_path(directory, context.allocator)
@@ -284,7 +290,6 @@ check :: proc(
 
 	for &exported in p.semantics.exported {
 		path := p.semantics.files[exported.file]
-		p.exported[path] = &exported
 		file := load_file(p, path)
 		if file == nil {
 			fmt.eprintfln("Cannot parse %s", path)

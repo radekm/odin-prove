@@ -287,3 +287,31 @@ is_same_name :: proc(n: ^Node, name: string) -> bool {
 	}
 	return n.name[1:] == name
 }
+
+sizes := []int{1, 2, 3}
+
+// The compiler can read the slice again after the call, but the call can't change it.
+call_in_index :: proc(table: ^Table, live_table: ^Table, xs: []int, a: Allocator) -> int {
+	ys := xs
+	zs := xs[:sum(ys)]
+	total := table.sizes[sum(xs):][0] + live_table.sizes[sum(live_table.sizes)] + sizes[sum(zs)]
+	return total + ys[sum(ys[:])] + sum(ys[sum(xs):sum(xs)])
+}
+
+changed_copies :: proc(xs, other: []int) -> (total: int) {
+	xs := xs
+	from := 1
+	for x in xs[1:] {
+		total += x
+		xs = other
+	}
+	for x in xs[from:] {
+		total += x
+		xs = other
+	}
+	for x in xs[:len(xs)] {
+		total += x
+		xs = other
+	}
+	return
+}

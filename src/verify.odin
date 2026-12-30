@@ -626,6 +626,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		return read_fields(v, array, {{-1, type}}, type, expr.pos), true
 
 	case ^ast.Slice_Expr:
+		source: Place
 		if array := array_type(v.p, v.procedure.types[e.expr]); array != "" {
 			place: Place
 			if pointed_type(v.p, v.procedure.types[e.expr]) != "" {
@@ -641,7 +642,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			value.fields[1].term = make_integer(s, array_length(array))
 			assume(v, make_not(s, is_null(v, value.fields[0].term)))
 		} else {
-			value = eval(v, e.expr) or_return
+			value, source = eval_sliced(v, e.expr) or_return
 		}
 		pointer, length := data_pointer(value), value.fields[1].term
 		low, high := make_integer(s, 0), length
@@ -651,6 +652,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		if e.high != nil {
 			high = index_term(v, eval(v, e.high) or_return, v.procedure.types[e.high])
 		}
+		check_sliced(v, source, value, {e.low, e.high}) or_return
 		is_ordered := make_and(s, make_not(s, make_less(s, low, make_integer(s, 0))), make_not(s, make_less(s, high, low)))
 		check_bounds(v, expr, make_and(s, is_ordered, make_not(s, make_less(s, length, high)))) or_return
 		starts_at_zero := proves(v, make_equal(s, low, make_integer(s, 0)))
@@ -790,6 +792,87 @@ check_index :: proc(v: ^Verifier, expr: ^ast.Index_Expr, length: Term) -> (ok: b
 	index := index_term(v, eval(v, expr.index) or_return, v.procedure.types[expr.index])
 	is_negative := make_less(v.solver, index, make_integer(v.solver, 0))
 	return check_bounds(v, expr, make_and(v.solver, make_not(v.solver, is_negative), make_less(v.solver, index, length)))
+}
+
+// Returns `xs` for `xs[:]` and `xs[0:]`, because the compiler doesn't copy the slice there.
+uncopied_slice :: proc(v: ^Verifier, expr: ^ast.Expr) -> ^ast.Expr {
+	whole := ast.unparen_expr(expr)
+	for {
+		part := whole.derived_expr.(^ast.Slice_Expr) or_break
+		if _, kind := resolve_type(v.p, v.procedure.types[part.expr]); kind != .Slice || part.high != nil {
+			break
+		}
+		if part.low != nil {
+			// It isn't known which expressions are constants, so just those which surely aren't zero are recognized.
+			#partial switch low in ast.unparen_expr(part.low).derived_expr {
+			case ^ast.Basic_Lit:
+				if number, ok := strconv.parse_i128(low.tok.text); ok && number != 0 {
+					return whole
+				}
+			case ^ast.Ident:
+				entity := find_entity(v.p, v.procedure.file, low.pos.offset)
+				if kind := v.p.semantics.entities[entity].kind; kind == .Parameter || kind == .Variable {
+					return whole
+				}
+			}
+		}
+		whole = ast.unparen_expr(part.expr)
+	}
+	return whole
+}
+
+// Evaluates `xs` in `xs[i]` or `xs[i:j]`. `source` is where it was read from, its `expr` is nil when it wasn't in memory.
+eval_sliced :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, source: Place, ok: bool) {
+	operand := uncopied_slice(v, expr)
+	if !is_in_memory(v, operand) {
+		return eval(v, operand) or_return, {}, true
+	}
+	source = eval_place(v, operand) or_return
+	return read_place(v, source, v.procedure.types[operand]) or_return, source, true
+}
+
+// After indices are evaluated, the compiler can read the length or the pointer again. They must be the same as in `value`.
+check_sliced :: proc(v: ^Verifier, source: Place, value: Value, indices: []^ast.Expr) -> (ok: bool) {
+	Finder :: struct {
+		v:         ^Verifier,
+		has_calls: bool,
+	}
+	finder := Finder{v = v}
+	visitor := ast.Visitor {
+		visit = proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			if node == nil {
+				return nil
+			}
+			finder := (^Finder)(visitor.data)
+			if call, is_call := node.derived.(^ast.Call_Expr); is_call {
+				finder.has_calls ||= call in finder.v.procedure.calls
+			}
+			return visitor
+		},
+		data = &finder,
+	}
+	for index in indices {
+		if index != nil {
+			ast.walk(&visitor, index)
+		}
+	}
+	if source.expr == nil || !finder.has_calls {
+		return true
+	}
+	if root := root_entity(v, source.expr); root in v.p.globals && root not_in v.p.changed_globals {
+		return true
+	}
+	block, _ := access(v, source) or_return
+	if block.kind == .Shared && is_region(v, block.allocator) {
+		return true // no pointers can be stored there
+	}
+	if !proves_same(v, value, read_place(v, source, v.procedure.types[source.expr]) or_return) {
+		fail(v, source.expr.pos,
+		     "`%s` may be changed by the call in its index, evaluate the index before and store it in a variable",
+		     expr_text(v, source.expr))
+		return
+	}
+	return true
 }
 
 // Goes through `fields` from the value to its part with the given type.
@@ -1296,15 +1379,16 @@ eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 			place.fields, place.expr = slice.concatenate([][]Place_Field{place.fields, {element}}), expr
 			return place, true
 		}
-		value := eval(v, e.expr) or_return
-		place = {entity = -1, pointer = data_pointer(value), type = array, expr = expr}
-		length: Term
 		if array != "" {
-			length = make_integer(v.solver, array_length(array))
+			pointer := eval(v, e.expr) or_return
+			place = {entity = -1, pointer = pointer.term, type = array, expr = expr}
+			check_index(v, e, make_integer(v.solver, array_length(array))) or_return
 		} else {
-			place.type, length = memory_type(v.p, type), value.fields[1].term
+			value, source := eval_sliced(v, e.expr) or_return
+			place = {entity = -1, pointer = data_pointer(value), type = memory_type(v.p, type), expr = expr}
+			check_index(v, e, value.fields[1].term) or_return
+			check_sliced(v, source, value, {e.index}) or_return
 		}
-		check_index(v, e, length) or_return
 		place.fields = slice.clone([]Place_Field{element})
 		return place, true
 	case ^ast.Selector_Expr:
@@ -1920,12 +2004,13 @@ next_element :: proc(
 	// The compiler remembers only the length of a slice. The pointer is read again before each iteration, unless it's a new
 	// slice.
 	is_new := false
-	#partial switch _ in ast.unparen_expr(range.expr).derived_expr {
+	iterated := uncopied_slice(v, range.expr) if array.is_slice else range.expr
+	#partial switch _ in iterated.derived_expr {
 	case ^ast.Call_Expr, ^ast.Slice_Expr, ^ast.Ternary_If_Expr, ^ast.Or_Return_Expr:
 		is_new = true
 	}
 	if array.is_slice && !is_new {
-		entity := root_entity(v, range.expr)
+		entity := root_entity(v, iterated)
 		is_in_memory := entity < 0 || entity in v.p.changed_globals || slice.contains(v.procedure.pointed[:], entity)
 		if is_in_memory && changes_memory || slice.contains(assigned, entity) {
 			fail(v, range.expr.pos,

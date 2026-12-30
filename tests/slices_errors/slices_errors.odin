@@ -369,3 +369,65 @@ loop_without_size :: proc(xs: []Empty, n: ^int, a: Allocator) {
 		break
 	}
 }
+
+// The compiler reads slices again after it evaluates their indices.
+replace :: proc(xs: ^[]int, other: []int) -> int {
+	xs^ = other
+	return 0
+}
+
+part_replaced_by_index :: proc(xs, other: []int, a: Allocator) -> int {
+	xs := xs
+	part := xs[replace(&xs, other):] // ERROR: `xs` may be changed by the call in its index
+	delete(other, a)
+	return part[0]
+}
+
+length_replaced_by_index :: proc(xs, other: []int) -> int {
+	xs := xs
+	return xs[:][min(replace(&xs, other), 5)] // ERROR: `xs` may be changed by the call in its index
+}
+
+freed_by_index :: proc(table: ^Table, a: Allocator) -> int {
+	return table.sizes[1:free_table(table, a)][0] // ERROR: `table.sizes` isn't proved to be in live memory
+}
+
+free_table :: proc(table: ^Table, a: Allocator) -> int {
+	free(table, a)
+	return 1
+}
+
+Table :: struct {
+	sizes: []int,
+}
+
+index_in_arena :: proc(table: ^Table, a: Allocator) -> int {
+	return table.sizes[sum(table.sizes)] // ERROR: `table.sizes` may be changed by the call in its index
+}
+
+global_sizes: []int
+
+changed_global_index :: proc() -> int {
+	global_sizes = nil
+	return global_sizes[sum({1})] // ERROR: `global_sizes` may be changed by the call in its index
+}
+
+// `xs[:]` isn't a copy.
+changed_whole_part :: proc(xs, other: []int) -> (total: int) {
+	xs := xs
+	for x in xs[:] { // ERROR: `xs[:]` may be changed in the loop
+		total += x
+		xs = other
+	}
+	return
+}
+
+changed_part_from_zero :: proc(xs, other: []int) -> (total: int) {
+	ZERO :: 1 - 1
+	xs := xs
+	for x in (xs[ZERO:])[0:] { // ERROR: `(xs[ZERO:])[0:]` may be changed in the loop
+		total += x
+		xs = other
+	}
+	return
+}

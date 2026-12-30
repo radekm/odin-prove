@@ -16,6 +16,7 @@ Modes:
            variables are in their own pages, which are protected at the end of their block
   fields   like `variables`, but it also uses addresses of fields
   slices   `make`, `delete`, elements of slices, their addresses, parts of slices and strings
+  indirect like `slices`, but slices and strings are often used through pointers and calls in their indices change them
   arrays   fixed arrays in variables and structures, their elements and parts, all kinds of `for ... in`, variables behave
            like in `variables`
   literals `tiny`, `variables`, `slices` or `arrays` depending on the seed, but whole nodes are often assigned and passed
@@ -26,12 +27,12 @@ Modes:
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','arrays','literals','exits'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','literals','exits'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
-seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else opt.mode; prover=os.path.abspath(opt.prover)
+seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
 NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
@@ -65,6 +66,7 @@ use_Z :: proc(xs: []^Node) { for i in 0 ..< len(xs) { use_N(xs[i]) } }
 use_W :: proc(xs: []Node) { for &x in xs { use_N(&x) } }
 '''
 if opt.mode=='exits': HEAD+='I8 :: i8\nI64 :: i64\nfailed: Node\nexit_value :: proc(ok: bool) -> (int, bool) { return 0, ok }\n' # `i8` can be a variable
+if opt.mode=='indirect': HEAD+=''.join(f'swap_{k} :: proc(p: ^{t}, q: {t}) -> int {{ p^ = q; return 0 }}\ncut_{k} :: proc(p: ^{t}, a: Allocator) -> {t} {{ if len(p) == 0 {{ return p[:] }}; q := p[:1]; p^ = p[1:]; return q }}\n' for k,t in (('I','[]int'),('X','[]string'),('W','[]Node'),('Z','[]^Node'),('S','string')))
 USED='SNEFGXZW' # kinds which have such a procedure
 def ch(*xs): return R.choice(xs)
 def clause(f,t,name):
@@ -1017,6 +1019,39 @@ def literalize(p):  # replaces assignments of fields by assignments of literals
         for j in R.sample(places,min(len(places),2)):
             y=ch('next','next','other'); t=re.match(r'\t*',out[i-1])[0]; added.setdefault(j,[]).append(t+ch(f'if {x}.{y} != nil {{ {x}.{y}.value += 1 }}',f'_ = strings.clone({x}.name, b)',f'if {x}.{y} != nil {{ free({x}.{y}, a) }}' if R.random()<.3 else f'_ = {x}'))
     p.lines=[l for j,o in enumerate(out) for l in added.get(j,[])+[o]]
+def indirect(p):  # uses variables with slices and strings through pointers
+    kinds=dict(p.params); pointers=set(); out=[]
+    def other(k): return R.choice([v for v in kinds if kinds[v]==k])
+    for l in p.lines:
+        for v in pointers:
+            if R.random()<.7: l=re.sub(rf'(?<![\w.]){v}\[',f'{v}_[',l); l=l.replace(f'len({v})',f'len({v}_)')
+            if R.random()<.12: l=re.sub(rf'(?<![\w.])({v}_?\[)([01])(?=[\]:])',lambda m: f'{m[1]}swap_{kinds[v]}(&{v}, {other(kinds[v])}) + {m[2]}',l,count=1)
+        out.append(l); m=re.match(r'\t(v\d+)(?:: string = | := )([^;]*)',l)
+        if m:
+            v,e=m.groups(); k=None
+            if ': string =' in l or e.startswith('strings.clone'): k='S'
+            elif c:=re.match(r'make\((\[\]\^?\w+)',e): k={'[]int':'I','[]string':'X','[]Node':'W','[]^Node':'Z'}[c[1]]
+            elif c:=re.match(r'f(\d+)\(',e): k=BYI(int(c[1])).ret
+            elif c:=re.fullmatch(r'(\w+?)_?(\[.*:.*\])?',e): k=kinds.get(c[1])
+            if k and k in 'IXWZS':
+                kinds[v]=k
+                if R.random()<.6: pointers.add(v); out.append(f'\t{v}_ := &{v}; _ = {v}_')
+        elif pointers and re.match(r'\t[^\t]',l) and not l.endswith('{') and not l.startswith('\treturn') and R.random()<.15:
+            v=R.choice(sorted(pointers)); k=kinds[v]; p.n+=1; x=f'v{p.n}'
+            if R.random()<.5: out.append(f'\t{v}_^ = {other(k)}{ch("","",f"[1:]" if k=="S" else "[:0]")}')
+            else: out.append(f'\t{x} := cut_{k}(&{v}, a); _ = {x}'); kinds[x]=k
+    if p.kind=='C' and p.ret is None and R.random()<.5:  # the index replaces the slice, which is then freed or shorter
+        p.n+=3; v,w,x=(f'v{p.n-j}' for j in range(3)); k=ch('W','W','X'); t=TY[k]; u=ch(v,f'{v}_',f'{v}[:]',f'{v}[0:]'); swap=f'swap_{k}({v}_, {w})'
+        def L(*ls): out.extend('\t'+l for l in ls)
+        L(f'{v} := make({t}, {ch(1,3)}, a)',f'if {v} == nil {{ return }}',f'{w} := make({t}, 3, a)',f'if {w} == nil {{ return }}',f'{v}_ := &{v}; {v}o := {v}; _ = {v}o')
+        read=lambda e: f'_ = strings.clone({e}{".name" if k=="W" else ""}, b)'
+        c=R.random()
+        if c<.4: L(f'{x} := {u}[{swap}{ch(""," + 1")}:]',f'delete({ch(w,v+"o",v)}, a)',f'if len({x}) > 0 {{ {read(x+"[0]")} }}')
+        elif c<.7: L(read(f'{u}[{swap} + 2]'))
+        else:
+            p.loops.append(ch([],[f'{v} in a'])); y=f'{x}e'; L(f'for {y} in {v}{ch("[:]","[0:]","[1:]","[k:]")} {{',f'\t{read(y)}',f'\t{ch(f"{v} = {w}[2:]",f"{v}_^ = {w}[2:]",f"_ = {swap}")}','}')
+            if R.random()<.3: L(f'delete({w}, a)')
+    p.lines=out
 def gen_exits(i):  # frees two nodes around early exits, deferred statements depend on the result
     p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None
     p.kind='E'; p.fails=ch('(ok: bool)','(ok: bool)','(ok: ^Node)'); is_bool='bool' in p.fails; good,bad=('true','false') if is_bool else ('nil','&failed')
@@ -1126,13 +1161,13 @@ for rnd in range(ROUNDS):
     old=list(procs); new=[]
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
-        p=gen_exits(nxt) if is_exit else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
         t=src(p); where.append((line,line+t.count('\n'),p.i)); text+=t; line+=t.count('\n')
     open(W+'/v/a.odin','w').write(text)
-    open(W+'/v/a.proof','w').write(''.join(preds)+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+''.join(map(proof,procs)))
+    open(W+'/v/a.proof','w').write(''.join(preds)+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(map(proof,procs)))
     try: 
         pr=subprocess.Popen([prover,W+'/v'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True); out,err=pr.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:

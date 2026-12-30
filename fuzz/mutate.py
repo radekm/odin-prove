@@ -8,8 +8,8 @@ With `-tests` it runs only the tests, which is much faster.
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct` and `exit` use
-# the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals` and `exits`
+# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`
+# and `indirect` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits` and `indirect`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -111,11 +111,13 @@ M={
 'sliceswitchlow':('verify','					check_compared_strings(v, tag, low_value, s.cond, low) or_return\n',''),
 'sliceswitchhigh':('verify','					check_compared_strings(v, tag, high_value, s.cond, high) or_return\n',''),
 'sliceloopsize':('verify','	if !is_elements(type) || has_size(v.p, type) {\n','	if true {\n'),
-'slicereread':('verify','	if source.expr == nil || !finder.has_calls {','	if true || source.expr == nil {'),
-'slicerereadshared':('verify','	if block.kind == .Shared && is_region(v, block.allocator) {\n		return true //','	if block.kind == .Shared {\n		return true //'),
-'slicerereadglobal':('verify','; sliced == type && root in v.p.globals && root not_in v.p.changed_globals {','; sliced == type && root in v.p.globals {'),
-'slicecopied':('verify','		whole = ast.unparen_expr(part.expr)\n','		break\n'),
-'slicecopiedzero':('verify','ok && number != 0 {\n					return whole','ok {\n					return whole'),
+'indirectreread':('verify','	if source.expr == nil || !finder.has_calls {','	if true || source.expr == nil {'),
+'indirectrereadshared':('verify','	if block.kind == .Shared && is_region(v, block.allocator) {\n		return true //','	if block.kind == .Shared {\n		return true //'),
+'indirectrereadglobal':('verify','; sliced == type && root in v.p.globals && root not_in v.p.changed_globals {','; sliced == type && root in v.p.globals {'),
+'indirectcopied':('verify','		whole = ast.unparen_expr(part.expr)\n','		break\n'),
+'indirectcopiedzero':('verify','ok && number != 0 {\n					return whole','ok {\n					return whole'),
+'indirectglobal':('verify','; sliced == type && root in','; root in'),
+'indirectstatic':('verify','		type = pointed\n','		value = make_value(v, pointed)\n		add_shared(v, value, pointed, v.static, expr.pos)\n		return value, source, true\n'),
 'arrayunknown':('heap','		if element := element_type(v.p, type); !is_zero && !is_plain(v.p, element) {','		if element := element_type(v.p, type); false && !is_plain(v.p, element) {'),
 'arraymoved':('heap','			check_shared(v, element, element_type(v.p, type), allocator, pos, purpose) or_return\n','			_ = element\n'),
 'arraylive':('heap','			check_live(v, visited, element, element_type(v.p, type), pos, purpose) or_return\n','			_ = element\n'),
@@ -175,7 +177,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

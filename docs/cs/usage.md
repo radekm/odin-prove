@@ -211,6 +211,10 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují `cast`, `auto_cast` ani volání, kromě převodů
   jako `u8(5)`, `len`, `min` a `max`. Po `cast` by ukazatel mohl mířit na paměť jiného typu.
 - Alokátor se musí předat výslovně: `new(T, a)`, `make([]T, n, a)` a `delete(xs, a)`, ne `new(T)`.
+- Výchozí hodnoty parametrů a výsledků: čísla, `bool`, výčty, řetězce, `nil`, `{}`, `#caller_location`,
+  `#caller_expression` a konstanty. Argument s jinou výchozí hodnotou, například s globální
+  proměnnou, ve které je ukazatel, se musí předat výslovně. U knihovních procedur se znají jen hodnoty zapsané přímo
+  v deklaraci, ne konstanty.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy
   a řetězce. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
   [`contracts`](../../contracts), další jde [doplnit](proofs.md#knihovní-procedury). Kontrakty balíčků, které nejsou

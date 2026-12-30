@@ -1,0 +1,30 @@
+proc bad_result:
+
+proc bad_result_counter:
+
+proc bad_result_literal:
+
+proc bad_result_global:
+
+proc free_unless:
+    requires owns n from a
+
+proc bad_parameter:
+
+proc global_pointer:
+
+proc global_text:
+
+proc literal:
+
+proc constant:
+
+proc take:
+    requires n == nil or owns n from a
+
+proc need:
+    requires n != nil
+
+proc bad_calls:
+
+proc bad_requirement:

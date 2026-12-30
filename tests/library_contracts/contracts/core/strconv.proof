@@ -1,0 +1,2 @@
+trusted proc parse_int:
+    requires n == nil

@@ -249,7 +249,11 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	}
 	for result in procedure.results {
 		if result.name != "" {
-			add_local(v, result.entity, make_value(v, result.type, is_zero = true))
+			value := make_value(v, result.type, is_zero = true)
+			if result.default != nil {
+				value = default_value(v, procedure.file, result)
+			}
+			add_local(v, result.entity, value)
 		}
 	}
 
@@ -1078,6 +1082,31 @@ constant_value :: proc(v: ^Verifier, entity: int, type: string) -> Value {
 	return make_value(v, type)
 }
 
+// `variable` must have a supported default value. It's evaluated by the caller, for a result by the procedure itself.
+default_value :: proc(v: ^Verifier, file: ^ast.File, variable: Variable) -> Value {
+	kind, entity := default_kind(v.p, file, variable)
+	#partial switch kind {
+	case .Zero:
+		return make_value(v, variable.type, is_zero = true)
+	case .Static:
+		if _, type_kind := resolve_type(v.p, variable.type); type_kind == .String {
+			return static_string(v, "")
+		}
+	case .Literal:
+		token := ast.unparen_expr(variable.default).derived_expr.(^ast.Basic_Lit).tok
+		if number, ok := strconv.parse_i128(token.text); ok && token.kind == .Integer {
+			return convert(v, {term = make_integer(v.solver, number)}, "untyped integer", variable.type)
+		}
+		if token.kind == .String {
+			return convert(v, static_string(v, token.text), "untyped string", variable.type)
+		}
+	case .Constant:
+		type := v.p.semantics.types[v.p.semantics.entities[entity].type]
+		return convert(v, constant_value(v, entity, type), type, variable.type)
+	}
+	return make_value(v, variable.type)
+}
+
 // Returns all values of the expression, a call can have several of them or none. When `or_return` or a similar expression
 // leaves the statement, it sets `v.jump` and returns false.
 eval_values :: proc(v: ^Verifier, expr: ^ast.Expr) -> (values: []Value, ok: bool) {
@@ -1143,7 +1172,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 	args := make([]Value, len(callee.params))
 	for param, i in callee.params {
 		if call.args[i] == nil {
-			args[i] = make_value(v, param.type)
+			args[i] = default_value(v, callee.file, param)
 		}
 	}
 	elements := make([][]Value, len(callee.params)) // of slice literals
@@ -1329,7 +1358,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 				continue
 			}
 			if arg == nil {
-				continue // `#caller_location` is static
+				continue // default values contain only static data
 			}
 			trace(v, "check: %s", purpose)
 			if literal := slice_literal(v.p, arg, callee.params[place.param].type); literal != nil {

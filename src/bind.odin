@@ -11,9 +11,19 @@ import "core:strconv"
 import "core:strings"
 
 Variable :: struct {
-	name:   string,
-	type:   string,
-	entity: int, // -1 when it isn't exported
+	name:    string,
+	type:    string,
+	entity:  int, // -1 when it isn't exported
+	default: ^ast.Expr, // value of a parameter or a result, usually nil
+}
+
+Default_Kind :: enum {
+	Unsupported,
+	Unknown, // it contains no pointers, but its value isn't known
+	Zero,
+	Static, // made by the compiler, for example `#caller_location`
+	Literal,
+	Constant, // of the checked package
 }
 
 Loop :: struct {
@@ -53,7 +63,7 @@ Procedure :: struct {
 
 Call :: struct {
 	callee: ^Procedure,
-	args:   []^ast.Expr, // in the order of parameters, nil for `loc := #caller_location`
+	args:   []^ast.Expr, // in the order of parameters, nil when the default value is used
 }
 
 // Names which can be used in an assertion.
@@ -448,7 +458,7 @@ make_procedure :: proc(
 						text = ident.name
 					}
 					entity := find_entity(p, file, name.pos.offset, is_definition = true)
-					append(&list, Variable{name = text, entity = entity})
+					append(&list, Variable{name = text, entity = entity, default = field.default_value})
 				}
 				if len(field.names) == 0 {
 					append(&list, Variable{entity = -1})
@@ -733,6 +743,39 @@ find_changed_globals :: proc(p: ^Program) {
 			ast.walk(&visitor, decl)
 		}
 	}
+}
+
+// `entity` is set for constants. The default value is in `file`, which can be from another package.
+default_kind :: proc(p: ^Program, file: ^ast.File, variable: Variable) -> (kind: Default_Kind, entity: int) {
+	entity = -1
+	expr := ast.unparen_expr(variable.default)
+	#partial switch e in expr.derived_expr {
+	case ^ast.Basic_Directive:
+		return .Static, -1
+	case ^ast.Call_Expr:
+		if _, is_directive := e.expr.derived_expr.(^ast.Basic_Directive); is_directive {
+			return .Static, -1
+		}
+	case ^ast.Basic_Lit:
+		return .Literal, -1
+	case ^ast.Comp_Lit:
+		if len(e.elems) == 0 {
+			return .Zero, -1
+		}
+	case ^ast.Selector_Expr:
+		entity = find_entity(p, file, e.field.pos.offset)
+	case ^ast.Implicit_Selector_Expr:
+		entity = find_entity(p, file, e.field.pos.offset)
+	case ^ast.Ident:
+		if e.name == "nil" {
+			return .Zero, -1
+		}
+		entity = find_entity(p, file, e.pos.offset)
+	}
+	if entity >= 0 && p.semantics.entities[entity].kind == .Constant {
+		return .Constant, entity
+	}
+	return .Unknown if is_plain(p, variable.type) else .Unsupported, -1
 }
 
 NUMBER_KINDS :: bit_set[Type_Kind]{.Boolean, .Number, .Enum}
@@ -1312,8 +1355,12 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			ok := true
 			for param, i in callee.params {
 				arg := args[i]
-				if arg == nil {
-					if param.type != "Source_Code_Location" {
+				if callee.builtin == .None && (strings.contains(param.type, "$") || strings.has_prefix(param.type, "..")) {
+					reject(b, e, "call with a generic or variadic parameter isn't supported yet")
+					return ""
+				}
+				if arg == nil && param.default != nil {
+					if kind, _ := default_kind(p, callee.file, param); kind == .Unsupported {
 						reject(b, e, fmt.aprintf("argument `%s` must be passed explicitly", param.name))
 						ok = false
 					}
@@ -1334,10 +1381,6 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				if callee.builtin == .Delete && i == 0 {
 					ok &&= bind_elements(b, arg, bind_expr(b, arg)) != ""
 					continue
-				}
-				if strings.contains(param.type, "$") || strings.has_prefix(param.type, "..") {
-					reject(b, e, "call with a generic or variadic parameter isn't supported yet")
-					return ""
 				}
 				if literal := slice_literal(p, arg, param.type); literal != nil {
 					b.procedure.types[arg] = param.type
@@ -1421,7 +1464,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				reject(b, ident, "variable isn't understood")
 				continue
 			}
-			append(&b.locals, Variable{ident.name, b.p.semantics.types[b.p.semantics.entities[index].type], index})
+			type := b.p.semantics.types[b.p.semantics.entities[index].type]
+			append(&b.locals, Variable{name = ident.name, type = type, entity = index})
 		}
 	}
 
@@ -1693,6 +1737,14 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			if is_variadic || field.flags & {.Ellipsis, .Using, .C_Vararg, .By_Ptr, .Subtype} != {} {
 				reject(b, field, "parameter isn't supported yet")
 			}
+		}
+	}
+	for result in procedure.results {
+		if result.default == nil {
+			continue
+		}
+		if kind, _ := default_kind(p, procedure.file, result); kind == .Unsupported {
+			reject(b, result.default, "this default value of a result isn't supported yet")
 		}
 	}
 	bind_stmt(b, lit.body)

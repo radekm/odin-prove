@@ -1,0 +1,24 @@
+proc many:
+
+proc use_many:
+
+proc free_unless:
+    requires owns n from a
+    requires only == nil
+
+proc use_free:
+
+proc pick:
+    ensures live return
+
+proc use_pick:
+
+proc first_or:
+    ensures live return from name
+
+proc use_first_or:
+
+proc result:
+    ensures live name
+
+proc use_result:

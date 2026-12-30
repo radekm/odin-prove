@@ -9,4 +9,6 @@ proc letters:
 
 proc runes:
 
+proc default:
+
 proc missing:

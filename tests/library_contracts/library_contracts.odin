@@ -1,5 +1,6 @@
 package library_contracts
 
+import "core:strconv"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -34,6 +35,11 @@ letters :: proc(s: string) -> int {
 
 runes :: proc(s: string) -> int {
 	return utf8.rune_count_in_string(s) // UNPROVED: the contract of `utf8.rune_count_in_string` is trusted
+}
+
+default :: proc(s: string) -> int {
+	value, _ := strconv.parse_int(s) // UNPROVED: the contract of `strconv.parse_int` is trusted
+	return value
 }
 
 missing :: proc(s: string) -> bool {

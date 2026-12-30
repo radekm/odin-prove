@@ -187,6 +187,9 @@ Výpis nemění výsledek ani dotazy.
   64 bitů, takže to neplatí pro `int(x)`, kde `x` je `i64`.
 - Podmíněné výrazy `x if c else y` a `c ? x : y`. Rozdělí cestu stejně jako `if`. Prvky jejich polí pevné délky číst nejde,
   například `(a if c else b)[0]`, výsledek se musí nejdřív uložit do proměnné.
+- `or_return`, `or_break` a `or_continue`, když je poslední hodnota `bool`, výčet nebo ukazatel. Rozdělí cestu stejně
+  jako `if`. `or_break` a `or_continue` nesmí být v hlavičce cyklu ani v `case`, protože tam překladač opustí jiný cyklus
+  než ten, pro který je zkontroloval.
 - `min` a `max` čísel a výčtů, také `max(u8)`.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují `cast`, `auto_cast` ani volání, kromě převodů
   jako `u8(5)`, `len`, `min` a `max`.
@@ -203,6 +206,7 @@ Výpis nemění výsledek ani dotazy.
 - Struktury s více než 16 poli jsou podporované, ale po `new`, deklaraci bez hodnoty nebo v literálu, který je neuvádí,
   se neví, že jsou jejich pole nulová.
 - Dynamická pole, mapy, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
+- Převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
 - Adresy literálů `&Node{...}`, literály řezů mimo volání a literály s poli dostupnými přes `using`.
 - Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.
 - Složky polí jako `v.x` nebo `v.xy` a porovnání polí, která obsahují ukazatele nebo řetězce.

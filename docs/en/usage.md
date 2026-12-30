@@ -191,6 +191,9 @@ Tracing changes neither the result nor the queries.
   depending on the target, so it isn't true for `int(x)` where `x` is `i64`.
 - Conditional expressions `x if c else y` and `c ? x : y`. They split the path in the same way as `if`. Elements of their
   fixed arrays can't be read, such as `(a if c else b)[0]`, the result must be stored to a variable first.
+- `or_return`, `or_break` and `or_continue` when the last value is a boolean, an enumeration or a pointer. They split the
+  path in the same way as `if`. `or_break` and `or_continue` can't be in a header of a loop or in `case`, because there the
+  compiler leaves another loop than the one for which it checked them.
 - `min` and `max` of numbers and enumerations, also `max(u8)`.
 - Global variables of the checked package whose values contain neither `cast`, `auto_cast` nor calls, except for
   conversions such as `u8(5)`, `len`, `min` and `max`.
@@ -208,6 +211,7 @@ Tracing changes neither the result nor the queries.
 - Structures with more than 16 fields are supported, but their fields aren't known to be zero after `new`, a declaration
   without a value or a literal which doesn't mention them.
 - Dynamic arrays, maps, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
+- Conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
 - Addresses of literals `&Node{...}`, slice literals outside of calls and literals with fields found through `using`.
 - Fields of constants whose type is a structure: the constant can be used, but nothing is known about its pointers and
   strings.

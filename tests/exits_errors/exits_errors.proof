@@ -1,0 +1,56 @@
+proc find:
+    ensures live n from first
+
+proc make_node:
+    ensures n == nil or owns n from a
+
+proc lost:
+    borrows owns p from a
+
+proc result_in_memory:
+    ensures first == nil or owns first from a
+
+proc deferred:
+    requires owns p from a and p.next == nil
+
+proc check:
+
+proc deferred_error:
+    requires owns p from a
+
+proc stored:
+    requires owns p from a
+
+proc local:
+    ensures live n
+
+proc returned_pointer:
+    ensures live return
+
+proc address:
+    ensures live return
+
+proc after_break:
+    requires owns p from a
+    loop 1:
+        invariant owns p from a
+
+proc after_continue:
+    requires owns p from a
+    loop 1:
+        invariant owns p from a
+
+proc outer_loop:
+    requires owns p from a
+    loop 1:
+        invariant owns p from a
+
+proc in_header:
+    requires owns p from a and p.next == nil
+    ensures p == nil
+    loop 1:
+        invariant owns p from a and p.next == nil
+
+proc unsupported:
+
+proc values:

@@ -106,6 +106,83 @@ The verifier doesn't remember contents of memory which is `in a`, because other 
 `n.child` can give different values, so a check for `nil` must use a local variable when `-check-nil` is on or when
 a contract needs the result. An allocator can be stored to such memory, but it can't be used after it's read back.
 
+### Allocators from `context`
+
+```
+Allocator :: runtime.Allocator
+
+make_node :: proc() -> ^Node {
+	return new(Node)
+}
+
+show_names :: proc(names: []string) {
+	for name in names {
+		line := strings.concatenate({name, "\n"}, context.temp_allocator)
+		_ = line
+		free_all(context.temp_allocator)
+	}
+}
+
+use :: proc(a: Allocator) {
+	n := make_node()
+	defer free(n)
+	context.allocator = a
+	m := make_node()
+	free(m, a)
+}
+```
+
+```
+proc make_node:
+    ensures return == nil or owns return from context.allocator
+
+proc show_names:
+    borrows arena(context.temp_allocator)
+    loop 1:
+        invariant arena(context.temp_allocator)
+
+proc use:
+```
+
+`context.allocator` and `context.temp_allocator` can be used in contracts like two more parameters of every procedure, except
+for those which have no `context`, such as `proc "contextless"`. The caller passes its current ones. In `requires`, `borrows`
+and `ensures` they mean the values at the time of the call, even when the procedure changes them. In invariants they mean the
+current ones.
+
+A change such as `context.allocator = a` holds until the end of the block. Deferred statements use the allocator from the
+place where `defer` is, so `defer free(n)` above frees `n` with the original one.
+
+A procedure which resets `scratch` doesn't know whether the caller passed `context.temp_allocator` as `scratch`, or even
+`context.allocator`. So what it knows depends on its contract:
+
+- When the contract doesn't mention `context.allocator`, it may be the same arena as `scratch`. The procedure can allocate
+  from it, but `free_all(scratch)` loses this memory too.
+- When the contract mentions it, the caller must pass another arena, as with any other parameter.
+
+The same applies to `context.temp_allocator`. In this example the result survives the reset, because `ensures` mentions
+`context.allocator`:
+
+```
+build :: proc(scratch: Allocator) -> string {
+	name := strings.clone("name", scratch)
+	res := strings.concatenate({name, name})
+	free_all(scratch)
+	return res
+}
+```
+
+```
+proc build:
+    borrows arena(scratch)
+    ensures return == nil or owns return from context.allocator
+```
+
+So `build(context.temp_allocator)` is fine and `build(context.allocator)` is an error. When there is nothing else to say
+about `context.allocator`, for example in a procedure which only calls `build` and frees the result,
+`requires nil in context.allocator` is enough. `nil` is in every allocator, so it only mentions it.
+
+`main` can't require anything, so it can't reset `context.temp_allocator` or call a procedure which needs its `arena` yet.
+
 ## Procedures
 
 - `requires` must hold when the procedure is called, `ensures` when it returns and `borrows` in both cases. Statements

@@ -145,6 +145,8 @@ Před každým příkazem je to, co se na tom místě ví:
 - `shared`: paměť, která je `in` nějakém alokátoru nebo `live`.
 - `borrowed`: ukazatele do paměti dosažitelné z něčeho jiného.
 - `values`: proměnné a pole vlastněné paměti, které mají stejnou hodnotu jako něco jiného.
+- `changed`: alokátory z `context`, které se změnily. Jinde ve výpisu a v hlášeních znamená `context.allocator` ten
+  původní.
 - `facts`: podmínky, které na této cestě platí.
 
 Pak následuje, co příkaz dělá: `+` přibylo, `-` ubylo (s důvodem), `unfold` nahradí predikát jeho tělem, `join` vrátí do
@@ -210,9 +212,14 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
 - `min` a `max` čísel a výčtů, také `max(u8)`.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují `cast`, `auto_cast` ani volání, kromě převodů
   jako `u8(5)`, `len`, `min` a `max`. Po `cast` by ukazatel mohl mířit na paměť jiného typu.
-- Alokátor se musí předat výslovně: `new(T, a)`, `make([]T, n, a)` a `delete(xs, a)`, ne `new(T)`.
+- `context.allocator` a `context.temp_allocator`, viz [důkazy](proofs.md#alokátory-z-context). Změnit je jde jen
+  samostatným příkazem v bloku, například `context.allocator = a`. Kvůli chybám v překladači to nejde
+  - v `defer`: kód za podmíněným `return` by pak mohl použít špatný alokátor
+    ([#8218](https://github.com/odin-lang/Odin/issues/8218)),
+  - podruhé ve stejném bloku, když je mezi změnami `defer`: odložený příkaz by mohl místo starého alokátoru použít nový
+    ([#9021](https://github.com/odin-lang/Odin/issues/9021)).
 - Výchozí hodnoty parametrů a výsledků: čísla, `bool`, výčty, řetězce, `nil`, `{}`, `#caller_location`,
-  `#caller_expression` a konstanty. Argument s jinou výchozí hodnotou, například s globální
+  `#caller_expression`, konstanty a oba alokátory z `context`. Argument s jinou výchozí hodnotou, například s globální
   proměnnou, ve které je ukazatel, se musí předat výslovně. U knihovních procedur se znají jen hodnoty zapsané přímo
   v deklaraci, ne konstanty.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy
@@ -248,7 +255,8 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.
 - Předání vlastněného řezu nebo pole, o jehož [prvcích](proofs.md#ukazatele-v-prvcích) se nic neví a mohou obsahovat ukazatele, jako
   živého parametru a jeho převod na `in a`.
-- Alokátor, který není parametrem procedury a jehož `arena` procedura nevlastní.
+- Alokátor, který není parametrem procedury ani z jejího `context` a jehož `arena` procedura nevlastní.
+- Ostatní pole `context` a přiřazení do celého `context`.
 - Kontrakty, které mohou platit až po rozbalení více než 16 predikátů, viz
   [rozporné předpoklady](proofs.md#rozporné-předpoklady).
 - Procedury s více než 10 000 cestami. Každé `if`, o kterém nejde rozhodnout, může jejich počet zdvojnásobit,

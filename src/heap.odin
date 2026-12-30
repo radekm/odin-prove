@@ -115,7 +115,9 @@ State :: struct {
 	lost:       [dynamic]Lost_Chunk, // only for messages
 	given:      [dynamic]Term, // allocators of arenas lost since the last `invalidate`
 	params:     []Value,
+	contexts:   []Value, // current values of `CONTEXT_PARAMS`, never changed in place, `params` have the original ones
 	allocators: [dynamic]Term, // parameters which the caller doesn't reset during the call
+	missing:    [dynamic]Term, // allocators of arenas which were given away and haven't returned
 	static:     Term, // stands for an allocator of immutable static data
 	stack:      Term, // likewise, for local variables
 	forever:    Term, // likewise, for global variables and everything reachable from them
@@ -205,6 +207,7 @@ clone_state :: proc(state: State) -> State {
 	clone.loans = slice.clone_to_dynamic(state.loans[:])
 	clone.origins = slice.clone_to_dynamic(state.origins[:])
 	clone.addresses = slice.clone_to_dynamic(state.addresses[:])
+	clone.missing = slice.clone_to_dynamic(state.missing[:])
 	return clone
 }
 
@@ -701,6 +704,60 @@ owns_arena :: proc(assertion: ^Assertion, param: int, always: bool) -> bool {
 	}
 	visited: [dynamic]Visited
 	return search(&visited, assertion, param, always)
+}
+
+// Whether the parameter is from `context` and may be one of the arenas which the procedure requires, because its contract
+// doesn't mention it. The procedure can use it, but when it resets an arena, memory from this allocator is lost too. When it
+// gives an arena away, it can't use this allocator until the arena returns.
+can_be_arena :: proc(procedure: ^Procedure, param: int) -> bool {
+	has_arena :: proc(visited: ^[dynamic]^Predicate, assertion: ^Assertion) -> bool {
+		for part in assertion.parts {
+			if has_arena(visited, part) {
+				return true
+			}
+		}
+		if assertion.kind == .Predicate && !slice.contains(visited[:], assertion.predicate) {
+			append(visited, assertion.predicate)
+			return has_arena(visited, assertion.predicate.body)
+		}
+		return assertion.kind == .Arena
+	}
+	mentions :: proc(assertion: ^Assertion, param: int) -> bool {
+		for part in assertion.parts {
+			if mentions(part, param) {
+				return true
+			}
+		}
+		for value in assertion.values {
+			if value.root == .Param && value.index == param {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !is_context(procedure.params[param]) || procedure.proof == nil {
+		return false
+	}
+	is_arena_required := false
+	visited: [dynamic]^Predicate
+	for contract in procedure.proof.contracts {
+		if mentions(contract.assertion, param) {
+			return false
+		}
+		is_arena_required ||= contract.kind != .Ensures && has_arena(&visited, contract.assertion)
+	}
+	return is_arena_required
+}
+
+return_arena :: proc(v: ^Verifier, allocator: Term) {
+	for i := 0; i < len(v.missing); {
+		if proves(v, make_equal(v.solver, v.missing[i], allocator)) {
+			unordered_remove(&v.missing, i)
+		} else {
+			i += 1
+		}
+	}
 }
 
 // Whether the predicate, or another one which it uses, contains `owns` without `from`.
@@ -1660,7 +1717,13 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		add_block(v, block)
 		append(&scope.owned, block)
 	case .Predicate:
-		add_chunk(v, eval_predicate(v, scope, assertion) or_return)
+		chunk := eval_predicate(v, scope, assertion) or_return
+		for arg, i in chunk.args {
+			if len(v.missing) > 0 && owns_arena(chunk.predicate.body, i, always = true) {
+				return_arena(v, arg.term)
+			}
+		}
+		add_chunk(v, chunk)
 	case .In:
 		shared, _ := eval_memory(v, scope, assertion) or_return
 		if shared.pointer != make_integer(v.solver, 0) {
@@ -1676,6 +1739,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		for other in usable_allocators(v) {
 			assume(v, make_not(v.solver, make_equal(v.solver, other, arena.allocator)))
 		}
+		return_arena(v, arena.allocator)
 		add_chunk(v, arena)
 	}
 	return true
@@ -1735,6 +1799,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			for arg, j in chunk.args {
 				if owns_arena(chunk.predicate.body, j, always = false) {
 					append(&v.given, arg.term)
+					append(&v.missing, arg.term)
 				}
 			}
 			lose_chunk(v, i, scope.purpose)
@@ -1773,6 +1838,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			return
 		}
 		append(&v.given, wanted.allocator)
+		append(&v.missing, wanted.allocator)
 		lose_chunk(v, index, scope.purpose)
 	}
 	return true
@@ -2252,6 +2318,11 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 			}
 		}
 		return
+	}
+	for param, i in v.procedure.params {
+		if is_context(param) && i < len(v.params) && v.params[i].term == term {
+			return param.name
+		}
 	}
 	for local in v.locals {
 		if local.pointer == term {

@@ -103,6 +103,83 @@ Obsah paměti, která je `in a`, si ověřovač nepamatuje, protože ho mohou zm
 dát různé hodnoty, takže kontrola na `nil` musí použít lokální proměnnou, když je zapnuté `-check-nil` nebo když
 výsledek potřebuje kontrakt. Alokátor do takové paměti uložit jde, ale po přečtení ho použít nejde.
 
+### Alokátory z `context`
+
+```
+Allocator :: runtime.Allocator
+
+make_node :: proc() -> ^Node {
+	return new(Node)
+}
+
+show_names :: proc(names: []string) {
+	for name in names {
+		line := strings.concatenate({name, "\n"}, context.temp_allocator)
+		_ = line
+		free_all(context.temp_allocator)
+	}
+}
+
+use :: proc(a: Allocator) {
+	n := make_node()
+	defer free(n)
+	context.allocator = a
+	m := make_node()
+	free(m, a)
+}
+```
+
+```
+proc make_node:
+    ensures return == nil or owns return from context.allocator
+
+proc show_names:
+    borrows arena(context.temp_allocator)
+    loop 1:
+        invariant arena(context.temp_allocator)
+
+proc use:
+```
+
+`context.allocator` a `context.temp_allocator` jde v kontraktech používat jako další dva parametry každé procedury, kromě
+těch, které `context` nemají, například `proc "contextless"`. Volající předá svoje aktuální. V `requires`, `borrows` a
+`ensures` znamenají hodnoty při volání, i když je procedura změní. V invariantech znamenají aktuální hodnoty.
+
+Změna jako `context.allocator = a` platí do konce bloku. Odložené příkazy používají alokátor z místa, kde je `defer`, takže
+`defer free(n)` v příkladu uvolní `n` původním alokátorem.
+
+Procedura, která resetuje `scratch`, neví, jestli volající jako `scratch` nepředal `context.temp_allocator`, nebo dokonce
+`context.allocator`. Co ví, proto záleží na jejím kontraktu:
+
+- Když kontrakt `context.allocator` nezmiňuje, může to být stejná aréna jako `scratch`. Procedura z něj alokovat smí, ale
+  `free_all(scratch)` tuto paměť ztratí také.
+- Když ho kontrakt zmiňuje, musí volající předat jinou arénu, stejně jako u každého jiného parametru.
+
+Totéž platí pro `context.temp_allocator`. V tomto příkladu výsledek reset přežije, protože `ensures` zmiňuje
+`context.allocator`:
+
+```
+build :: proc(scratch: Allocator) -> string {
+	name := strings.clone("name", scratch)
+	res := strings.concatenate({name, name})
+	free_all(scratch)
+	return res
+}
+```
+
+```
+proc build:
+    borrows arena(scratch)
+    ensures return == nil or owns return from context.allocator
+```
+
+`build(context.temp_allocator)` je tedy v pořádku a `build(context.allocator)` je chyba. Když o `context.allocator` není co
+jiného říct, například v proceduře, která jen zavolá `build` a výsledek uvolní, stačí `requires nil in context.allocator`.
+`nil` je v každém alokátoru, takže ho to jen zmíní.
+
+`main` nemůže nic požadovat, takže zatím nemůže resetovat `context.temp_allocator` ani volat proceduru, která potřebuje jeho
+`arena`.
+
 ## Procedury
 
 - `requires` musí platit při volání procedury, `ensures` při návratu a `borrows` v obou případech. Příkazy

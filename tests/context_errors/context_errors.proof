@@ -1,0 +1,100 @@
+predicate pool(a: Allocator):
+    arena(a)
+
+proc mix:
+
+proc make_node:
+    ensures return == nil or owns return from context.allocator
+
+proc make_from:
+    ensures return == nil or owns return from allocator
+
+proc wrong_default:
+
+proc no_arena:
+
+proc no_temporary_arena:
+
+proc temporary:
+    ensures return in context.temp_allocator
+
+proc after_reset:
+    borrows arena(context.temp_allocator)
+
+proc maybe_same:
+    borrows arena(scratch)
+
+proc take:
+    requires arena(scratch)
+
+proc nothing:
+
+proc after_take:
+    requires arena(scratch)
+
+proc new_after_take:
+    requires arena(scratch)
+
+proc take_pool:
+    requires pool(scratch)
+
+proc after_take_pool:
+    requires pool(scratch)
+
+proc reset:
+    borrows arena(scratch)
+
+proc reset_after_take:
+    requires arena(scratch)
+    borrows arena(other)
+
+proc build:
+    borrows arena(scratch)
+    ensures return == nil or owns return from context.allocator
+
+proc bad_build:
+    borrows arena(context.allocator)
+
+proc unmentioned_build:
+    borrows arena(scratch)
+
+proc lost_temporary:
+    requires arena(context.temp_allocator)
+    requires nil in context.allocator
+
+proc in_loop:
+    borrows arena(context.temp_allocator)
+
+proc change:
+
+proc change_after_defer:
+
+proc outside_of_block:
+
+proc inside_of_block:
+
+proc old_in_defer:
+
+proc new_node:
+    ensures return == nil or owns return from context.allocator
+
+proc passed:
+
+proc original_in_ensures:
+    ensures return == nil or owns return from context.allocator
+
+proc current_in_loop:
+    loop 1:
+        invariant n == nil or owns n from context.allocator
+
+proc nothing_with_lost:
+    requires arena(scratch) and nil in context.temp_allocator
+
+proc unknown_allocator:
+
+proc replace:
+
+proc read:
+
+proc leave:
+    ensures live return

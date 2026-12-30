@@ -197,11 +197,18 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 			return
 		}
 		v.params[i] = make_value(v, param.type)
-		if param.name != "" {
+		if param.name != "" && !is_context(param) {
 			add_local(v, param.entity, v.params[i])
 		}
-		if _, kind := resolve_type(v.p, param.type); kind == .Allocator && !requires_arena(procedure, i) {
+		if _, kind := resolve_type(v.p, param.type); kind == .Allocator && !requires_arena(procedure, i) &&
+		   !can_be_arena(procedure, i) {
 			append(&v.allocators, v.params[i].term)
+		}
+	}
+	for param, i in procedure.params {
+		if is_context(param) {
+			v.contexts = v.params[i:]
+			break
 		}
 	}
 	v.places = live_places(v.p, procedure)
@@ -570,6 +577,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		return constant_value(v, find_entity(v.p, v.procedure.file, e.field.pos.offset), type), true
 
 	case ^ast.Selector_Expr:
+		if param := context_param(e); param >= 0 {
+			return v.contexts[param], true
+		}
 		if e.expr not_in v.procedure.types {
 			return constant_value(v, find_entity(v.p, v.procedure.file, e.field.pos.offset), type), true
 		}
@@ -1103,6 +1113,8 @@ default_value :: proc(v: ^Verifier, file: ^ast.File, variable: Variable) -> Valu
 	case .Constant:
 		type := v.p.semantics.types[v.p.semantics.entities[entity].type]
 		return convert(v, constant_value(v, entity, type), type, variable.type)
+	case .Context:
+		return v.contexts[context_param(variable.default)]
 	}
 	return make_value(v, variable.type)
 }
@@ -1171,7 +1183,10 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 	callee := call.callee
 	args := make([]Value, len(callee.params))
 	for param, i in callee.params {
-		if call.args[i] == nil {
+		if is_context(param) {
+			index, _ := slice.linear_search(CONTEXT_PARAMS, param.name)
+			args[i] = v.contexts[index] if index < len(v.contexts) else make_value(v, param.type)
+		} else if call.args[i] == nil {
 			args[i] = default_value(v, callee.file, param)
 		}
 	}
@@ -1203,14 +1218,39 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			args[index] = convert(v, args[index], v.procedure.types[value], param_type)
 		}
 	}
-	// The callee can use all allocators for which it doesn't require `arena`.
-	check_allocators :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call, args: []Value) -> (ok: bool) {
+	// The callee can use all allocators for which it doesn't require `arena`. With `is_before` it checks only those which can
+	// be one of the arenas which the callee gets.
+	check_allocators :: proc(
+		v: ^Verifier, expr: ^ast.Call_Expr, call: Call, args: []Value, is_before := false,
+	) -> (ok: bool) {
 		for param, i in call.callee.params {
-			if _, kind := resolve_type(v.p, param.type); kind != .Allocator || requires_arena(call.callee, i) {
+			if _, kind := resolve_type(v.p, param.type); kind != .Allocator || requires_arena(call.callee, i) ||
+			   can_be_arena(call.callee, i) != is_before {
 				continue
 			}
 			allocator := args[i].term
 			if is_usable(v, allocator) || find_arena(v, allocator) >= 0 {
+				continue
+			}
+			text := param.name
+			if !is_context(param) {
+				arg := call.args[i]
+				text = expr_text(v, arg) if arg != nil else call.callee.file.src[param.default.pos.offset:param.default.end.offset]
+			}
+			is_same := false
+			for own_param, j in v.procedure.params {
+				if !can_be_arena(v.procedure, j) || !proves(v, make_equal(v.solver, v.params[j].term, allocator)) {
+					continue
+				}
+				if len(v.missing) > 0 {
+					fail(v, expr.pos, "`%s` uses `%s`, which may be the same arena as `%s`, unless a contract of `%s` mentions `%s`",
+					     expr_text(v, expr), text, describe_term(v, v.missing[0]), v.procedure.name, own_param.name)
+					return
+				}
+				is_same = true
+				break
+			}
+			if is_same {
 				continue
 			}
 			is_known := false
@@ -1222,11 +1262,12 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			}
 			if is_known {
 				arena := describe_chunk(v, {kind = .Arena, allocator = allocator})
-				fail(v, expr.pos, "`%s` uses `%s`, but `%s` isn't owned here%s", expr_text(v, expr),
-				     expr_text(v, call.args[i]), arena, explain_missing(v, .Arena, allocator))
+				fail(v, expr.pos, "`%s` uses `%s`, but `%s` isn't owned here%s", expr_text(v, expr), text, arena,
+				     explain_missing(v, .Arena, allocator))
 				return
 			}
-			stop_unsupported(v, call.args[i].pos, "allocator `%s`, which isn't a parameter,", expr_text(v, call.args[i]))
+			pos := call.args[i].pos if call.args[i] != nil else expr.pos
+			stop_unsupported(v, pos, "allocator `%s`, which isn't a parameter,", text)
 			return
 		}
 		return true
@@ -1324,6 +1365,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			v.step += 1
 			return v.steps[v.step - 1].answer
 		}
+		check_allocators(v, expr, call, args, is_before = true) or_return
 		before := clone_state(v.state) if callee.proof.trusted else {}
 		scope := Scope{params = args, callee = callee}
 		v.pos = expr.pos
@@ -1536,11 +1578,15 @@ store_result :: proc(v: ^Verifier, index: int, value: Value) {
 
 // Its variables stay in `v.locals` after `return`, there they are useful for messages.
 exec_block :: proc(v: ^Verifier, stmts: []^ast.Stmt, end: tokenizer.Pos) -> (flow: Flow, ok: bool) {
-	visible, hidden := len(v.locals), len(v.hidden)
-	deferred: [dynamic]^ast.Stmt
+	Deferred :: struct {
+		stmt:     ^ast.Stmt,
+		contexts: []Value,
+	}
+	visible, hidden, contexts := len(v.locals), len(v.hidden), v.contexts
+	deferred: [dynamic]Deferred
 	for stmt in stmts {
 		if defer_stmt, is_defer := stmt.derived_stmt.(^ast.Defer_Stmt); is_defer {
-			append(&deferred, defer_stmt.stmt)
+			append(&deferred, Deferred{defer_stmt.stmt, v.contexts})
 			continue
 		}
 		flow, ok = exec_stmt(v, stmt)
@@ -1556,8 +1602,10 @@ exec_block :: proc(v: ^Verifier, stmts: []^ast.Stmt, end: tokenizer.Pos) -> (flo
 	}
 	pos := v.pos if flow.kind == .Return else end
 	#reverse for stmt in deferred {
-		exec_stmt(v, stmt) or_return // it can't jump out
+		v.contexts = stmt.contexts
+		exec_stmt(v, stmt.stmt) or_return // it can't jump out
 	}
+	v.contexts = contexts // changes are visible only in the block
 	v.pos = pos
 	end_locals(v, visible) or_return
 	if flow.kind != .Return {
@@ -1605,6 +1653,12 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		}
 
 	case ^ast.Assign_Stmt:
+		if param := context_param(s.lhs[0]); param >= 0 {
+			value := eval(v, s.rhs[0]) or_return
+			v.contexts = slice.clone(v.contexts)
+			v.contexts[param] = convert(v, value, v.procedure.types[s.rhs[0]], v.procedure.types[s.lhs[0]])
+			break
+		}
 		// The compiler finds addresses first, then it evaluates the right side and stores the values at the end.
 		places := make([]Place, len(s.lhs))
 		for lhs, i in s.lhs {
@@ -1753,10 +1807,12 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		}
 	}
 	invariants := loop.proof.invariants if loop.proof != nil else nil
+	params := slice.clone(v.params) // invariants mean the current values of `context`
+	copy(params[len(params) - len(v.contexts):], v.contexts)
 	consume_invariants :: proc(
-		v: ^Verifier, invariants: []^Assertion, sources: []Loop_Source, place: string,
+		v: ^Verifier, invariants: []^Assertion, params: []Value, sources: []Loop_Source, place: string,
 	) -> (ok: bool) {
-		scope := Scope{params = v.params, results = named_results(v), sources = sources}
+		scope := Scope{params = params, results = named_results(v), sources = sources}
 		for invariant in invariants {
 			v.unfoldings = 0
 			scope.purpose = fmt.aprintf("invariant `%s` must hold %s", assertion_text(invariant), place)
@@ -1768,12 +1824,12 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 
 	v.pos = stmt.pos
 	sources: [dynamic]Loop_Source
-	scope := Scope{params = v.params, results = named_results(v)}
+	scope := Scope{params = params, results = named_results(v)}
 	for invariant in invariants {
 		v.unfoldings = 0
 		add_loop_sources(v, &scope, &sources, invariant) or_return
 	}
-	consume_invariants(v, invariants, sources[:], "before the loop") or_return
+	consume_invariants(v, invariants, params, sources[:], "before the loop") or_return
 	invalidate(v, "invariants own `arena`, so an iteration can reset it")
 	for source in sources {
 		check_loop_source(v, source) or_return
@@ -1818,6 +1874,9 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 				finder.changes_memory ||= n in finder.v.procedure.calls
 			case ^ast.Assign_Stmt:
 				for lhs in n.lhs {
+					if context_param(lhs) >= 0 {
+						continue
+					}
 					entity := root_entity(finder.v, lhs)
 					if entity >= 0 && entity not_in finder.v.p.globals {
 						append(&finder.entities, entity)
@@ -1864,7 +1923,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		append(&unchanged_variables, Local{entity = local.entity, value = block.value})
 	}
 
-	scope = {params = v.params, results = named_results(v), sources = sources[:]}
+	scope = {params = params, results = named_results(v), sources = sources[:]}
 	for invariant in invariants {
 		trace(v, "assume: invariant `%s` holds", assertion_text(invariant))
 		produce(v, &scope, invariant) or_return
@@ -1919,7 +1978,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		if flow.kind == .Next || flow.kind == .Continue && is_own {
 			exec_stmt(v, post) or_return
 			v.pos = stmt.pos
-			consume_invariants(v, invariants, sources[:], "after each iteration") or_return
+			consume_invariants(v, invariants, params, sources[:], "after each iteration") or_return
 			for variable in variables_in_memory {
 				is_kept := find_block(v, variable.pointer, variable.type) >= 0
 				if !is_kept && len(variable.split) > 0 { // the same fields can be missing

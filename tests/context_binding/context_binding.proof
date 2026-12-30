@@ -1,0 +1,14 @@
+predicate node(n: ^Node):
+    owns n from context.allocator // ERROR: `context` isn't a parameter, a result or a visible local variable
+
+proc without_context:
+    requires n in context.allocator // ERROR: `context.allocator` isn't a parameter, a result or a visible local variable
+
+proc other_field:
+    requires n in context.logger // ERROR: `context.logger` isn't a parameter, a result or a visible local variable
+
+proc whole:
+    requires n in context // ERROR: `context` isn't a parameter, a result or a visible local variable
+
+proc not_owned:
+    requires owns context.allocator // ERROR: expected a pointer, a slice or a string, found type `Allocator`

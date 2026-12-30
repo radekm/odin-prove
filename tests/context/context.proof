@@ -1,0 +1,66 @@
+predicate node(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.next == nil and (n.name == "" or owns n.name from a))
+
+proc make_node:
+    ensures node(return, context.allocator)
+
+proc destroy_node:
+    requires node(n, context.allocator)
+
+proc use_node:
+
+proc make_from:
+    ensures return == nil or owns return from allocator
+
+proc use_from:
+
+proc with_result:
+    ensures n == nil or owns n from allocator
+
+proc temporary:
+    ensures return in context.temp_allocator
+
+proc use_temporary:
+    borrows arena(context.temp_allocator)
+    requires nil in context.allocator
+
+proc frame:
+    borrows arena(context.temp_allocator)
+    loop 1:
+        invariant arena(context.temp_allocator)
+
+proc work:
+    borrows arena(scratch)
+
+proc use_work:
+    borrows arena(context.temp_allocator)
+
+proc build:
+    borrows arena(scratch)
+    ensures return == nil or owns return from context.allocator
+
+proc use_build:
+    borrows arena(context.temp_allocator)
+    requires nil in context.allocator
+
+proc use_build_twice:
+    borrows arena(scratch)
+    requires nil in context.allocator
+
+proc put:
+    borrows owns pool
+
+proc nothing:
+
+proc use_nothing:
+
+proc change:
+
+proc change_in_loop:
+    loop 1:
+        invariant first == nil or owns first from context.allocator
+
+proc changed_copy:
+    ensures return == nil or owns return from allocator
+
+proc main:

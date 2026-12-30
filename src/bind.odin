@@ -24,6 +24,28 @@ Default_Kind :: enum {
 	Static, // made by the compiler, for example `#caller_location`
 	Literal,
 	Constant, // of the checked package
+	Context, // `context.allocator` or a similar one
+}
+
+// Every procedure with a context has these as its last parameters, so contracts can use them too.
+CONTEXT_PARAMS := []string{"context.allocator", "context.temp_allocator"}
+
+is_context :: proc(param: Variable) -> bool {
+	return slice.contains(CONTEXT_PARAMS, param.name)
+}
+
+// Returns an index to `CONTEXT_PARAMS`, -1 for other expressions.
+context_param :: proc(expr: ^ast.Expr) -> int {
+	selector, is_selector := ast.unparen_expr(expr).derived_expr.(^ast.Selector_Expr)
+	if !is_selector {
+		return -1
+	}
+	base, _ := ast.unparen_expr(selector.expr).derived_expr.(^ast.Implicit)
+	if base == nil || base.tok.kind != .Context {
+		return -1
+	}
+	index, _ := slice.linear_search(CONTEXT_PARAMS, strings.concatenate({"context.", selector.field.name}))
+	return index
 }
 
 Loop :: struct {
@@ -47,7 +69,7 @@ Procedure :: struct {
 	entity:  int,
 	file:    ^ast.File,
 	lit:     ^ast.Proc_Lit,
-	params:  []Variable,
+	params:  []Variable, // the last ones can be `CONTEXT_PARAMS`
 	results: []Variable, // unnamed ones have an empty name
 	builtin: Builtin,
 	proof:   ^Proc_Proof, // nil when there is none
@@ -83,6 +105,9 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 	bind_path :: proc(p: ^Program, names: ^Names, path: ^Path) -> (ok: bool) {
 		if path.root != .Unbound {
 			return true
+		}
+		if path.name == "context" && len(path.steps) > 0 && names.predicate == nil {
+			path.name, path.steps = strings.concatenate({"context.", path.steps[0]}), path.steps[1:]
 		}
 		type := ""
 		switch path.name {
@@ -496,6 +521,15 @@ make_procedure :: proc(
 			procedure.builtin = .Delete
 		}
 	}
+	if procedure.builtin == .None && strings.has_prefix(p.semantics.types[e.type], "proc(") { // others have no context
+		_, kind := resolve_type(p, "Allocator")
+		params := slice.clone_to_dynamic(procedure.params)
+		for param_name in CONTEXT_PARAMS {
+			type := "Allocator" if kind == .Allocator else ALLOCATOR_DEFINITION
+			append(&params, Variable{name = param_name, type = type, entity = -1})
+		}
+		procedure.params = params[:]
+	}
 	return procedure, true
 }
 
@@ -763,6 +797,9 @@ default_kind :: proc(p: ^Program, file: ^ast.File, variable: Variable) -> (kind:
 			return .Zero, -1
 		}
 	case ^ast.Selector_Expr:
+		if base, is_implicit := e.expr.derived_expr.(^ast.Implicit); is_implicit && base.tok.kind == .Context {
+			return .Context if context_param(expr) >= 0 else .Unsupported, -1
+		}
 		entity = find_entity(p, file, e.field.pos.offset)
 	case ^ast.Implicit_Selector_Expr:
 		entity = find_entity(p, file, e.field.pos.offset)
@@ -868,6 +905,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		proofs:    ^Proofs,
 		locals:    [dynamic]Variable,
 		in_header: bool, // of a loop or in `case`
+		in_defer:  bool,
+		in_block:  bool, // the next statement is directly in a block or in `case`
 	}
 
 	reject :: proc(b: ^Binder, node: ^ast.Node, what: string) {
@@ -1107,6 +1146,13 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return ""
 
 		case ^ast.Selector_Expr:
+			if param := context_param(e); param >= 0 {
+				for other in b.procedure.params {
+					if other.name == CONTEXT_PARAMS[param] {
+						return other.type
+					}
+				}
+			}
 			index := find_entity(p, file, e.field.pos.offset)
 			if index < 0 || e.op.kind != .Period {
 				reject(b, e, UNSUPPORTED)
@@ -1354,6 +1400,9 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			result := callee.results[0].type if len(callee.results) > 0 else "()"
 			ok := true
 			for param, i in callee.params {
+				if is_context(param) {
+					continue
+				}
 				arg := args[i]
 				if callee.builtin == .None && (strings.contains(param.type, "$") || strings.has_prefix(param.type, "..")) {
 					reject(b, e, "call with a generic or variadic parameter isn't supported yet")
@@ -1469,6 +1518,30 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		}
 	}
 
+	// Binds statements of a block or of a `case`.
+	bind_block :: proc(b: ^Binder, stmts: []^ast.Stmt) {
+		is_changed, is_deferred := false, false
+		for stmt in stmts {
+			b.in_block = true
+			bind_stmt(b, stmt)
+			#partial switch s in stmt.derived_stmt {
+			case ^ast.Defer_Stmt:
+				is_deferred = is_changed
+			case ^ast.Assign_Stmt:
+				for lhs in s.lhs {
+					if context_param(lhs) < 0 {
+						continue
+					}
+					if is_deferred {
+						// The deferred statement can use the new value: https://github.com/odin-lang/Odin/issues/9021
+						reject(b, lhs, "`context` can't be changed again after `defer`, it isn't obvious which one is used there")
+					}
+					is_changed = true
+				}
+			}
+		}
+	}
+
 	bind_stmt :: proc(b: ^Binder, stmt: ^ast.Stmt) {
 		UNSUPPORTED :: "statement isn't supported yet"
 		if stmt == nil {
@@ -1477,6 +1550,9 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		if .No_Bounds_Check in stmt.state_flags {
 			reject(b, stmt, "`#no_bounds_check` isn't supported yet")
 		}
+		// A deferred change can damage `context` of the code after a `return`: https://github.com/odin-lang/Odin/issues/8218
+		can_change_context := b.in_block && !b.in_defer
+		b.in_block = false
 		visible := len(b.locals)
 		#partial switch s in stmt.derived_stmt {
 		case ^ast.Empty_Stmt:
@@ -1486,9 +1562,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			if s.label != nil {
 				reject(b, s, "label of a block isn't supported yet")
 			}
-			for inner in s.stmts {
-				bind_stmt(b, inner)
-			}
+			bind_block(b, s.stmts)
 			resize(&b.locals, visible)
 			return
 
@@ -1522,6 +1596,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			expected := make([]string, len(s.lhs))
 			for lhs, i in s.lhs {
 				if ident, is_ident := lhs.derived_expr.(^ast.Ident); is_ident && ident.name == "_" {
+					continue
+				}
+				if context_param(lhs) >= 0 && !(can_change_context && len(s.lhs) == 1) {
+					reject(b, lhs, "`context` can be changed only by a separate statement in a block, not in `defer`")
 					continue
 				}
 				type := bind_expr(b, lhs)
@@ -1569,9 +1647,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				b.in_header = false
 				visible_in_clause := len(b.locals)
-				for inner in clause.body {
-					bind_stmt(b, inner)
-				}
+				bind_block(b, clause.body)
 				resize(&b.locals, visible_in_clause)
 			}
 			resize(&b.locals, visible)
@@ -1639,7 +1715,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return
 
 		case ^ast.Defer_Stmt:
+			was_in_defer := b.in_defer
+			b.in_defer = true
 			bind_stmt(b, s.stmt)
+			b.in_defer = was_in_defer
 			return
 
 		case ^ast.Return_Stmt:

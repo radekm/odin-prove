@@ -1,0 +1,3 @@
+trusted proc gfind:
+    borrows owns haystack and live haystack^
+    ensures live res from haystack^

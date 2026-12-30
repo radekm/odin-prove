@@ -125,7 +125,7 @@ changed_in_loop :: proc(rows, other: [][]int) -> int {
 }
 
 iterate :: proc(xs: ^[]int) {
-	for _ in xs { // ERROR: only `for` through numbers, slices and arrays is supported yet
+	for _ in xs { // ERROR: only `for` through numbers, slices, arrays and iterators is supported yet
 	}
 }
 

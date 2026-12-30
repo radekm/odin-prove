@@ -666,6 +666,8 @@ v `for x in p.xs[1:]` kopie je, `p.xs[:]` ani `p.xs[0:]` ne.
 nevlastní. Každá iterace musí jejich vlastnictví zachovat. Když cyklus mění ukazatele v takové proměnné, musí invarianty
 říct, co se o nich ví, například `invariant nodes(list.first, a)`. Jinak by se ta paměť ztratila.
 
+`for x in next(&it)` volá proceduru před každou iterací, viz [iterátory](#iterátory).
+
 ### Živé parametry v cyklu
 
 ```
@@ -736,6 +738,85 @@ nestane. V cyklu jde stejně používat i samotný `first`.
 Vnořený cyklus si může vypůjčit jen to, co smí používat tělo vnějšího cyklu. Když vnější cyklus prochází seznam pomocí
 `live n from first`, stačí ve vnitřním `live m from first` nebo `live m from n`. Když vnější cyklus seznam neprochází,
 potřebuje invariant `live first from first`.
+
+### Iterátory
+
+Cyklus může procházet výsledky procedury, jejíž poslední výsledek je `bool`. Když `next_char` vrací i `ok`, jde
+`count_chars` z části [výše](#živé-hodnoty-za-vlastněným-ukazatelem) napsat takto:
+
+```
+next_char :: proc(rest: ^string) -> (res: string, ok: bool) {
+	s := rest^
+	if len(s) == 0 {
+		return
+	}
+	rest^ = s[1:]
+	return s[:1], true
+}
+
+count_chars :: proc(s: string) -> int {
+	rest := s
+	count := 0
+	for c in next_char(&rest) {
+		if c != " " {
+			count += 1
+		}
+	}
+	return count
+}
+```
+
+```
+proc next_char:
+    borrows owns rest and live rest^
+    ensures live res from rest^
+
+proc count_chars:
+    loop 1:
+        invariant live rest from s
+```
+
+Je to totéž co `for` bez podmínky, který začíná `c, ok := next_char(&rest)` a `if !ok { break }`:
+
+- Celé volání včetně argumentů se vyhodnotí před každou iterací, až po invariantech. Smí proto používat jen stejnou paměť
+  jako tělo.
+- Proměnné cyklu jsou kopie výsledků kromě posledního. Ví se o nich jen to, co říká `ensures`, a invarianty je zmiňovat
+  nemohou.
+- Když volání vrátí `false`, cyklus skončí a ostatní výsledky se ztratí. Kdyby byl některý z nich vlastněný blok, už ho
+  nikdo neuvolní.
+
+Iterace může vlastnictví převzít a paměť uvolnit:
+
+```
+pop :: proc(list: ^List, a: Allocator) -> (n: ^Node, ok: bool) {
+	n = list.first
+	if n == nil {
+		return nil, false
+	}
+	list.first = n.next
+	return n, true
+}
+
+destroy_list :: proc(list: ^List, a: Allocator) {
+	for n in pop(list, a) {
+		free(n, a)
+	}
+}
+```
+
+```
+proc pop:
+    borrows owns list and nodes(list.first, a)
+    ensures n == nil or owns n from a
+
+proc destroy_list:
+    borrows owns list and nodes(list.first, a)
+    loop 1:
+        invariant owns list and nodes(list.first, a)
+```
+
+`for x in f()`, kde `f` vrací řez a `bool`, prochází výsledky volání, ne prvky řezu. Platí to i s `#optional_ok`. Když je
+poslední výsledek chyba a `f` má `#optional_allocator_error`, zavolá se `f` jen jednou a cyklus prochází prvky.
 
 ## Gramatika
 

@@ -1,0 +1,81 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc next_char:
+    borrows owns rest and live rest^
+    ensures live res from rest^
+
+proc no_invariant:
+
+proc freed_source:
+    requires owns s from a
+    loop 1:
+        invariant live rest from s
+
+proc freed_after_loop:
+    requires owns s from a
+    loop 1:
+        invariant live rest from s
+
+proc pop:
+    borrows owns list and nodes(list.first, a)
+    ensures n == nil or owns n from a
+
+proc lost_list:
+    borrows owns list and nodes(list.first, a)
+
+proc freed_twice:
+    borrows owns list and nodes(list.first, a)
+    loop 1:
+        invariant owns list and nodes(list.first, a)
+
+proc kept:
+    borrows owns list and nodes(list.first, a)
+    loop 1:
+        invariant owns list and nodes(list.first, a)
+
+proc read:
+
+proc freed_argument:
+    requires owns n from a and n.next == nil
+    loop 1:
+        invariant owns n from a and n.next == nil
+
+proc changed_argument:
+
+proc step:
+    borrows owns list
+
+proc changed_by_iterator:
+    requires owns n from a
+
+proc reset:
+    borrows arena(a)
+    ensures n == nil or n in a
+
+proc used_after_reset:
+    borrows arena(a)
+    loop 1:
+        invariant arena(a)
+
+proc used_after_loop:
+    borrows arena(a)
+    loop 1:
+        invariant arena(a)
+
+proc used_after_last:
+    requires owns s from a
+    loop 1:
+        invariant live rest from s
+
+proc rows:
+    borrows owns count
+    ensures live res from xs
+
+proc freed_rows:
+
+proc use_without_contract:
+
+proc mentioned:
+    loop 1:
+        invariant live c // ERROR: `c` has a value only in the body of the loop

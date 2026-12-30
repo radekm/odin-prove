@@ -1,0 +1,99 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc next_char:
+    borrows owns rest and live rest^
+    ensures live res from rest^
+
+proc count_chars:
+    loop 1:
+        invariant live rest from s
+
+proc count_owned:
+    requires owns s from a
+    loop 1:
+        invariant live rest from s
+
+proc nested:
+    loop outer:
+        invariant live left_rest from left
+    loop 2:
+        invariant live right_rest from right
+
+proc find_char:
+    ensures live return from s
+    loop 1:
+        invariant live rest from s
+
+proc next_node:
+    borrows owns cursor and live cursor^
+    ensures live n from cursor^
+
+proc sum_and_destroy:
+    requires nodes(first, a)
+    loop 1:
+        invariant live cursor from first
+
+proc destroy:
+    requires nodes(first, a)
+
+proc pop:
+    borrows owns list and nodes(list.first, a)
+    ensures n == nil or owns n from a
+
+proc destroy_list:
+    borrows owns list and nodes(list.first, a)
+    loop 1:
+        invariant owns list and nodes(list.first, a)
+
+proc destroy_some:
+    borrows owns list and nodes(list.first, a)
+    loop 1:
+        invariant owns list and nodes(list.first, a)
+
+proc next_chunk:
+    borrows owns rest and live rest^
+    ensures live chunk from rest^
+
+proc next_optional:
+    borrows owns rest and live rest^
+    ensures live chunk from rest^
+
+proc sum_chunks:
+    loop 1:
+        invariant live rest from xs
+    loop 2:
+        invariant live rest from xs
+
+proc without_first:
+    ensures live rest from xs
+
+proc sum_rest:
+
+proc next_pair:
+    borrows owns rest and live rest^
+    ensures live res from rest^
+
+proc count_same:
+    loop 1:
+        invariant live rest from s
+
+proc next_number:
+    borrows owns rest and live rest^
+
+proc sum_numbers:
+    loop 1:
+        invariant live rest from s
+
+proc next_name:
+    borrows arena(scratch)
+    ensures name in scratch
+
+proc count_letters:
+    borrows arena(scratch)
+    loop 1:
+        invariant arena(scratch)
+
+proc count_words:
+    loop 1:
+        invariant live rest from s

@@ -1787,7 +1787,8 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	low, high: ^ast.Expr // of `for i in low ..< high`
 	low_value: Value
 	includes_high, is_interval: bool
-	array: Iterated_Array // otherwise
+	iterator: ^ast.Expr // `next(&it)` of `for x in next(&it)`
+	array: Iterated_Array // of other range loops
 	#partial switch s in stmt.derived_stmt {
 	case ^ast.For_Stmt:
 		cond, post, body = s.cond, s.post, s.body
@@ -1796,6 +1797,8 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		low, high, includes_high, is_interval = range_bounds(s.expr)
 		if is_interval {
 			low_value = eval(v, low) or_return
+		} else if is_iterator(v.p, v.procedure, s.expr) {
+			iterator = s.expr
 		} else {
 			array = eval_iterated(v, s.expr) or_return
 		}
@@ -1896,6 +1899,9 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	if high != nil {
 		ast.walk(&visitor, high)
 	}
+	if iterator != nil {
+		ast.walk(&visitor, iterator)
+	}
 	if post != nil {
 		ast.walk(&visitor, post)
 	}
@@ -1961,6 +1967,17 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			if is_entered {
 				assume(v, is_inside)
 				add_range_variables(v, range, number, make_symbol(v.solver, .Int))
+			}
+		}
+	} else if iterator != nil {
+		v.unfoldings = 0
+		values := eval_values(v, iterator) or_return
+		types := value_types(v.procedure, iterator)
+		is_entered = decide(v, values[len(values) - 1].term)
+		for variable, i in range.vals if is_entered else nil {
+			if entity := range_variable(v.p, v.procedure.file, variable); entity >= 0 {
+				type := v.p.semantics.types[v.p.semantics.entities[entity].type]
+				add_local(v, entity, convert(v, values[i], types[i], type))
 			}
 		}
 	} else if range != nil {

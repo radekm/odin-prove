@@ -1,0 +1,19 @@
+proc selected:
+    requires owns x from a and owns y from a
+
+proc evaluated:
+    requires owns p from a
+
+proc free_node:
+    requires owns p from a
+
+proc length:
+
+proc without_type:
+
+proc iterated:
+    loop 1:
+        invariant live xs
+
+proc arena:
+    ensures return in a

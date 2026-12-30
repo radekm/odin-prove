@@ -811,6 +811,29 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		return element
 	}
 
+	// Rejects `(a if c else b).field` when it's an array. The compiler doesn't copy it, so it could change before its
+	// elements are read.
+	check_array_operand :: proc(b: ^Binder, expr: ^ast.Expr) -> bool {
+		if _, kind := resolve_type(b.p, b.procedure.types[expr]); kind != .Array {
+			return true
+		}
+		operand := ast.unparen_expr(expr)
+		for {
+			#partial switch e in operand.derived_expr {
+			case ^ast.Ternary_If_Expr:
+				reject(b, expr, "elements of a conditional expression aren't supported yet")
+				return false
+			case ^ast.Selector_Expr:
+				if pointed_type(b.p, b.procedure.types[e.expr]) != "" {
+					return true
+				}
+				operand = ast.unparen_expr(e.expr)
+			case: // `[i]` was already checked
+				return true
+			}
+		}
+	}
+
 	bind_index :: proc(b: ^Binder, expr: ^ast.Expr) -> bool {
 		if expr == nil {
 			return true
@@ -1009,7 +1032,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 		case ^ast.Index_Expr:
 			element := bind_elements(b, e, bind_expr(b, e.expr))
-			return element if element != "" && bind_index(b, e.index) else ""
+			return element if element != "" && check_array_operand(b, e.expr) && bind_index(b, e.index) else ""
 
 		case ^ast.Slice_Expr:
 			type := bind_expr(b, e.expr)
@@ -1238,6 +1261,12 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			b.procedure.calls[e] = Call{callee, args}
 			return result if ok else ""
 
+		case ^ast.Ternary_If_Expr:
+			condition := bind_expr(b, e.cond)
+			left := bind_expr(b, e.x, expected)
+			right := bind_expr(b, e.y, expected if expected != "" else left)
+			return common_type(left, right) if condition != "" && left != "" && right != "" else ""
+
 		case ^ast.Type_Cast:
 			return bind_cast(b, e, e.expr, type_text(b, e.type), is_transmute = e.tok.kind == .Transmute)
 
@@ -1433,7 +1462,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 			} else {
 				type := bind_expr(b, s.expr)
-				is_bound = type != ""
+				is_bound = type != "" && check_array_operand(b, s.expr)
 				_, kind := resolve_type(b.p, type)
 				array := array_type(b.p, type)
 				is_supported &&= !is_bound || kind == .Slice || array != ""

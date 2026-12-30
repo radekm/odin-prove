@@ -1,0 +1,24 @@
+proc one_of_two:
+    requires owns x from a and owns y from a
+
+proc wrong_operand:
+    requires owns x from a and owns y from a
+
+proc freed_operand:
+    requires owns x from a
+
+proc freed_in_condition:
+    requires owns x from a
+
+proc free_node:
+    requires owns x from a
+
+proc read_of_nil:
+
+proc other_arena:
+    requires n in a and x in a and y in b
+
+proc local:
+    ensures live return
+
+proc elements:

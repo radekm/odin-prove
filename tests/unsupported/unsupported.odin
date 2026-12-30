@@ -116,7 +116,6 @@ literals :: proc(a: Allocator) {
 		by_kind:    [Kind]int,
 		names:      []string,
 	}
-	n := &Node{value = 1} // ERROR: this address isn't supported yet: `&Node{value = 1}`
 	names := []string{"a"} // ERROR: literal of type `[]string` isn't supported yet
 	by_kind := [Kind]int{.A = 1, .B = 2} // ERROR: expression isn't supported yet
 	no_name := Counts{first = 1} // ERROR: field of type `Counts` isn't supported yet: `first = 1`
@@ -126,7 +125,7 @@ literals :: proc(a: Allocator) {
 	anonymous := struct #packed {x: int}{1} // ERROR: expression isn't supported yet
 	kinds: bit_set[Kind] = {.A} // ERROR: literal of type `bit_set[Kind]` isn't supported yet: `{.A}`
 	allocator := Allocator{data = nil} // ERROR: literal of type `Allocator` isn't supported yet
-	_, _, _, _, _, _ = n, names, by_kind, no_name, promoted, unknown
+	_, _, _, _, _ = names, by_kind, no_name, promoted, unknown
 	_, _, _, _ = inner, anonymous, kinds, allocator
 }
 

@@ -330,14 +330,20 @@ find_local :: proc(v: ^Verifier, entity: int) -> ^Local {
 
 // The entity must be a local variable.
 add_local :: proc(v: ^Verifier, entity: int, value: Value) {
-	if !slice.contains(v.procedure.pointed[:], entity) {
-		append(&v.locals, Local{entity = entity, value = value, pointer = OPAQUE})
-		return
+	name, type := v.p.semantics.entities[entity].name, v.p.semantics.types[v.p.semantics.entities[entity].type]
+	if slice.contains(v.procedure.pointed[:], entity) {
+		add_local_block(v, entity, name, type, value)
+	} else {
+		append(&v.locals, Local{entity = entity, name = name, type = type, value = value, pointer = OPAQUE})
 	}
-	pointer := make_symbol(v.solver, .Int)
-	append(&v.locals, Local{entity = entity, value = {term = OPAQUE}, pointer = pointer})
-	type := v.p.semantics.types[v.p.semantics.entities[entity].type]
+}
+
+// The new block lives until the end of the block of code, like a variable.
+add_local_block :: proc(v: ^Verifier, entity: int, name, type: string, value: Value) -> (pointer: Term) {
+	pointer = make_symbol(v.solver, .Int)
+	append(&v.locals, Local{entity = entity, name = name, type = type, value = {term = OPAQUE}, pointer = pointer})
 	add_block(v, {kind = .Block, pos = v.pos, pointer = pointer, allocator = v.stack, type = type, value = value})
+	return
 }
 
 // Returns a pointer to the global variable. It's `Shared` and its contents aren't tracked, because any procedure can
@@ -371,8 +377,7 @@ find_variable :: proc(v: ^Verifier, local: ^Local, is_whole := true) -> int {
 			return join_fields(v, i) if is_whole else i
 		}
 	}
-	type := v.p.semantics.types[v.p.semantics.entities[local.entity].type]
-	return find_block(v, local.pointer, type, can_split = false, is_whole = is_whole)
+	return find_block(v, local.pointer, local.type, can_split = false, is_whole = is_whole)
 }
 
 // Ends lifetimes of variables from the index. They must be owned, otherwise something could still use their memory.
@@ -382,16 +387,15 @@ end_locals :: proc(v: ^Verifier, first: int) -> (ok: bool) {
 		if local.pointer == OPAQUE || local.is_reference || local.has_ended {
 			continue
 		}
-		entity := v.p.semantics.entities[local.entity]
 		v.unfoldings = 0
 		index := find_variable(v, local)
 		if index < 0 {
-			fail(v, v.pos, "`%s` ends here, but `%s` isn't proved%s", entity.name,
+			fail(v, v.pos, "`%s` ends here, but `%s` isn't proved%s", local.name,
 			     describe_chunk(v, {kind = .Block, pointer = local.pointer, allocator = v.stack}),
 			     explain_missing(v, .Block, local.pointer))
 			return
 		}
-		lose_chunk(v, index, fmt.aprintf("`%s` ended", entity.name))
+		lose_chunk(v, index, fmt.aprintf("`%s` ended", local.name))
 		local.has_ended = true
 	}
 	return true
@@ -592,6 +596,13 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 
 	case ^ast.Unary_Expr:
 		if e.op.kind == .And {
+			operand := ast.unparen_expr(e.expr)
+			if _, is_literal := operand.derived_expr.(^ast.Comp_Lit); is_literal {
+				value = eval(v, operand) or_return
+				literal_type := v.procedure.types[operand]
+				name := strings.concatenate({literal_type, "{...}"})
+				return {term = add_local_block(v, -1 - operand.pos.offset, name, literal_type, value)}, true
+			}
 			pointer := address_of(v, eval_place(v, e.expr) or_return, expr_text(v, expr)) or_return
 			return {term = pointer}, true
 		}
@@ -1600,8 +1611,7 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 		return true
 	}
 	local := find_local(v, place.entity)
-	variable_type := v.p.semantics.types[v.p.semantics.entities[local.entity].type]
-	local.value = replace(v, local.value, variable_type, place.fields, value)
+	local.value = replace(v, local.value, local.type, place.fields, value)
 	return true
 }
 
@@ -1814,7 +1824,9 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	case:
 		unreachable()
 	}
-	if _, is_decl := stmt.derived_stmt.(^ast.Value_Decl); !is_decl {
+	#partial switch _ in stmt.derived_stmt {
+	case ^ast.Value_Decl, ^ast.Assign_Stmt: // memory of `&T{...}` stays until the end of the block
+	case:
 		end_locals(v, visible) or_return
 		if flow.kind != .Return {
 			resize(&v.locals, visible)
@@ -1954,10 +1966,8 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	unchanged_variables: [dynamic]Local // with values from the beginning of an iteration
 	for &local in v.locals {
 		is_assigned := slice.contains(finder.entities[:], local.entity)
-		entity := v.p.semantics.entities[local.entity]
-		type := v.p.semantics.types[entity.type]
 		if is_assigned && local.pointer == OPAQUE {
-			local.value = make_value(v, type)
+			local.value = make_value(v, local.type)
 		}
 		index := find_variable(v, &local, is_whole = false) if is_assigned || finder.changes_memory else -1
 		if index < 0 {
@@ -1965,11 +1975,11 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		}
 		block := &v.chunks[index]
 		if slice.contains(v.changed[:], Changed_Variable{stmt, local.entity}) {
-			end_loans(v, block^, fmt.aprintf("`%s` may be changed in the loop", entity.name))
-			block.value = make_value(v, type)
+			end_loans(v, block^, fmt.aprintf("`%s` may be changed in the loop", local.name))
+			block.value = make_value(v, local.type)
 			continue
 		}
-		block.value = forget_numbers(v, block.value, type)
+		block.value = forget_numbers(v, block.value, local.type)
 		append(&unchanged_variables, Local{entity = local.entity, value = block.value})
 	}
 
@@ -2057,11 +2067,10 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			}
 			for unchanged in unchanged_variables {
 				local := find_local(v, unchanged.entity)
-				entity := v.p.semantics.entities[local.entity]
 				block := v.chunks[find_variable(v, local, is_whole = false)]
 				is_same := proves_same_pointers(v, unchanged.value, block.value, block.type, block.split)
 				if !is_same && !proves(v, FALSE) {
-					trace(v, "the loop changes pointers in `%s`, so the verification starts again", entity.name)
+					trace(v, "the loop changes pointers in `%s`, so the verification starts again", local.name)
 					append(&v.changed, Changed_Variable{stmt, local.entity})
 					v.is_restarted = true
 					return
@@ -2158,7 +2167,9 @@ add_range_variables :: proc(v: ^Verifier, range: ^ast.Range_Stmt, element: Value
 	for variable, i in range.vals {
 		if entity := range_variable(v.p, v.procedure.file, variable); entity >= 0 {
 			if slice.contains(v.procedure.references[:], entity) {
-				append(&v.locals, Local{entity = entity, value = {term = OPAQUE}, pointer = element.term, is_reference = true})
+				name := v.p.semantics.entities[entity].name
+				type := v.p.semantics.types[v.p.semantics.entities[entity].type]
+				append(&v.locals, Local{entity, name, type, {term = OPAQUE}, element.term, false, true})
 			} else {
 				add_local(v, entity, element if i == 0 else Value{term = index})
 			}

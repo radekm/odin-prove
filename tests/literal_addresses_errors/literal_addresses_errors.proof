@@ -1,0 +1,33 @@
+proc sum:
+
+proc take:
+    requires owns n
+
+proc returned:
+    ensures owns res
+
+proc after_block:
+
+proc after_if:
+
+proc previous_iteration:
+
+proc kept:
+    loop 1:
+        invariant n == nil or owns n
+
+proc taken:
+
+proc taken_variable:
+
+proc freed:
+
+proc in_arena:
+    requires n in a
+
+proc in_global:
+
+proc freed_field:
+    requires owns m from a
+
+proc headers:

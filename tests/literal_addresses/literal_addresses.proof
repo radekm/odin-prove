@@ -1,0 +1,24 @@
+proc sum:
+
+proc change:
+    borrows owns n
+    ensures n.next == next
+
+proc nested:
+
+proc local:
+    requires owns p from a
+
+proc assigned:
+
+proc in_header:
+
+proc fill:
+    borrows owns buffer and live buffer.text and (buffer.bytes == nil or owns buffer.bytes from a)
+
+proc in_loop:
+    loop 1:
+        invariant owns buffer and live buffer.text from text and (buffer.bytes == nil or owns buffer.bytes from a)
+
+proc contents_first:
+    requires owns n from a

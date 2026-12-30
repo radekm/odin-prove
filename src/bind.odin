@@ -692,7 +692,7 @@ find_changed_globals :: proc(p: ^Program) {
 			if !is_indirect(f, e.expr) {
 				add_place(f, e.expr)
 			}
-		case ^ast.Deref_Expr, ^ast.Call_Expr:
+		case ^ast.Deref_Expr, ^ast.Call_Expr, ^ast.Comp_Lit:
 		case: // it isn't understood, so everything mentioned there may change
 			visitor := ast.Visitor {
 				visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
@@ -1234,11 +1234,22 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		case ^ast.Unary_Expr:
 			#partial switch e.op.kind {
 			case .And:
-				type := bind_expr(b, e.expr)
+				type := bind_expr(b, e.expr, pointed_type(p, expected))
 				if type == "" {
 					return ""
 				}
 				operand := ast.unparen_expr(e.expr)
+				if _, is_literal := operand.derived_expr.(^ast.Comp_Lit); is_literal {
+					if b.in_header { // each iteration would use the same memory again
+						reject(b, e, "address of a literal in a header of a loop or in `case` isn't supported yet")
+						return ""
+					}
+					if !has_size(p, type) {
+						reject(b, e, fmt.aprintf("address of a value with type `%s` isn't supported yet", type))
+						return ""
+					}
+					return strings.concatenate({"^", type})
+				}
 				if _, is_deref := operand.derived_expr.(^ast.Deref_Expr); is_deref {
 					return strings.concatenate({"^", type})
 				}

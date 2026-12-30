@@ -92,7 +92,9 @@ Loan :: struct {
 }
 
 Local :: struct {
-	entity:       int,
+	entity:       int, // for memory of `&T{...}` it's a negative number made from its position
+	name:         string,
+	type:         string,
 	value:        Value, // unless its address is used, then the value is in a block
 	pointer:      Term, // of the block, otherwise `OPAQUE`
 	has_ended:    bool, // the block doesn't exist anymore
@@ -2271,7 +2273,7 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 		}
 		#reverse for local in v.locals {
 			if len(arg.fields) > 0 && raw_data(local.value.fields) == raw_data(arg.fields) {
-				args[i] = v.p.semantics.entities[local.entity].name
+				args[i] = local.name
 				break
 			}
 		}
@@ -2325,8 +2327,8 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 		}
 	}
 	for local in v.locals {
-		if local.pointer == term {
-			return strings.concatenate({"&", v.p.semantics.entities[local.entity].name})
+		if local.pointer == term && local.entity >= 0 {
+			return strings.concatenate({"&", local.name})
 		}
 	}
 	for global in v.globals {
@@ -2336,10 +2338,14 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 	}
 	for in_arrays in ([]bool{false, true}) { // names of elements say less
 		#reverse for local in v.locals {
-			entity := v.p.semantics.entities[local.entity]
-			if steps, found := find_steps(v, local.value, v.p.semantics.types[entity.type], term, in_arrays); found {
-				return strings.concatenate({entity.name, steps})
+			if steps, found := find_steps(v, local.value, local.type, term, in_arrays); found {
+				return strings.concatenate({local.name, steps})
 			}
+		}
+	}
+	for local in v.locals { // literals which no variable refers to
+		if local.pointer == term {
+			return strings.concatenate({"&", local.name})
 		}
 	}
 	for address in v.addresses {

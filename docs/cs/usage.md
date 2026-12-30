@@ -226,8 +226,11 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
   a řetězce. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
   [`contracts`](../../contracts), další jde [doplnit](proofs.md#knihovní-procedury). Kontrakty balíčků, které nejsou
   součástí Odinu, zatím psát nejde.
-- Typy se exportují bez jména balíčku. Když mají dva různé typy stejné jméno, použití jejich polí se odmítne,
-  i když program jmenuje jen jeden z nich a druhý používá jen cizí balíček.
+- Typy z jiných balíčků, i když je program nejmenuje: po `m := match.matcher_init(s, "%a+")` jdou číst pole `m` a psát
+  o nich kontrakty. Jejich deklarace ověřovač hledá ve zdrojovém kódu, a to v souborech pro všechny cílové platformy. Když
+  jich najde víc, například ve větvích `when`, o typu nic neví.
+- `odin check` píše typy bez jména balíčku. Když mají dva různé typy stejné jméno a program používá hodnoty obou, použití
+  jejich polí se odmítne. Nevadí, když je druhý typ jen uvnitř cizí struktury a program k němu nepřistupuje.
   Vlastní typ jménem `Allocator` nebo `Allocator_Error` proto nejde použít, ani když program ten z `runtime` nejmenuje.
 
 ## Co se zatím neověřuje
@@ -235,8 +238,8 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
 - Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor, pole pevné délky a struktura. Paměť, která obsahuje
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
-- Struktury s více než 16 poli jsou podporované, ale po `new`, deklaraci bez hodnoty nebo v literálu, který je neuvádí,
-  se neví, že jsou jejich pole nulová.
+- Pole struktur, jejichž typ ověřovač nedokáže zjistit, například `[size_of(T)]u8`: po `new`, deklaraci bez hodnoty nebo
+  v literálu, který je neuvádí, se neví, že jsou nulová.
 - Dynamická pole, mapy, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
 - Převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
 - Adresy literálů `&Node{...}`, literály řezů mimo volání a literály s poli dostupnými přes `using`.

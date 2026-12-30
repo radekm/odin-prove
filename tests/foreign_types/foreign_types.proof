@@ -7,3 +7,24 @@ proc own_leaf:
 proc leaf:
 
 proc point:
+
+proc fields:
+
+proc zero:
+
+proc freed:
+    requires owns other from a
+
+proc hidden:
+
+proc own_hidden:
+
+proc target:
+
+proc clash:
+
+proc c_int:
+
+proc raw:
+
+proc through_alias:

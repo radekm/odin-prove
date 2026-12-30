@@ -1,8 +1,10 @@
 package odin_prove
 
+import "core:fmt"
 import "core:odin/ast"
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 
@@ -30,6 +32,9 @@ add_type :: proc(p: ^Program, entity_index: int) {
 	if entity.kind != .Type || entity.type < 0 {
 		return
 	}
+	if entity.file >= len(p.semantics.exported) && slice.contains(BASIC_TYPES, entity.name) {
+		return // an alias like `c.int`, the export writes it as `i32`
+	}
 	definition := p.semantics.types[entity.type]
 	old_index, found := p.type_entities[entity.name]
 	if !found {
@@ -46,70 +51,405 @@ add_type :: proc(p: ^Program, entity_index: int) {
 	}
 }
 
-// Other packages can use a type which the program never names, so it isn't exported. When an exported type has the same
-// name, for example one of the program, it would be mistaken for it, so the name becomes ambiguous.
-find_ambiguous_types :: proc(p: ^Program) {
-	// Whether the type `name` of the package is exported, maybe under the same name from another package.
-	is_exported :: proc(p: ^Program, directory, name: string) -> bool {
-		if directory == strings.concatenate({p.odin_root, "/base/runtime"}) {
-			if name == "Allocator" || name == "Allocator_Error" {
-				return true // they are always known
+// A constant declaration, usually of a type. Basic types have no `value`, for unknown ones the `name` is empty too.
+Declaration :: struct {
+	file:  ^ast.File,
+	name:  string,
+	value: ^ast.Expr,
+}
+
+BASIC_TYPES := []string{
+	"bool", "b8", "b16", "b32", "b64", "int", "uint", "uintptr", "rune", "i8", "i16", "i32", "i64", "i128", "u8", "u16",
+	"u32", "u64", "u128", "f16", "f32", "f64", "byte", "string", "cstring", "rawptr", "typeid", "any",
+}
+
+// `offset` is the one of the declared name, at any depth.
+find_declaration :: proc(file: ^ast.File, offset: int) -> (declaration: Declaration) {
+	Finder :: struct {
+		offset: int,
+		found:  Declaration,
+	}
+	finder := Finder{offset, {file = file}}
+	visitor := ast.Visitor {
+		visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			finder := (^Finder)(v.data)
+			if node == nil || finder.found.value != nil {
+				return nil
 			}
-		}
-		for entity in p.semantics.entities {
-			if entity.kind == .Type && entity.name == name && entity.file >= 0 {
-				if filepath.dir(p.semantics.files[entity.file]) == directory {
-					return true
+			if decl, is_decl := node.derived.(^ast.Value_Decl); is_decl && len(decl.names) == len(decl.values) {
+				for name, i in decl.names {
+					ident, is_ident := name.derived_expr.(^ast.Ident)
+					if is_ident && !decl.is_mutable && name.pos.offset == finder.offset {
+						finder.found.name, finder.found.value = ident.name, decl.values[i]
+					}
+				}
+			}
+			return v
+		},
+		data = &finder,
+	}
+	for decl in file.decls {
+		ast.walk(&visitor, decl)
+	}
+	return finder.found if finder.found.value != nil else {}
+}
+
+// Finds a constant or a type in the scope of the package. Files for all targets are searched, so there can be several
+// declarations with the name. Then it isn't known which one is used and nothing is returned.
+find_in_package :: proc(p: ^Program, directory, name: string) -> Declaration {
+	add_decls :: proc(declarations: ^map[string]Declaration, file: ^ast.File, stmts: []^ast.Stmt) {
+		for stmt in stmts {
+			#partial switch s in stmt.derived_stmt {
+			case ^ast.When_Stmt:
+				add_decls(declarations, file, {s.body})
+				if s.else_stmt != nil {
+					add_decls(declarations, file, {s.else_stmt})
+				}
+			case ^ast.Block_Stmt:
+				add_decls(declarations, file, s.stmts)
+			case ^ast.Value_Decl:
+				for name, i in s.names {
+					if ident, is_ident := name.derived_expr.(^ast.Ident); is_ident {
+						is_known := !s.is_mutable && len(s.names) == len(s.values) && ident.name not_in declarations
+						declarations[ident.name] = {file, ident.name, s.values[i]} if is_known else {}
+					}
 				}
 			}
 		}
+	}
+
+	declarations, is_loaded := p.packages[directory]
+	if !is_loaded {
 		entries, _ := os.read_all_directory_by_path(directory, context.allocator)
 		for entry in entries {
-			file := load_file(p, entry.fullpath) if filepath.ext(entry.name) == ".odin" else nil
-			if file == nil {
+			if filepath.ext(entry.name) != ".odin" {
 				continue
 			}
-			for decl in file.decls {
-				alias, is_value := decl.derived_stmt.(^ast.Value_Decl)
-				if !is_value || len(alias.names) != 1 || len(alias.values) != 1 {
-					continue
-				}
-				ident, _ := alias.names[0].derived_expr.(^ast.Ident)
-				selector, is_selector := alias.values[0].derived_expr.(^ast.Selector_Expr)
-				if ident != nil && ident.name == name && is_selector && selector.field.name == name {
-					target, _ := imported_directory(p, file, selector.expr)
-					return target != "" && target != directory && is_exported(p, target, name)
-				}
+			file := load_file(p, entry.fullpath)
+			if file == nil { // anything could be declared there
+				declarations = nil
+				break
 			}
+			add_decls(&declarations, file, file.decls[:])
 		}
-		return false
+		p.packages[directory] = declarations
 	}
+	return declarations[name]
+}
 
-	// The directory is empty when it isn't known.
-	imported_directory :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr) -> (directory: string, is_import: bool) {
-		ident := expr.derived_expr.(^ast.Ident) or_return
-		for decl in file.imports {
-			path := strings.trim(decl.relpath.text, "\"`")
-			colon := strings.index_byte(path, ':')
-			name := decl.name.text if decl.name.text != "" else filepath.base(path[colon + 1:])
-			if name != ident.name {
-				continue
-			}
-			if colon < 0 {
-				directory, _ = filepath.join({filepath.dir(file.fullpath), path}, context.allocator)
-			} else if path[:colon] == "base" || path[:colon] == "core" || path[:colon] == "vendor" {
-				directory, _ = filepath.join({p.odin_root, path[:colon], path[colon + 1:]}, context.allocator)
-			}
-			return directory, true
+// The directory is empty when it isn't known.
+imported_directory :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr) -> (directory: string, is_import: bool) {
+	ident := expr.derived_expr.(^ast.Ident) or_return
+	for decl in file.imports {
+		path := strings.trim(decl.relpath.text, "\"`")
+		colon := strings.index_byte(path, ':')
+		name := decl.name.text if decl.name.text != "" else filepath.base(path[colon + 1:])
+		if name != ident.name {
+			continue
 		}
+		if colon < 0 {
+			directory, _ = filepath.join({filepath.dir(file.fullpath), path}, context.allocator)
+		} else if path[:colon] == "base" || path[:colon] == "core" || path[:colon] == "vendor" {
+			directory, _ = filepath.join({p.odin_root, path[:colon], path[colon + 1:]}, context.allocator)
+		}
+		return directory, true
+	}
+	return
+}
+
+// Follows aliases. Other expressions than names are returned as they are, without a name.
+find_named :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr) -> Declaration {
+	found := Declaration{file = file, value = expr}
+	for _ in 0 ..< 32 {
+		value := ast.unparen_expr(found.value)
+		directory := filepath.dir(found.file.fullpath)
+		ident, is_ident := value.derived_expr.(^ast.Ident)
+		selector, is_selector := value.derived_expr.(^ast.Selector_Expr)
+		if is_selector {
+			is_import: bool
+			ident = selector.field
+			directory, is_import = imported_directory(p, found.file, selector.expr)
+			if !is_import || directory == "" {
+				return {}
+			}
+		} else if !is_ident {
+			found.value = value
+			return found
+		}
+
+		is_basic := slice.contains(BASIC_TYPES, ident.name)
+		if found.file.fullpath in p.exported { // it can also be local
+			index := find_entity(p, found.file, ident.pos.offset)
+			if index < 0 {
+				return {}
+			}
+			entity := &p.semantics.entities[index]
+			if entity.file < 0 {
+				return {name = ident.name} if is_basic else {}
+			}
+			declaring_file := load_file(p, p.semantics.files[entity.file])
+			found = find_declaration(declaring_file, entity.offset) if declaring_file != nil else {}
+		} else if is_basic && directory == strings.concatenate({p.odin_root, "/base/builtin"}) {
+			return {name = ident.name}
+		} else {
+			name := ident.name
+			found = find_in_package(p, directory, name)
+			if found.value == nil && is_ident && is_basic && name not_in p.packages[directory] {
+				return {name = name}
+			}
+		}
+		if found.value == nil {
+			return {}
+		}
+	}
+	return {}
+}
+
+// The value of an integer constant.
+integer_constant :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16) -> (value: i128, ok: bool) {
+	LIMIT :: 1 << 62
+	found := find_named(p, file, expr)
+	if found.value == nil || depth == 0 {
 		return
 	}
-
-	Use :: struct {
-		file: int,
-		name: string,
+	#partial switch e in found.value.derived_expr {
+	case ^ast.Basic_Lit:
+		value = strconv.parse_i128(e.tok.text) or_return
+	case ^ast.Binary_Expr:
+		left := integer_constant(p, found.file, e.left, depth - 1) or_return
+		right := integer_constant(p, found.file, e.right, depth - 1) or_return
+		#partial switch e.op.kind {
+		case .Add:
+			value = left + right
+		case .Sub:
+			value = left - right
+		case .Mul:
+			value = left * right
+		case .Shl:
+			if left < 0 || right < 0 || right > 62 {
+				return
+			}
+			value = left << uint(right)
+		case:
+			return
+		}
+	case:
+		return
 	}
-	visited: map[Use]struct{}
+	return value, -LIMIT < value && value < LIMIT
+}
+
+// The type written the way it's exported, except that names of unexported types can be qualified, see `type_name`. It's
+// empty when the type isn't known or can't be written.
+type_from_ast :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16) -> string {
+	if depth == 0 {
+		return ""
+	}
+	found := find_named(p, file, expr)
+	if found.value == nil && found.name != "" {
+		return "u8" if found.name == "byte" else found.name
+	}
+	ident, _ := ast.unparen_expr(expr).derived_expr.(^ast.Ident)
+	if selector, is_selector := ast.unparen_expr(expr).derived_expr.(^ast.Selector_Expr); is_selector {
+		ident = selector.field
+	}
+	is_declared := false
+	if found.value != nil {
+		#partial switch _ in found.value.derived_expr {
+		case ^ast.Struct_Type, ^ast.Enum_Type, ^ast.Distinct_Type, ^ast.Union_Type, ^ast.Bit_Field_Type, ^ast.Proc_Type:
+			is_declared = found.name != ""
+		}
+	}
+	if ident != nil && !is_declared { // the declaration of `c.ulong` depends on the target
+		entity := find_entity(p, file, ident.pos.offset)
+		if entity >= 0 && p.semantics.entities[entity].kind == .Type && p.semantics.entities[entity].type >= 0 {
+			if text := p.semantics.types[p.semantics.entities[entity].type]; slice.contains(BASIC_TYPES, text) {
+				return text
+			}
+		}
+	}
+	if found.value == nil {
+		return ""
+	}
+	prefix: string
+	elem: ^ast.Expr
+	#partial switch e in found.value.derived_expr {
+	case ^ast.Struct_Type:
+		return type_name(p, found) if found.name != "" else struct_definition(p, found.file, e, depth - 1)
+	case ^ast.Enum_Type, ^ast.Distinct_Type, ^ast.Union_Type, ^ast.Bit_Field_Type, ^ast.Proc_Type:
+		return type_name(p, found) if found.name != "" else ""
+	case ^ast.Pointer_Type:
+		if e.tag != nil {
+			return ""
+		}
+		prefix, elem = "^", e.elem
+	case ^ast.Multi_Pointer_Type:
+		prefix, elem = "[^]", e.elem
+	case ^ast.Dynamic_Array_Type:
+		if e.tag != nil {
+			return ""
+		}
+		prefix, elem = "[dynamic]", e.elem
+	case ^ast.Array_Type:
+		if e.tag != nil {
+			return ""
+		}
+		prefix, elem = "[]", e.elem
+		if e.len != nil {
+			length, ok := integer_constant(p, found.file, e.len)
+			if !ok || length < 0 {
+				return ""
+			}
+			prefix = fmt.aprintf("[%d]", length)
+		}
+	case:
+		return ""
+	}
+	inner := type_from_ast(p, found.file, elem, depth - 1)
+	return strings.concatenate({prefix, inner}) if inner != "" else ""
+}
+
+// Structures which are written differently from `struct {...}` aren't supported.
+struct_definition :: proc(p: ^Program, file: ^ast.File, type: ^ast.Struct_Type, depth := 16) -> string {
+	if type.poly_params != nil || type.align != nil || type.is_packed || type.is_raw_union || type.is_no_copy ||
+	   type.is_all_or_none || type.is_simple {
+		return ""
+	}
+	fields: [dynamic]string
+	for field in type.fields.list {
+		field_type := type_from_ast(p, file, field.type, depth)
+		for name in field.names {
+			ident, is_ident := name.derived_expr.(^ast.Ident)
+			if !is_ident {
+				return ""
+			}
+			append(&fields, strings.concatenate({ident.name, ": ", field_type}))
+		}
+	}
+	return strings.concatenate({"struct {", strings.join(fields[:], ", "), "}"})
+}
+
+// The name of a declared type. When another type already has it, it's qualified by the package.
+type_name :: proc(p: ^Program, type: Declaration) -> string {
+	if name, found := p.type_names[type.value]; found {
+		return name
+	}
+	name := type.name
+	for i := 1; (name in p.types) || slice.contains(BASIC_TYPES, name); i += 1 {
+		name = strings.concatenate({type.file.pkg_name, ".", type.name})
+		if i > 1 {
+			name = fmt.aprintf("%s_%d", name, i)
+		}
+	}
+	p.type_names[type.value] = name
+	p.types[name] = ""
+	append(&p.undefined_types, type)
+	return name
+}
+
+// Whether the type contains a name qualified by `type_name`. The export writes the name alone, so the type of a variable
+// with such a value would be mistaken for another one.
+is_qualified :: proc(type: string) -> bool {
+	for i in 1 ..< len(type) - 1 {
+		if type[i] == '.' && is_name_byte(type[i - 1]) && is_name_byte(type[i + 1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// Adds definitions of types which aren't exported, because the program never names them, and of structures whose exported
+// definitions have only the number of fields. The export writes names of types without packages, so names which mean
+// several types there become ambiguous.
+complete_types :: proc(p: ^Program) {
+	Collector :: struct {
+		p:       ^Program,
+		file:    ^ast.File,
+		types:   map[^ast.Expr]Declaration,
+		poly:    [dynamic]string,
+	}
+	// Collects types mentioned in the node, the export replaces aliases by them.
+	collect :: proc(c: ^Collector, file: ^ast.File, node: ^ast.Node) {
+		add :: proc(c: ^Collector, found: Declaration) {
+			if found.value == nil || found.value in c.types {
+				return
+			}
+			c.types[found.value] = found
+			#partial switch _ in found.value.derived_expr {
+			case ^ast.Struct_Type, ^ast.Enum_Type, ^ast.Distinct_Type, ^ast.Union_Type, ^ast.Bit_Field_Type:
+			case:
+				collect(c, found.file, found.value)
+			}
+		}
+		old_file := c.file
+		c.file = file
+		visitor := ast.Visitor {
+			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+				if node == nil {
+					return nil
+				}
+				c := (^Collector)(v.data)
+				runtime_directory := strings.concatenate({c.p.odin_root, "/base/runtime"})
+				#partial switch n in node.derived {
+				case ^ast.Proc_Lit:
+					ast.walk(v, n.type)
+					return nil
+				case ^ast.Poly_Type:
+					if n.type != nil {
+						append(&c.poly, n.type.name)
+					}
+				case ^ast.Ident:
+					add(c, find_named(c.p, c.file, n))
+				case ^ast.Selector_Expr:
+					if _, is_import := imported_directory(c.p, c.file, n.expr); is_import {
+						add(c, find_named(c.p, c.file, n))
+					} else {
+						ast.walk(v, n.expr)
+					}
+					return nil
+				case ^ast.Implicit:
+					if n.tok.kind == .Context {
+						add(c, find_in_package(c.p, runtime_directory, "Allocator"))
+					}
+				case ^ast.Basic_Directive:
+					if n.name == "caller_location" {
+						add(c, find_in_package(c.p, runtime_directory, "Source_Code_Location"))
+					}
+				}
+				return v
+			},
+			data = c,
+		}
+		ast.walk(&visitor, node)
+		c.file = old_file
+	}
+
+	for entity in p.semantics.entities {
+		if entity.kind != .Type || entity.file < 0 {
+			continue
+		}
+		file := load_file(p, p.semantics.files[entity.file])
+		if file == nil {
+			continue
+		}
+		declared := find_declaration(file, entity.offset)
+		if declared.value == nil {
+			continue
+		}
+		type := find_named(p, file, declared.value)
+		if type.name == "" {
+			type.name = declared.name
+		}
+		if type.value != nil && type.name == entity.name && entity.name in p.types {
+			p.type_names[type.value] = type.name
+		}
+	}
+	for name in ([]string{"Allocator", "Allocator_Error"}) { // they are always known
+		type := find_in_package(p, strings.concatenate({p.odin_root, "/base/runtime"}), name)
+		p.type_names[type.value] = name
+	}
+
+	// Types of entities from other packages.
 	for entity in p.semantics.entities {
 		// Files of the checked package come first.
 		if entity.file < len(p.semantics.exported) || entity.type < 0 {
@@ -119,6 +459,44 @@ find_ambiguous_types :: proc(p: ^Program) {
 		if strings.has_prefix(text, "enum ") {
 			continue
 		}
+		collector := Collector{p = p}
+		if file := load_file(p, p.semantics.files[entity.file]); file != nil {
+			Finder :: struct {
+				offset: int,
+				decl:   ^ast.Value_Decl, // the innermost one
+			}
+			finder := Finder{offset = entity.offset}
+			visitor := ast.Visitor {
+				visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+					if node == nil {
+						return nil
+					}
+					finder := (^Finder)(v.data)
+					if decl, is_decl := node.derived.(^ast.Value_Decl); is_decl {
+						if decl.pos.offset <= finder.offset && finder.offset < decl.end.offset {
+							finder.decl = decl
+						}
+					}
+					return v
+				},
+				data = &finder,
+			}
+			for decl in file.decls {
+				ast.walk(&visitor, decl)
+			}
+			if finder.decl != nil {
+				collect(&collector, file, finder.decl)
+				if entity.kind == .Type && len(finder.decl.values) == 1 { // the text is the definition
+					type := find_named(p, file, finder.decl.values[0])
+					for type.value != nil {
+						collect(&collector, type.file, type.value)
+						distinct_type := type.value.derived_expr.(^ast.Distinct_Type) or_break
+						type = find_named(p, type.file, distinct_type.type)
+					}
+				}
+			}
+		}
+
 		for i := 0; i < len(text); {
 			start := i
 			for i < len(text) && is_name_byte(text[i]) {
@@ -129,64 +507,71 @@ find_ambiguous_types :: proc(p: ^Program) {
 				i += 1
 				continue
 			}
-			use := Use{entity.file, name}
 			is_field := i < len(text) && text[i] == ':'
-			if is_field || use in visited || name not_in p.type_entities && name != "Allocator" && name != "Allocator_Error" {
+			is_parameter := start > 0 && text[start - 1] == '$'
+			if is_field || is_parameter || slice.contains(collector.poly[:], name) {
 				continue
 			}
-			if index, found := p.type_entities[name]; found && p.semantics.entities[index].file < 0 {
-				continue // a basic type
+			index, is_exported := p.type_entities[name]
+			if slice.contains(BASIC_TYPES, name) {
+				if is_exported && p.semantics.entities[index].file >= 0 {
+					p.types[name] = ""
+				}
+				continue
 			}
-			visited[use] = {}
-
-			Finder :: struct {
-				p:        ^Program,
-				file:     ^ast.File,
-				name:     string,
-				is_poly:  bool,
-				is_own:   bool, // the name is used without a package
-				is_wrong: bool,
-			}
-			path := p.semantics.files[entity.file]
-			finder := Finder{p = p, file = load_file(p, path), name = name}
-			visitor := ast.Visitor {
-				visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
-					if node == nil {
-						return nil
-					}
-					finder := (^Finder)(v.data)
-					#partial switch n in node.derived {
-					case ^ast.Poly_Type:
-						finder.is_poly ||= n.type != nil && n.type.name == finder.name
-					case ^ast.Ident:
-						finder.is_own ||= n.name == finder.name
-					case ^ast.Selector_Expr:
-						if n.field == nil || n.field.name != finder.name {
-							return v
-						}
-						directory, is_import := imported_directory(finder.p, finder.file, n.expr)
-						if is_import {
-							finder.is_wrong ||= directory == "" || !is_exported(finder.p, directory, finder.name)
-						} else {
-							ast.walk(v, n.expr) // it's a field
-						}
-						return nil
-					}
-					return v
-				},
-				data = &finder,
-			}
-			if finder.file != nil {
-				for decl in finder.file.decls {
-					ast.walk(&visitor, decl)
+			is_found, is_wrong := false, false
+			for _, type in collector.types {
+				if type.name == name {
+					is_found = true
+					is_wrong ||= type_name(p, type) != name
 				}
 			}
-			is_wrong := finder.file == nil || finder.is_wrong
-			is_wrong ||= finder.is_own && !finder.is_poly && !is_exported(p, filepath.dir(path), name)
-			if is_wrong {
-				p.types[name] = ""
+			// Arguments can bring types of the program to generic procedures.
+			if is_wrong || !is_found && !(is_exported && len(collector.poly) > 0) {
+				p.types[name] = "" // it can also be a keyword
 			}
 		}
+	}
+
+	for name, index in p.type_entities {
+		if strings.has_suffix(p.types[name], "fields...}") {
+			entity := &p.semantics.entities[index]
+			file := load_file(p, p.semantics.files[entity.file])
+			type := find_declaration(file, entity.offset) if file != nil else {}
+			for type.value != nil {
+				type = find_named(p, type.file, type.value)
+				distinct_type := type.value.derived_expr.(^ast.Distinct_Type) or_break
+				type.value = distinct_type.type
+			}
+			struct_type: ^ast.Struct_Type
+			if type.value != nil {
+				struct_type, _ = type.value.derived_expr.(^ast.Struct_Type)
+			}
+			p.types[name] = struct_definition(p, type.file, struct_type) if struct_type != nil else ""
+		}
+	}
+
+	// Definitions can add more types.
+	for i := 0; i < len(p.undefined_types); i += 1 {
+		type := p.undefined_types[i]
+		definition := ""
+		#partial switch e in type.value.derived_expr {
+		case ^ast.Struct_Type:
+			definition = struct_definition(p, type.file, e)
+		case ^ast.Distinct_Type:
+			definition = type_from_ast(p, type.file, e.type)
+		case ^ast.Enum_Type:
+			base := type_from_ast(p, type.file, e.base_type) if e.base_type != nil else "int"
+			names := make([]string, len(e.fields))
+			for field, j in e.fields {
+				named, is_named := field.derived_expr.(^ast.Field_Value)
+				names[j] = type.file.src[field.pos.offset:named.field.end.offset if is_named else field.end.offset]
+			}
+			if base != "" {
+				definition = strings.concatenate({"enum ", base, " {", strings.join(names, ", "), "}"})
+			}
+		}
+		p.types[p.type_names[type.value]] = definition
 	}
 }
 
@@ -234,31 +619,13 @@ resolve_type :: proc(p: ^Program, type: string) -> (definition: string, kind: Ty
 	return "", .Unknown
 }
 
-// Fields of a structure in the order of declaration, their `type` is empty when the export doesn't contain it.
+// Fields of a structure in the order of declaration, their `type` is empty when it isn't known.
 struct_fields :: proc(p: ^Program, type: string) -> []Variable {
 	definition, kind := resolve_type(p, type)
 	if kind != .Struct {
 		return nil
 	}
 	fields: [dynamic]Variable
-	if strings.has_suffix(definition, "fields...}") {
-		struct_type := type
-		for {
-			next := p.types[struct_type]
-			if next == definition || next == "" {
-				break
-			}
-			struct_type = next
-		}
-		index, found := p.type_entities[struct_type]
-		if !found {
-			return nil
-		}
-		for field in p.semantics.entities[index].fields {
-			append(&fields, Variable{name = field.name, entity = -1})
-		}
-		return fields[:]
-	}
 	for field in split_list(definition[len("struct {"):len(definition) - 1]) {
 		if colon := strings.index_byte(field, ':'); colon >= 0 {
 			append(&fields, Variable{name = field[:colon], type = strings.trim_space(field[colon + 1:]), entity = -1})
@@ -326,8 +693,15 @@ has_size :: proc(p: ^Program, type: string) -> bool {
 		return (is_elements(definition) || array_length(definition) > 0) && has_size(p, element_type(p, type))
 	}
 	if kind == .Struct {
-		index, found := p.type_entities[type]
-		return found && p.semantics.entities[index].size > 0
+		if index, found := p.type_entities[type]; found {
+			return p.semantics.entities[index].size > 0
+		}
+		for field in struct_fields(p, type) {
+			if has_size(p, field.type) {
+				return true
+			}
+		}
+		return false
 	}
 	return kind != .Unknown && kind != .Nil
 }

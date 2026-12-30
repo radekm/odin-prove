@@ -40,7 +40,7 @@ Derived :: struct {
 	node:       ^Node,
 }
 
-// Types of its fields aren't in the definition.
+// The exported definition has only the number of fields.
 Large :: struct {
 	f0, f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15: int,
 	node:                                                                 ^Node,
@@ -178,6 +178,10 @@ large :: proc(n: ^Node, a: Allocator) {
 	l.two.x.value = 2
 	free(l.node, a)
 	if l.two.y != nil {
+		n.value = 1 // never happens
+	}
+	m := Large{f3 = 1}
+	if m.node != nil {
 		n.value = 1 // never happens
 	}
 }

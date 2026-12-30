@@ -904,7 +904,7 @@ read_fields :: proc(v: ^Verifier, value: Value, fields: []Place_Field, type: str
 	if !is_element && (values[0].term != OPAQUE || len(values[0].fields) > 0) {
 		return values[0]
 	}
-	result := make_value(v, type) // types of fields of large structures aren't exported
+	result := make_value(v, type) // the type of the field could be unknown
 	if is_element && !is_plain(v.p, type) {
 		if region, is_known := shared_region(v, values, type); is_known {
 			add_shared(v, result, type, region, pos)
@@ -1513,7 +1513,7 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			return add_element(v, old, fields[0].type, replace(v, element, fields[0].type, fields[1:], value))
 		}
 		if index >= len(old.fields) {
-			old = make_value(v, type) // types of fields of large structures aren't exported
+			old = make_value(v, type) // the type of the field could be unknown
 		}
 		if index >= len(old.fields) {
 			return old // nothing is known about it, so nothing changes

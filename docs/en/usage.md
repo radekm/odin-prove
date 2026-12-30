@@ -232,8 +232,12 @@ result and the verifier doesn't allow reading it.
   for slices and strings. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
   the directory [`contracts`](../../contracts), others can be [added](proofs.md#library-procedures). Contracts of packages
   which aren't a part of Odin can't be written yet.
-- Types are exported without names of packages. When two different types have the same name, using their fields is refused,
-  even when the program names only one of them and the other is used just by another package.
+- Types from other packages, even if the program never names them: after `m := match.matcher_init(s, "%a+")` fields of `m`
+  can be read and used in contracts. The verifier looks for their declarations in the source code, in files for all targets.
+  When it finds several of them, for example in branches of `when`, it knows nothing about the type.
+- `odin check` writes types without names of packages. When two different types have the same name and the program uses
+  values of both, using their fields is refused. It doesn't matter when the other type is only inside of a structure from
+  another package and the program doesn't access it.
   Your own type named `Allocator` or `Allocator_Error` therefore can't be used, even if the program never names the one
   from `runtime`.
 
@@ -242,8 +246,8 @@ result and the verifier doesn't allow reading it.
 - Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators, fixed arrays and
   structures. Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
-- Structures with more than 16 fields are supported, but their fields aren't known to be zero after `new`, a declaration
-  without a value or a literal which doesn't mention them.
+- Fields whose type the verifier can't find out, for example `[size_of(T)]u8`: they aren't known to be zero after `new`,
+  a declaration without a value or in a literal which doesn't mention them.
 - Dynamic arrays, maps, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
 - Conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
 - Addresses of literals `&Node{...}`, slice literals outside of calls and literals with fields found through `using`.

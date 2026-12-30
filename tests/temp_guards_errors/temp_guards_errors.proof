@@ -1,0 +1,30 @@
+proc no_arena:
+
+proc returned:
+    borrows arena(context.temp_allocator)
+    ensures return in context.temp_allocator
+
+proc after_block:
+    borrows arena(context.temp_allocator)
+
+proc deferred_before:
+    borrows arena(context.temp_allocator)
+
+proc maybe_ignored:
+    borrows arena(context.temp_allocator)
+    ensures return in context.temp_allocator
+
+proc original_allocator:
+    borrows arena(a)
+    ensures return in a
+
+proc arena_lost:
+    requires arena(context.temp_allocator)
+
+proc take_arena:
+    requires arena(context.temp_allocator)
+
+proc elsewhere:
+
+proc other_allocator:
+    requires owns p from a

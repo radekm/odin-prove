@@ -177,7 +177,7 @@ M={
 'contextblock':('verify','	v.contexts = contexts // changes','	_ = contexts // changes'),
 'contextdefer':('verify','		v.contexts = stmt.contexts\n',''),
 'contextagain':('bind','				is_deferred = is_changed\n','				is_deferred = false && is_changed\n'),
-'contextdeferred':('bind','		can_change_context := b.in_block && !b.in_defer\n','		can_change_context := b.in_block\n'),
+'contextdeferred':('bind','		is_in_block := b.in_block && !b.in_defer\n','		is_in_block := b.in_block\n'),
 'contextloop':('verify','	copy(params[len(params) - len(v.contexts):], v.contexts)\n',''),
 'contextsame':('heap','	return is_arena_required\n','	return false && is_arena_required\n'),
 'contextmissing':('verify','				if len(v.missing) > 0 {\n','				if false {\n'),

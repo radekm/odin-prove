@@ -62,6 +62,7 @@ Builtin :: enum {
 	Make,
 	Delete,
 	Copy,
+	Temp_Guard,
 }
 
 Procedure :: struct {
@@ -521,6 +522,8 @@ make_procedure :: proc(
 			procedure.builtin = .Delete
 		case "copy_slice", "copy_from_string":
 			procedure.builtin = .Copy
+		case "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD":
+			procedure.builtin = .Temp_Guard
 		}
 	}
 	if procedure.builtin == .None && strings.has_prefix(p.semantics.types[e.type], "proc(") { // others have no context
@@ -572,7 +575,8 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 	}
 	if !found {
 		for attribute in entity.attributes {
-			if strings.has_prefix(attribute.name, "deferred_") {
+			is_guard := entity.pkg == "runtime" && entity.name == "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD"
+			if strings.has_prefix(attribute.name, "deferred_") && !is_guard {
 				report(p, .Error, pos, "calling `%s` with attribute `%s` isn't supported yet", entity.name, attribute.name)
 				return nil
 			}
@@ -783,7 +787,7 @@ default_kind :: proc(p: ^Program, file: ^ast.File, variable: Variable) -> (kind:
 	case ^ast.Implicit_Selector_Expr:
 		entity = find_entity(p, file, e.field.pos.offset)
 	case ^ast.Ident:
-		if e.name == "nil" {
+		if e.name == "nil" || e.name == "false" {
 			return .Zero, -1
 		}
 		entity = find_entity(p, file, e.pos.offset)
@@ -795,7 +799,7 @@ default_kind :: proc(p: ^Program, file: ^ast.File, variable: Variable) -> (kind:
 }
 
 NUMBER_KINDS :: bit_set[Type_Kind]{.Boolean, .Number, .Enum}
-COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice}
+COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice, .Allocator}
 
 // Where an element of a literal belongs. Returns false when it isn't a direct field of the structure. `part_type` is
 // empty when it isn't exported.
@@ -897,6 +901,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		in_header: bool, // of a loop or in `case`
 		in_defer:  bool,
 		in_block:  bool, // the next statement is directly in a block or in `case`
+		guard:     ^ast.Expr, // only here `DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD` can be called
 	}
 
 	reject :: proc(b: ^Binder, node: ^ast.Node, what: string) {
@@ -1358,6 +1363,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				return ""
 			}
 
+			if callee.builtin == .Temp_Guard && b.guard != expr {
+				reject(b, e, "it can be called only by a separate statement in a block, not in `defer`")
+				return ""
+			}
+
 			args := make([]^ast.Expr, len(callee.params))
 			for arg, i in e.args {
 				param_index, value := i, arg
@@ -1549,7 +1559,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			reject(b, stmt, "`#no_bounds_check` isn't supported yet")
 		}
 		// A deferred change can damage `context` of the code after a `return`: https://github.com/odin-lang/Odin/issues/8218
-		can_change_context := b.in_block && !b.in_defer
+		is_in_block := b.in_block && !b.in_defer
 		b.in_block = false
 		visible := len(b.locals)
 		#partial switch s in stmt.derived_stmt {
@@ -1567,6 +1577,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		case ^ast.Expr_Stmt:
 			#partial switch _ in s.expr.derived_expr {
 			case ^ast.Call_Expr, ^ast.Or_Return_Expr, ^ast.Or_Branch_Expr:
+				b.guard = s.expr if is_in_block else nil
 				bind_expr(b, s.expr)
 				return
 			}
@@ -1596,7 +1607,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				if ident, is_ident := lhs.derived_expr.(^ast.Ident); is_ident && ident.name == "_" {
 					continue
 				}
-				if context_param(lhs) >= 0 && !(can_change_context && len(s.lhs) == 1) {
+				if context_param(lhs) >= 0 && !(is_in_block && len(s.lhs) == 1) {
 					reject(b, lhs, "`context` can be changed only by a separate statement in a block, not in `defer`")
 					continue
 				}

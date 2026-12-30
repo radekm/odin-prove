@@ -1,0 +1,9 @@
+proc main:
+
+proc call_main:
+
+proc after_main:
+    requires arena(context.temp_allocator)
+    requires nil in context.allocator
+
+proc call_test:

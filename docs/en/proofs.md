@@ -181,7 +181,25 @@ So `build(context.temp_allocator)` is fine and `build(context.allocator)` is an 
 about `context.allocator`, for example in a procedure which only calls `build` and frees the result,
 `requires nil in context.allocator` is enough. `nil` is in every allocator, so it only mentions it.
 
-`main` can't require anything, so it can't reset `context.temp_allocator` or call a procedure which needs its `arena` yet.
+`main` and procedures with `@(test)` own `arena(context.temp_allocator)` from the beginning and their `context.allocator` is
+another arena. They can't have `requires`, so it isn't written anywhere. A loop still needs the invariant:
+
+```
+main :: proc() {
+	for _ in 0 ..< 3 {
+		show_names({"a", "b"})
+		free_all(context.temp_allocator)
+	}
+}
+```
+
+```
+proc main:
+    loop 1:
+        invariant arena(context.temp_allocator)
+```
+
+When another procedure calls `main`, it must own the arena and it loses it.
 
 ## Procedures
 

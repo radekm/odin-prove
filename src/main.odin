@@ -443,12 +443,8 @@ check :: proc(
 			procedure.failed = true
 		}
 
-		is_entry_point := procedure.name == "main"
-		for attribute in p.semantics.entities[procedure.entity].attributes {
-			is_entry_point ||= attribute.name == "init" || attribute.name == "fini" || attribute.name == "test"
-		}
 		for contract in proof.contracts {
-			if is_entry_point && contract.kind != .Ensures {
+			if is_entry_point(p, procedure) && contract.kind != .Ensures {
 				report(p, .Error, contract.pos, "`%s` can't have requirements, nobody would check them", procedure.name)
 				procedure.failed = true
 			}
@@ -483,6 +479,31 @@ check :: proc(
 		}
 	}
 	if are_contracts_bound {
+		// Nobody else uses the temporary allocator when an entry point starts, so it can be reset there, and
+		// `context.allocator` is a different one. Calls of entry points without a contract were already refused.
+		for procedure in p.procs {
+			count := len(procedure.params)
+			if !is_entry_point(p, procedure) || count == 0 || !is_context(procedure.params[count - 1]) {
+				continue
+			}
+			pos := procedure.lit.pos
+			assertions := []Assertion {
+				{kind = .Arena, pos = pos, values = {{pos = pos, name = "context.temp_allocator"}}},
+				{kind = .In, pos = pos, values = {{pos = pos, name = "nil"}, {pos = pos, name = "context.allocator"}}},
+			}
+			if procedure.proof == nil {
+				procedure.proof = new_clone(Proc_Proof{pos = pos, name = procedure.name})
+			}
+			contracts := slice.clone_to_dynamic(procedure.proof.contracts)
+			names := Names{proofs = proofs, params = procedure.params}
+			for assertion in assertions {
+				requirement := new_clone(assertion)
+				requirement.values = slice.clone(assertion.values)
+				bind_assertion(p, &names, requirement)
+				append(&contracts, Contract{.Requires, pos, requirement})
+			}
+			procedure.proof.contracts = contracts[:]
+		}
 		verify(p) or_return
 	} else {
 		for procedure in p.procs {
@@ -494,6 +515,16 @@ check :: proc(
 		return a.pos.file < b.pos.file || a.pos.file == b.pos.file && a.pos.offset < b.pos.offset
 	})
 	return p, true
+}
+
+// Whether something outside of the package calls the procedure when the program or a test starts or ends.
+is_entry_point :: proc(p: ^Program, procedure: ^Procedure) -> bool {
+	for attribute in p.semantics.entities[procedure.entity].attributes {
+		if attribute.name == "init" || attribute.name == "fini" || attribute.name == "test" {
+			return true
+		}
+	}
+	return procedure.name == "main"
 }
 
 // Returns nil when the file can't be parsed.

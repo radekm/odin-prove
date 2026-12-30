@@ -177,8 +177,25 @@ proc build:
 jiného říct, například v proceduře, která jen zavolá `build` a výsledek uvolní, stačí `requires nil in context.allocator`.
 `nil` je v každém alokátoru, takže ho to jen zmíní.
 
-`main` nemůže nic požadovat, takže zatím nemůže resetovat `context.temp_allocator` ani volat proceduru, která potřebuje jeho
-`arena`.
+`main` a procedury s `@(test)` vlastní `arena(context.temp_allocator)` od začátku a jejich `context.allocator` je jiná aréna.
+`requires` mít nemohou, takže se to nikde nepíše. Cyklus invariant potřebuje i tak:
+
+```
+main :: proc() {
+	for _ in 0 ..< 3 {
+		show_names({"a", "b"})
+		free_all(context.temp_allocator)
+	}
+}
+```
+
+```
+proc main:
+    loop 1:
+        invariant arena(context.temp_allocator)
+```
+
+Když `main` zavolá jiná procedura, musí tu arénu vlastnit a přijde o ni.
 
 ## Procedury
 

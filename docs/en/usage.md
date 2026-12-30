@@ -229,7 +229,7 @@ Tracing changes neither the result nor the queries.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
 - Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works
-  only for live parameters.
+  only for live parameters and values from `borrows live p^`.
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
 - Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and live n from first`.
   A loop therefore can't go through a list and store pointers to it or remove its nodes.

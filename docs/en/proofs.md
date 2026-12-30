@@ -25,8 +25,10 @@ proc list_destroy:
   `in a`.
 - `live p from x`: `p` is `nil`, an empty string, immutable static data, or it points to memory reachable from the
   [live parameter](#live-parameters) `x`, which the caller keeps live during the whole call. Without `from` it's from any
-  live parameter. It can be used only in `ensures` and invariants, see [below](#returning-a-pointer-from-a-live-parameter).
-  In an invariant `x` can also be owned, see [below](#owned-memory-in-a-loop).
+  live parameter, see [below](#returning-a-pointer-from-a-live-parameter). In an invariant `x` can also be owned, see
+  [below](#owned-memory-in-a-loop). In `requires` and `borrows` there is no `from` and it can be used only for a value
+  behind an owned pointer, such as `live p^`, see [below](#live-values-behind-an-owned-pointer). `p` can also be
+  a structure or an array, then it holds for all pointers in it.
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
@@ -51,8 +53,8 @@ This applies only to `owns`, `arena` and predicates which contain them. `in`, `l
 - `owns p from a and owns p from a`: never holds.
 - `arena(a) and arena(b)`: `a` and `b` are different arenas.
 
-Several `requires` of a procedure mean the same as one with `and`. So do several `ensures` and several invariants of
-a loop.
+Several `requires` and `borrows` of a procedure mean the same as one with `and`, so their order matters too. So do several
+`ensures` and several invariants of a loop.
 
 ### `or`
 
@@ -224,6 +226,96 @@ if found != nil {
 
 In a loop a borrowed pointer can be used without an invariant, unless the invariants own the memory from which it's
 borrowed.
+
+### Live values behind an owned pointer
+
+Some procedures return a piece of a text and move a variable of the caller to the rest. `gmatch` in `core:text/match` works
+like this, simplified:
+
+```
+next_char :: proc(rest: ^string) -> string {
+	s := rest^
+	if len(s) == 0 {
+		return ""
+	}
+	rest^ = s[1:]
+	return s[:1]
+}
+
+count_chars :: proc(s: string) -> int {
+	rest := s
+	count := 0
+	for len(rest) > 0 {
+		c := next_char(&rest)
+		if c != " " {
+			count += 1
+		}
+	}
+	return count
+}
+```
+
+```
+proc next_char:
+    borrows owns rest and live rest^
+    ensures live return from rest^
+
+proc count_chars:
+    loop 1:
+        invariant live rest from s
+```
+
+`live rest^` in `borrows` says that the caller keeps the text to which `rest^` points live during the whole call. So
+`next_char` owns only the variable with the string, not the text itself: it can change `rest^`, but it can't free the text.
+Without this assertion the contract couldn't be written:
+
+- Without `owns rest`, `rest` is a [live parameter](#live-parameters), so no string can be stored through it.
+- With just `borrows owns rest` it isn't known whether the text is live. `next_char` couldn't read it and `count_chars`
+  couldn't use `c` or `rest`.
+- `rest^ in a` needs an allocator, which the procedure doesn't have, and the text doesn't even have to be from an arena.
+
+It can't hold automatically for everything behind `owns`. A procedure which frees a list and has `ensures owns list` leaves
+a pointer to freed memory in `list.first`.
+
+- `requires live p^`: memory to which pointers in `p^` point, and everything reachable from it, is live during the whole
+  call. The same rules as for a live parameter apply, the procedure can't free it or store pointers there.
+- `borrows live p^`: also, when the procedure returns, pointers in `p^` point to the same memory as at the time of the call,
+  or they are `nil` or static. With just `requires` the caller knows nothing about the new pointers.
+- `from rest^` in `ensures` and invariants always means the value at the time of the call, even when the procedure has
+  changed it since then.
+- `owns p` must precede, because the assertion reads `p^`. `live` can't be used in predicates.
+
+The caller knows the same about the result and about the new `rest^` as if the procedure returned them from a live
+parameter: they are borrowed from the memory to which `rest^` pointed at the time of the call. This is therefore an error:
+
+```
+bad_count :: proc(s: string, a: Allocator) {
+	rest := s
+	c := next_char(&rest)
+	delete(s, a)
+	if c == "x" { // error, `c` is a part of `s`
+		return
+	}
+}
+```
+
+```
+proc bad_count:
+    requires owns s from a
+```
+
+For a structure `live matcher^` talks about all fields at once, but it doesn't tell them apart. When any part of that memory
+is lost, neither the result nor any of the fields can be used. On the other hand, the procedure can move pointers between
+the fields. When fields must be told apart, each one is written separately:
+
+```
+proc next_match:
+    borrows owns matcher and live matcher.text and live matcher.pattern
+    ensures live return from matcher.text
+```
+
+A loop which calls `next_char` on a variable from a parameter needs both in its invariant: `owns rest and live rest^`. With
+more live parameters `live rest^ from rest^` is more precise.
 
 ### Contradictory assumptions
 
@@ -557,7 +649,8 @@ and numbers can be stored through it, but not pointers, and it can't be freed. I
 something happens to the borrowed memory. In the loop `first` itself can be used the same way.
 
 - `from` can be followed by a parameter, a result, a local variable, or their field. It can't be read through a pointer:
-  for `list: ^List` write `live n from list` instead of `live n from list.first`.
+  for `list: ^List` write `live n from list` instead of `live n from list.first`. Values which are
+  [live according to the contract](#live-values-behind-an-owned-pointer) are an exception.
 - It means the value which the variable had before the loop, even when the loop changes it. A parameter always has its
   original value.
 - Everything reachable from `first` must be live before the loop. A predicate must therefore talk about all pointers in

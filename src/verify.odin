@@ -1296,7 +1296,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			return v.steps[v.step - 1].answer
 		}
 		before := clone_state(v.state) if callee.proof.trusted else {}
-		scope := Scope{params = args}
+		scope := Scope{params = args, callee = callee}
 		v.pos = expr.pos
 		for contract in callee.proof.contracts {
 			if contract.kind != .Ensures {
@@ -1316,16 +1316,26 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 		for place, i in places {
 			arg := call.args[place.param]
-			if arg == nil {
-				continue // `#caller_location` is static
-			}
 			visited := Live_Visited{loan = first_loan + i}
 			purpose := fmt.aprintf("`%s` needs live memory in `%s` and everything reachable from it", callee.name,
 			                       place.name)
+			if place.assertion != nil {
+				for argument in scope.live {
+					if argument.assertion == place.assertion {
+						trace(v, "check: %s", purpose)
+						check_live(v, &visited, argument.value, place.type, expr.pos, purpose) or_return
+					}
+				}
+				continue
+			}
+			if arg == nil {
+				continue // `#caller_location` is static
+			}
 			trace(v, "check: %s", purpose)
 			if literal := slice_literal(v.p, arg, callee.params[place.param].type); literal != nil {
 				for contract in callee.proof.contracts {
-					if len(literal.elems) > 0 && returns_from(contract.assertion, place) {
+					is_returned := contract.kind == .Ensures && returns_from(v.p, contract.assertion, place)
+					if len(literal.elems) > 0 && is_returned {
 						stop_unsupported(v, arg.pos, "borrowing from slice literal `%s`", expr_text(v, arg)) // it's on the stack
 						return
 					}

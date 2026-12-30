@@ -222,7 +222,7 @@ Výpis nemění výsledek ani dotazy.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
 - Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)`. `live` v `ensures`
-  funguje jen pro živé parametry.
+  funguje jen pro živé parametry a hodnoty z `borrows live p^`.
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam
   vlastněný.
 - Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and live n from first`. Cyklus

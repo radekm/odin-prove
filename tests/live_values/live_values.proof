@@ -1,0 +1,109 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc next_char:
+    borrows owns rest and live rest^
+    ensures live return from rest^
+
+proc count_chars:
+    loop 1:
+        invariant live rest from s
+
+proc count_owned:
+    requires owns s from a
+    loop 1:
+        invariant live rest from s
+
+proc first_char:
+    ensures live return from s
+
+proc second_char:
+    borrows owns rest and live rest^
+    ensures live return from rest^
+
+proc skip:
+    borrows owns rest and live rest^
+    ensures live return from rest^
+    loop 1:
+        invariant owns rest and live rest^
+
+proc skip_other:
+    borrows owns rest and live rest^
+    borrows owns other and live other^
+    ensures live return from rest^
+    loop 1:
+        invariant owns rest and live rest^ from rest^
+        invariant owns other and live other^ from other^
+
+proc next_match:
+    borrows owns matcher and live matcher^
+    ensures live res from matcher^
+
+proc use_matcher:
+    loop 1:
+        invariant live matcher from matcher
+
+proc split:
+    borrows owns left and owns right
+    borrows live left^ and live right^
+    ensures live a from left^ and live b from right^
+
+proc use_split:
+    requires owns left from a
+
+proc swap_fields:
+    borrows owns matcher and live matcher.pattern
+    ensures live return from matcher^.pattern and live matcher.haystack from matcher.pattern
+
+proc use_fields:
+    requires owns left from a
+
+proc length:
+    borrows p == nil or (owns p and live p^)
+
+proc use_length:
+
+proc advance:
+    borrows owns cursor and live cursor^
+    ensures live return from cursor^
+
+proc sum:
+    requires list(first, a)
+    loop 1:
+        invariant live cursor from cursor
+
+proc extend:
+    requires first in a
+
+proc read_only:
+    requires owns rest and live rest^
+    loop 1:
+        invariant owns rest and live rest^
+
+proc take:
+    requires owns rest and live rest^
+    ensures owns rest
+
+proc use_take:
+    requires owns s from a
+
+proc first_of:
+    borrows owns p and live p^
+    ensures live return from p^
+
+proc use_first_of:
+    ensures live return from s
+
+trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
+    borrows owns rest and live rest^
+    ensures live return
+
+proc use_trusted:
+    ensures live return
+
+proc next_other:
+    borrows owns rest and live rest^
+    ensures live return from rest^
+
+proc use_next_other:
+    ensures live return from s

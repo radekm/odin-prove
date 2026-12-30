@@ -18,7 +18,7 @@ predicate ambiguous(n: ^Node, a: Allocator):
     n.next == nil // ERROR: cannot use `next` on type `^Node`, whose definition isn't known, is ambiguous
 
 predicate live_node(n: ^Other):
-    n == nil or live n // ERROR: `live` can be used only in `ensures` and invariants
+    n == nil or live n // ERROR: `live` can't be used in predicates
 
 predicate unknown_type(n: Missing): // ERROR: type `Missing` of parameter `n` isn't known
     n == nil
@@ -27,8 +27,8 @@ proc outer:
     requires last == nil // ERROR: `last` is a result
     requires return == nil // ERROR: `return` can be used only in `ensures`
     ensures return in a and last in a
-    requires live first // ERROR: `live` can be used only in `ensures` and invariants
-    borrows live first // ERROR: `live` can be used only in `ensures` and invariants
+    requires live first // ERROR: `live` is needed here only for values behind pointers from `owns`
+    borrows live first // ERROR: `live` is needed here only for values behind pointers from `owns`
     ensures live return
 
 proc outer.inner:
@@ -70,7 +70,7 @@ proc two_results:
     ensures return == nil // ERROR: `return` needs exactly one result, there are 2
 
 proc live_sources:
-    ensures live return from first // ERROR: `first` isn't a live parameter of `live_sources` or its field
+    ensures live return from first // ERROR: `first` isn't a live parameter of `live_sources`, its field, or a value from `live`
     ensures live return from a // ERROR: `a` isn't a live parameter
     ensures live return from return // ERROR: `return` isn't a live parameter
     ensures live return from second^ // ERROR: `second^` isn't a live parameter

@@ -1,0 +1,113 @@
+proc next_char:
+    borrows owns rest and live rest^
+    ensures live return from rest^
+
+proc only_requires:
+    borrows owns rest
+    requires live rest^
+
+proc advance:
+    borrows owns cursor and live cursor^
+    ensures live return from cursor^
+
+proc next_match:
+    borrows owns matcher and live matcher^
+    ensures live return from matcher^
+
+proc split:
+    borrows owns left and owns right and live left^ and live right^
+    ensures live return from left^
+
+proc with_owned:
+    borrows owns cursor and live cursor^ and owns n from a
+
+proc with_arena:
+    borrows owns cursor and live cursor^ and arena(a)
+
+proc look:
+
+proc bad_after_free:
+    requires owns s from a
+
+proc bad_rest_after_free:
+    requires owns s from a
+
+proc bad_freed_between:
+    requires owns s from a
+
+proc bad_dead_argument:
+    requires owns s from a
+
+proc bad_unknown_after_requires:
+
+proc bad_result_is_owned:
+    requires owns cursor and live cursor^
+
+proc bad_store:
+    requires owns cursor and live cursor^
+
+proc bad_replaced:
+    borrows owns cursor and live cursor^
+
+proc bad_replaced_in_struct:
+    borrows owns matcher and live matcher^
+
+proc bad_local:
+    borrows owns cursor and live cursor^
+
+proc bad_source:
+    borrows owns left and owns right and live left^ and live right^
+    ensures live return from left^
+
+proc bad_swapped:
+    borrows owns left and owns right
+    borrows live left^ and live right^
+
+proc bad_new_value:
+    requires owns rest and live rest^
+    ensures owns rest and live return from rest^
+
+proc bad_borrowed_by_owned:
+    requires owns first from a and first.next == nil
+
+proc bad_reset_by_call:
+    requires arena(a) and first in a
+
+proc bad_after_change:
+    requires owns first and first.next == nil
+
+proc bad_store_to_result:
+    requires owns first and first.next == nil
+
+proc bad_other_field:
+    requires owns right from a
+
+proc bad_separate:
+    requires owns left from a
+
+proc bad_loop:
+    borrows owns rest and live rest^
+    loop 1:
+        invariant owns rest
+
+proc bad_loop_source:
+    requires owns left and owns right and live left^ and live right^
+    loop 1:
+        invariant live s from left^ and owns right
+
+proc bad_freed_in_loop:
+    requires owns s from a
+    loop 1:
+        invariant live rest from s
+
+proc bad_cycle:
+
+proc own_node:
+    borrows owns n and live n.next
+
+proc unowned:
+    requires live rest^ // ERROR: `rest^` can't be read here, `owns` for its memory must precede
+
+proc not_owned_at_the_end:
+    requires owns rest
+    borrows live rest^ // ERROR: `rest^` can't be read here, `owns` for its memory must precede

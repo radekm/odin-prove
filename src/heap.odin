@@ -160,8 +160,15 @@ Scope :: struct {
 	owned:   [dynamic]Chunk, // blocks which the assertion has already mentioned, it can't read any other memory
 	callee:  ^Procedure, // nil when it's an assertion of the verified procedure
 	loan:    int, // the first one of those with `reach` of live arguments of `callee`
+	live:    [dynamic]Live_Argument, // for requirements of `callee`
 	sources: []Loop_Source, // for invariants
 	purpose: string, // for messages, it says what the assertion is for
+}
+
+// `callee` needs live memory in the value, which was behind an owned pointer when the assertion was consumed.
+Live_Argument :: struct {
+	assertion: ^Assertion,
+	value:     Value,
 }
 
 // `x` in invariants `live p from x`. It means the value from before the loop.
@@ -865,7 +872,7 @@ add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, po
 	#partial switch _, kind := resolve_type(v.p, type); kind {
 	case .Pointer, .String, .Slice:
 		pointer := data_pointer(value)
-		if pointer == OPAQUE {
+		if pointer == OPAQUE || pointer == make_integer(v.solver, 0) {
 			return
 		}
 		if kind == .String && allocator == v.forever {
@@ -965,12 +972,14 @@ check_shared :: proc(
 }
 
 // A pointer, a string or a slice in a parameter which contracts give no memory to, so the memory must only be live
-// during the call, including everything reachable from it. The callee can't store pointers there.
+// during the call, including everything reachable from it. The callee can't store pointers there. Contracts can say the same
+// about a value behind an owned pointer, which itself can be changed by the callee.
 Live_Place :: struct {
-	param: int,
-	steps: []string, // names of fields
-	name:  string,
-	type:  string,
+	param:     int,
+	steps:     []string, // see `full_steps`
+	name:      string,
+	type:      string,
+	assertion: ^Assertion, // `live p^` in `requires` or `borrows`, otherwise nil
 }
 
 Live_Visited :: struct {
@@ -993,7 +1002,7 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 	}
 	collect_live :: proc(p: ^Program, live: ^[dynamic]Live_Place, mentioned: []Path, candidate: Live_Place) {
 		for path in mentioned {
-			if is_place_in(candidate, path) {
+			if is_place_in(p, candidate, path) {
 				return
 			}
 		}
@@ -1011,8 +1020,18 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 				steps := slice.clone_to_dynamic(candidate.steps)
 				append(&steps, field.name)
 				name := strings.concatenate({candidate.name, ".", field.name})
-				collect_live(p, live, mentioned, {candidate.param, steps[:], name, field.type})
+				collect_live(p, live, mentioned, {param = candidate.param, steps = steps[:], name = name, type = field.type})
 			}
+		}
+	}
+
+	collect_required :: proc(p: ^Program, live: ^[dynamic]Live_Place, assertion: ^Assertion) {
+		for part in assertion.parts {
+			collect_required(p, live, part)
+		}
+		if assertion.kind == .Live {
+			path := assertion.values[0]
+			append(live, Live_Place{path.index, full_steps(p, path), path_text(path), path.types[len(path.steps)], assertion})
 		}
 	}
 
@@ -1028,22 +1047,41 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 	for param, i in procedure.params {
 		collect_live(p, &live, mentioned[:], {param = i, name = param.name, type = param.type})
 	}
+	for contract in procedure.proof.contracts if procedure.proof != nil else nil {
+		if contract.kind != .Ensures {
+			collect_required(p, &live, contract.assertion)
+		}
+	}
 	return live[:]
 }
 
+// Steps with `^` for each read through a pointer, `p.x` and `p^.x` have the same ones.
+full_steps :: proc(p: ^Program, path: Path) -> []string {
+	steps: [dynamic]string
+	for step, i in path.steps {
+		if step != "^" && pointed_type(p, path.types[i]) != "" {
+			append(&steps, "^")
+		}
+		append(&steps, step)
+	}
+	return steps[:]
+}
+
 // Whether the path refers to the place or to a structure which contains it.
-is_place_in :: proc(place: Live_Place, path: Path) -> bool {
-	return path.root == .Param && path.index == place.param && slice.has_prefix(place.steps, path.steps)
+is_place_in :: proc(p: ^Program, place: Live_Place, path: Path) -> bool {
+	steps := full_steps(p, path)
+	is_inside := path.root == .Param && path.index == place.param && slice.has_prefix(place.steps, steps)
+	return is_inside && !slice.contains(place.steps[len(steps):], "^")
 }
 
 // Whether `ensures` say that a result can be from the live parameter.
-returns_from :: proc(assertion: ^Assertion, place: Live_Place) -> bool {
+returns_from :: proc(p: ^Program, assertion: ^Assertion, place: Live_Place) -> bool {
 	for part in assertion.parts {
-		if returns_from(part, place) {
+		if returns_from(p, part, place) {
 			return true
 		}
 	}
-	return assertion.kind == .Live && (len(assertion.values) == 1 || is_place_in(place, assertion.values[1]))
+	return assertion.kind == .Live && (len(assertion.values) == 1 || is_place_in(p, place, assertion.values[1]))
 }
 
 live_value :: proc(v: ^Verifier, procedure: ^Procedure, args: []Value, place: Live_Place) -> Value {
@@ -1180,6 +1218,9 @@ add_loop_sources :: proc(
 		return true
 	}
 	path := invariant.values[1]
+	if slice.contains(full_steps(v.p, path), "^") {
+		return true // `live_reach` finds it in `v.places`
+	}
 	for source in sources {
 		if is_same_path(source.path, path) {
 			return true
@@ -1191,7 +1232,7 @@ add_loop_sources :: proc(
 	                       assertion_text(invariant), path_text(path))
 	reach := value_reach(v, value, type, v.pos, purpose) or_return
 	for place, i in v.places {
-		if is_place_in(place, path) { // even when it's known to be `nil`
+		if is_place_in(v.p, place, path) { // even when it's known to be `nil`
 			reach = join_reach(reach, reach_of(v, v.regions[i]))
 		}
 	}
@@ -1452,34 +1493,76 @@ eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (
 // Where the memory can be, if `live p from x` holds.
 live_reach :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (reach: Reach) {
 	has_source := len(assertion.values) > 1
-	if scope.callee == nil && !has_source {
+	places := live_places(v.p, scope.callee) if scope.callee != nil else v.places
+	is_required := false // by the contract itself
+	for place in places {
+		is_required ||= place.assertion == assertion
+	}
+	if scope.callee == nil && !has_source && !is_required {
 		return reach_of(v, v.live)
 	}
-	places := live_places(v.p, scope.callee) if scope.callee != nil else v.places
 	for place, i in places {
-		if !has_source || is_place_in(place, assertion.values[1]) {
+		is_source := !has_source || is_place_in(v.p, place, assertion.values[1])
+		if place.assertion == assertion if is_required else is_source {
 			reach = join_reach(reach, v.loans[scope.loan + i].reach if scope.callee != nil else reach_of(v, v.regions[i]))
 		}
 	}
 	return
 }
 
-// Evaluates `owns`, `in` or `live`. The chunk has no `value`, it's returned separately. For `live` it can add a loan.
+// Returns an allocator of memory from `live_reach`. It can add a loan.
+live_region :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> Term {
+	for source in scope.sources {
+		if len(assertion.values) > 1 && is_same_path(source.path, assertion.values[1]) {
+			return source.region
+		}
+	}
+	return region_of(v, live_reach(v, scope, assertion))
+}
+
+// Checks that all pointers in the value refer to memory from the region. It can add loans.
+check_region :: proc(
+	v: ^Verifier, value: Value, type: string, region: Term, assertion: ^Assertion, purpose: string,
+) -> (ok: bool) {
+	#partial switch _, kind := resolve_type(v.p, type); kind {
+	case .Struct:
+		fields := struct_fields(v.p, type)
+		if len(fields) == len(value.fields) {
+			for field, i in fields {
+				check_region(v, value.fields[i], field.type, region, assertion, purpose) or_return
+			}
+			return true
+		}
+	case .Array:
+		for element in value.fields {
+			check_region(v, element, element_type(v.p, type), region, assertion, purpose) or_return
+		}
+		return true
+	case .Pointer, .String, .Slice:
+		pointer := data_pointer(value)
+		if pointer != OPAQUE && (proves_no_memory(v, value) || find_shared(v, pointer, region) >= 0) {
+			return true
+		}
+	}
+	if len(reach_of(v, region).chunks) == 0 {
+		return check_shared(v, value, type, region, v.pos, purpose)
+	}
+	// It may point to owned memory from which the loop borrows.
+	reach := value_reach(v, value, type, v.pos, purpose) or_return
+	if !is_part_of(v, region_of(v, reach), region) {
+		fail(v, v.pos, "%s, but `%s` isn't proved%s", purpose, assertion_text(assertion),
+		     explain_missing(v, .Block, data_pointer(value)))
+		return
+	}
+	return true
+}
+
+// Evaluates `owns` or `in`. The chunk has no `value`, it's returned separately.
 eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chunk: Chunk, value: Value, ok: bool) {
 	path := assertion.values[0]
 	value = eval_path(v, scope, path) or_return
 	allocator: Term
-	if assertion.kind == .Live {
-		allocator = OPAQUE
-		for source in scope.sources {
-			if len(assertion.values) > 1 && is_same_path(source.path, assertion.values[1]) {
-				allocator = source.region
-			}
-		}
-		if allocator == OPAQUE {
-			allocator = region_of(v, live_reach(v, scope, assertion))
-		}
-	} else if len(assertion.values) == 1 {
+	if len(assertion.values) == 1 {
 		allocator = make_symbol(v.solver, .Int)
 	} else {
 		allocator = (eval_path(v, scope, assertion.values[1]) or_return).term
@@ -1578,12 +1661,16 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		append(&scope.owned, block)
 	case .Predicate:
 		add_chunk(v, eval_predicate(v, scope, assertion) or_return)
-	case .In, .Live:
+	case .In:
 		shared, _ := eval_memory(v, scope, assertion) or_return
 		if shared.pointer != make_integer(v.solver, 0) {
 			append(&v.shared, shared)
 			trace_chunk(v, "+", shared)
 		}
+	case .Live:
+		path := assertion.values[0]
+		value := eval_path(v, scope, path) or_return
+		add_shared(v, value, path.types[len(path.steps)], live_region(v, scope, assertion), v.pos)
 	case .Arena:
 		arena := eval_arena(v, scope, assertion) or_return
 		for other in usable_allocators(v) {
@@ -1655,29 +1742,26 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		}
 		inner := Scope{params = wanted.args, purpose = scope.purpose}
 		return consume(v, &inner, wanted.predicate.body)
-	case .In, .Live:
-		loan_count := len(v.loans)
+	case .In:
 		wanted, value := eval_memory(v, scope, assertion) or_return
+		path := assertion.values[0]
+		check_shared(v, value, path.types[len(path.steps)], wanted.allocator, v.pos, scope.purpose) or_return
+	case .Live:
+		path := assertion.values[0]
+		value := eval_path(v, scope, path) or_return
+		if scope.callee != nil { // it's checked when only memory which the callee can't free is left
+			append(&scope.live, Live_Argument{assertion, value})
+			return true
+		}
+		loan_count := len(v.loans)
+		region := live_region(v, scope, assertion)
 		for source in scope.sources {
-			if source.region == wanted.allocator {
+			if source.region == region {
 				check_loop_source(v, source) or_return
 			}
 		}
-		path := assertion.values[0]
-		type := path.types[len(path.steps)]
-		is_borrowed := assertion.kind == .Live && len(reach_of(v, wanted.allocator).chunks) > 0
-		if is_borrowed && !proves_no_memory(v, value) && find_shared(v, wanted.pointer, wanted.allocator) < 0 {
-			// It may point to owned memory from which the loop borrows.
-			reach := value_reach(v, value, type, v.pos, scope.purpose) or_return
-			if !is_part_of(v, region_of(v, reach), wanted.allocator) {
-				fail(v, v.pos, "%s, but `%s` isn't proved%s", scope.purpose, assertion_text(assertion),
-				     explain_missing(v, .Block, wanted.pointer))
-				return
-			}
-		} else if !is_borrowed {
-			check_shared(v, value, type, wanted.allocator, v.pos, scope.purpose) or_return
-		}
-		if assertion.kind == .Live && len(v.loans) > loan_count {
+		check_region(v, value, path.types[len(path.steps)], region, assertion, scope.purpose) or_return
+		if len(v.loans) > loan_count {
 			resize(&v.loans, loan_count) // it was needed only for the check
 		}
 	case .Arena:

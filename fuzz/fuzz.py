@@ -27,17 +27,19 @@ Modes:
            `max`, procedures without a result often return an error
   context  `tiny`, `borrowed`, `variables` or `slices` depending on the seed, but allocators are often from `context` or
            they are default arguments, some of them are the same arena
+  iterators  loops through results of calls, which return parts of memory, new or removed nodes, or reset the arena,
+           variables behave like in `variables`
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -71,6 +73,39 @@ use_W :: proc(xs: []Node) { for &x in xs { use_N(&x) } }
 '''
 if opt.mode=='exits': HEAD+='I8 :: i8\nI64 :: i64\nfailed: Node\nexit_value :: proc(ok: bool) -> (int, bool) { return 0, ok }\n' # `i8` can be a variable
 if opt.mode=='indirect': HEAD+=''.join(f'swap_{k} :: proc(p: ^{t}, q: {t}) -> int {{ p^ = q; return 0 }}\ncut_{k} :: proc(p: ^{t}, a: Allocator) -> {t} {{ if len(p) == 0 {{ return p[:] }}; q := p[:1]; p^ = p[1:]; return q }}\n' for k,t in (('I','[]int'),('X','[]string'),('W','[]Node'),('Z','[]^Node'),('S','string')))
+if mode=='iterators': HEAD+='''Cursor :: struct { n: ^Node, left: int }
+next_node :: proc(c: ^Cursor, extra: int) -> (n: ^Node, i: int, ok: bool) { if c.left <= 0 || c.n == nil { return }; n = c.n; c.n = n.next; c.left -= 1; return n, c.left, true }
+next_text :: proc(t: ^string, extra: int) -> (s: string, ok: bool) { if len(t) == 0 { return }; s = t[:1]; t^ = t[1:]; return s, true }
+pop_node :: proc(c: ^Cursor, a: Allocator) -> (n: ^Node, ok: bool) { if c.n == nil { return }; n = c.n; c.n = n.next; return n, true }
+fresh_node :: proc(c: ^Cursor, a: Allocator) -> (n: ^Node, ok: bool) { if c.left <= 0 { return }; c.left -= 1; n = new(Node, a); return n, n != nil }
+reset_node :: proc(c: ^Cursor, a: Allocator) -> (n: ^Node, ok: bool) { free_all(a); if c.left <= 0 { return }; c.left -= 1; n = new(Node, a); return n, n != nil }
+next_row :: proc(c: ^Cursor, xs: []string) -> (row: []string, ok: bool) #optional_ok { c.left -= 1; return xs, c.left >= 0 }
+peek :: proc(n: ^Node, c: ^Cursor) -> (s: string, ok: bool) { if n == nil || c.left <= 0 { return }; c.left -= 1; return n.name, true }
+'''
+ITERATORS='''predicate chain(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and chain(n.next, a))
+proc next_node:
+    borrows owns c and live c^
+    ensures live n from c^
+proc next_text:
+    borrows owns t and live t^
+    ensures live s from t^
+proc pop_node:
+    borrows owns c and chain(c.n, a)
+    ensures n == nil or owns n from a
+proc fresh_node:
+    borrows owns c
+    ensures n == nil or owns n from a
+proc reset_node:
+    borrows owns c and arena(a)
+    ensures n in a
+proc next_row:
+    borrows owns c
+    ensures live row from xs
+proc peek:
+    borrows owns c
+    ensures live s from n
+'''
 USED='SNEFGXZW' # kinds which have such a procedure
 def ch(*xs): return R.choice(xs)
 def clause(f,t,name):
@@ -1173,6 +1208,57 @@ def gen_live(i):  # variables are written like in `gen_variables`
         c,k=R.choice(places); use(*R.choice(results+results+fields(c,k)))
     if R.random()<.2: danger(); c,k=R.choice(places); use(*R.choice(results+fields(c,k)))
     return p
+def gen_iterators(i):  # variables are written like in `gen_variables`
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={'a':'borrows'}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None; p.kind='C'
+    vs={'N':['n0','n1'],'S':['s0'],'X':['xs']}; cursors=[]
+    def L(x,ind=1): p.lines.append(chr(9)*ind+x)
+    def use(x,k,ind):
+        if k=='N': L(f'if {x} != nil {{ {ch(f"{x}.value += 1",f"_ = strings.clone({x}.name, b)")} }}',ind)
+        elif k=='S': L(f'_ = strings.clone({x}, b)',ind)
+        else: L(f'if len({x}) > 0 {{ _ = strings.clone({x}[0], b) }}',ind)
+    def lose(ind): L(ch('free(n0, a)','free(n1, a)','free(n1, a)','delete(s0, a)','free_all(a)','n0.next = nil','n0.name = ""'),ind)
+    def loop(ind):
+        p.n+=1; j=p.n; c=f'c{j}'; kind=ch('next','next','text','text','pop','pop','fresh','reset','row','row','peek'); left=ch(2,3)
+        t={'text':'string'}.get(kind,'Cursor')
+        L(f'<@{c}: {t}><!{c}: {t}>',ind); L(f'<{c}> = '+('s0' if kind=='text' else f'{{n = {ch("n0","n0","n0","n1")}, left = {left}}}'),ind)
+        if kind=='peek': L(f'm{j} := n0',ind)
+        if kind!='text': cursors.append(c)
+        extra=f'0 if '+(f'len(<{c}>) == 4' if kind=='text' else f'<{c}>.left == {left}')+f' else {ch("n0","n1")}.value' if R.random()<.35 else '0'
+        call={'next':f'next_node(<&{c}>, {extra})','text':f'next_text(<&{c}>, {extra})','pop':f'pop_node(<&{c}>, a)','fresh':f'fresh_node(<&{c}>, a)','reset':f'reset_node(<&{c}>, a)','row':f'next_row(<&{c}>, xs)','peek':f'peek(m{j}, <&{c}>)'}[kind]
+        good={'next':[f'live {c} from n0'],'text':[f'live {c} from s0'],'pop':[f'chain({c}.n, a)'],'fresh':[],'reset':['arena(a)'],'row':[],'peek':[f'live m{j} from n0']}[kind]
+        d=R.random(); inv=good if d<.8 else [] if d<.88 else good+[ch('arena(a)','owns n0 from a','owns s0 from a')]
+        if '.value' in extra and R.random()<.4: inv=inv+['live n1 from n1']
+        p.loops.append(inv); k={'text':'S','peek':'S','row':'X'}.get(kind,'N'); v=f'e{j}'
+        if R.random()<.4: lose(ind)
+        L(f'l{j}: for {v}{f", i{j}" if kind=="next" and R.random()<.4 else ""} in {ch(call,call,f"({call})")} {{',ind)
+        if kind in ('pop','fresh') and R.random()<.7: L(f'{ch("","defer ")}free({v}, a)',ind+1)
+        for _ in range(R.randint(1,3)):
+            d=R.random()
+            if d<.3: use(v,k,ind+1)
+            elif d<.4: use(f'last{k}',k,ind+1)
+            elif d<.65: L(f'last{k} = {v}',ind+1)
+            elif d<.7: L(f'if k == 2 {{ {ch("break","continue")} }}',ind+1)
+            elif d<.75: lose(ind+1)
+            elif d<.8 and k=='N': L(ch(f'free({v}, a)',f'{v}.next = nil',f'{v}.next = lastN',f'{v}.name = s0'),ind+1)
+            elif d<.86 and kind=='peek': L(f'm{j} = m{j}.next',ind+1)
+            elif d<.9 and kind!='text': L(ch(f'<{c}>.n = {ch("nil","n0","lastN")}',f'<{c}>.left -= 1'),ind+1)
+            elif d<.97 and ind==1: loop(2)
+        if R.random()<.12: L(ch('break',f'break l{j}'),ind+1)
+        L('}',ind)
+    for n in vs['N']: L(f'{n} := new(Node, a)'); L(f'if {n} == nil {{ return }}')
+    L('s0 := strings.clone("abcd", a)'); L('if s0 == "" { return }'); L('xs := make_names(a)'); L('lastN: ^Node; lastS := ""; lastX: []string; _, _, _ = lastN, lastS, lastX')
+    if R.random()<.08:  # only the call in the header changes the cursor
+        L('<@c: Cursor><!c: Cursor>'); L('<c> = {n = n0, left = 2}'); L(ch('free(n1, a)','free(n1, a)','n1.value += 1')); p.loops.append(['live c from n0'])
+        L(f'for e in next_node(<&c>, 0 if <c>.left == 2 else {ch("n1","n1","n0")}.value) {{ if e == nil {{ break }} }}'); return p
+    if R.random()<.75: L('n0.next = n1')
+    if R.random()<.4: L(f'{ch("n0","n0","n1")}.name = s0')
+    for _ in range(ch(1,1,2)):
+        loop(1)
+        for _ in range(ch(0,1,1,2)): lose(1)
+        for _ in range(ch(0,1,1)): k=ch('N','S','X'); use(f'last{k}',k,1)
+        if cursors and R.random()<.3: L(f'if <{cursors[0]}>.n != nil {{ <{cursors[0]}>.n.value += 1 }}') if p.lines.count(f'\t<@{cursors[0]}: Cursor><!{cursors[0]}: Cursor>') else None
+        if R.random()<.5: use(ch('n0','n1'),'N',1)
+    return p
 def gen_exits(i):  # frees two nodes around early exits, deferred statements depend on the result
     p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None
     p.kind='E'; p.fails=ch('(ok: bool)','(ok: bool)','(ok: ^Node)'); is_bool='bool' in p.fails; good,bad=('true','false') if is_bool else ('nil','&failed')
@@ -1373,7 +1459,7 @@ def src(p,run=False):
     ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params); als=''.join(f', {x}: Allocator' if p.style[x]=='param' else f', {x} := {CTX[x]}' for x in 'ab' if p.style[x]!='context')
     return f'f{p.i} :: proc({ps}k: int{als}){" -> "+(TY[p.ret] if p.ret else p.fails) if p.ret or p.fails else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
 def render(s,run):
-    if mode not in ('variables','fields','arrays','live'): return s
+    if mode not in ('variables','fields','arrays','live','iterators'): return s
     s=re.sub(r'<@(\w+): (\S+?)>',r'\1_ := stack_new(\2); defer stack_free(\1_);' if run else '',s)
     s=re.sub(r'<!(\w+): (\S+?)>',r'\1_^ = {}' if run else r'\1: \2',s)
     s=re.sub(r'<&(\w+)>',r'\1_' if run else r'&\1',s)
@@ -1393,13 +1479,13 @@ for rnd in range(ROUNDS):
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
         t=src(p); where.append((line,line+t.count('\n'),p.i)); text+=t; line+=t.count('\n')
     open(W+'/v/a.odin','w').write(text)
-    open(W+'/v/a.proof','w').write(''.join(preds)+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(map(proof,procs)))
+    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(map(proof,procs)))
     try: 
         pr=subprocess.Popen([prover,W+'/v'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True); out,err=pr.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:

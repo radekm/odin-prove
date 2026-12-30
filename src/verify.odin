@@ -725,11 +725,12 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 	unreachable()
 }
 
-// Converts a number, a boolean or a value of an enumeration. The result is a new symbol, unless it's surely the same.
+// Converts a number, a boolean or a value of an enumeration, or makes a string from bytes, which isn't a copy. Numbers are
+// new symbols, unless they are surely the same.
 cast_value :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
 	_, from_kind := resolve_type(v.p, from)
 	_, to_kind := resolve_type(v.p, to)
-	if is_same_type(v.p, from, to) || from_kind == .Boolean && to_kind == .Boolean {
+	if is_same_type(v.p, from, to) || from_kind == .Boolean && to_kind == .Boolean || to_kind == .String {
 		return value
 	}
 	from_low, from_high, is_from_known := integer_range(v.p, from, word_bits = 64)
@@ -808,10 +809,28 @@ check_index :: proc(v: ^Verifier, expr: ^ast.Index_Expr, length: Term) -> (ok: b
 	return check_bounds(v, expr, make_and(v.solver, make_not(v.solver, is_negative), make_less(v.solver, index, length)))
 }
 
-// Returns `xs` for `xs[:]` and `xs[0:]`, because the compiler doesn't copy the slice there.
+// Returns `xs` for `xs[:]`, `xs[0:]` and `string(xs)`, because the compiler doesn't copy the slice there.
 uncopied_slice :: proc(v: ^Verifier, expr: ^ast.Expr) -> ^ast.Expr {
 	whole := ast.unparen_expr(expr)
 	for {
+		converted: ^ast.Expr
+		#partial switch e in whole.derived_expr {
+		case ^ast.Call_Expr:
+			if e not_in v.procedure.calls && len(e.args) == 1 {
+				converted = e.args[0]
+			}
+		case ^ast.Type_Cast:
+			converted = e.expr
+		case ^ast.Auto_Cast:
+			converted = e.expr
+		}
+		if converted != nil {
+			if _, kind := resolve_type(v.p, v.procedure.types[whole]); kind != .String {
+				break
+			}
+			whole = ast.unparen_expr(converted)
+			continue
+		}
 		part := whole.derived_expr.(^ast.Slice_Expr) or_break
 		if _, kind := resolve_type(v.p, v.procedure.types[part.expr]); kind != .Slice || part.high != nil {
 			break
@@ -1341,6 +1360,30 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 		lose_chunk(v, index, fmt.aprintf("`%s`", expr_text(v, expr)))
 
+	case .Copy:
+		s := v.solver
+		count := results[0].term
+		assume(v, make_not(s, make_less(s, count, make_integer(s, 0))))
+		is_same := FALSE // as one of the lengths
+		for arg, i in args {
+			length := arg.fields[1].term
+			assume_nil_is_empty(v, arg, v.procedure.types[call.args[i]])
+			assume(v, make_not(s, make_less(s, length, count)))
+			is_same = make_or(s, is_same, make_equal(s, count, length))
+		}
+		assume(v, is_same)
+		if decide(v, make_equal(s, count, make_integer(s, 0))) {
+			break
+		}
+		element := element_type(v.p, v.procedure.types[call.args[0]])
+		places: [2]Place // of any copied element
+		for &place, i in places {
+			place = {entity = -1, pointer = data_pointer(args[i]), expr = call.args[i], is_iterated = true}
+			place.type = memory_type(v.p, v.procedure.types[call.args[i]])
+			place.fields = slice.clone([]Place_Field{{-1, element}})
+		}
+		store(v, places[0], read_place(v, places[1], element) or_return) or_return
+
 	case .Free_All:
 		allocator := args[0].term
 		index := find_arena(v, allocator)
@@ -1526,14 +1569,16 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 	if place.expr == nil {
 		return true
 	}
+	type := place.fields[len(place.fields) - 1].type if len(place.fields) > 0 else v.procedure.types[place.expr]
+	text := fmt.aprintf("elements of `%s` are" if place.is_iterated else "`%s` is", expr_text(v, place.expr))
 	if place.entity < 0 {
 		block, fields := access(v, place) or_return
 		if block.kind == .Shared && is_region(v, block.allocator) {
-			if !is_plain(v.p, v.procedure.types[place.expr]) {
+			if !is_plain(v.p, type) {
 				is_loan := find_loan(v, block.allocator) >= 0
 				fail(v, place.expr.pos,
-				     "`%s` is in memory which %s, so just numbers, booleans and enumerations can be stored there",
-				     expr_text(v, place.expr), "is only borrowed" if is_loan else "the caller only keeps live")
+				     "%s in memory which %s, so just numbers, booleans and enumerations can be stored there", text,
+				     "is only borrowed" if is_loan else "the caller only keeps live")
 				return
 			}
 			forget_borrowed_numbers(v, reach_of(v, block.allocator))
@@ -1541,23 +1586,22 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 		}
 		if block.kind == .Shared {
 			allocator := describe_term(v, block.allocator)
-			purpose := fmt.aprintf("`%s` is in memory from `%s`, so it can contain only pointers `in %s`",
-			                       expr_text(v, place.expr), allocator, allocator)
+			purpose := fmt.aprintf("%s in memory from `%s`, so it can contain only pointers `in %s`", text, allocator, allocator)
 			if block.allocator == v.forever {
-				purpose = fmt.aprintf("`%s` is in a global variable, so it can contain only pointers to memory which is " +
-				                      "never freed", expr_text(v, place.expr))
+				purpose = fmt.aprintf("%s in a global variable, so it can contain only pointers to memory which is never freed",
+				                      text)
 			}
-			return check_shared(v, value, v.procedure.types[place.expr], block.allocator, place.expr.pos, purpose)
+			return check_shared(v, value, type, block.allocator, place.expr.pos, purpose)
 		}
 		block.value = replace(v, block.value, block.type, fields, value)
-		if !is_plain(v.p, v.procedure.types[place.expr]) {
+		if !is_plain(v.p, type) {
 			end_loans(v, block^, fmt.aprintf("`%s` was changed", expr_text(v, place.expr)))
 		}
 		return true
 	}
 	local := find_local(v, place.entity)
-	type := v.p.semantics.types[v.p.semantics.entities[local.entity].type]
-	local.value = replace(v, local.value, type, place.fields, value)
+	variable_type := v.p.semantics.types[v.p.semantics.entities[local.entity].type]
+	local.value = replace(v, local.value, variable_type, place.fields, value)
 	return true
 }
 

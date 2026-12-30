@@ -1,0 +1,31 @@
+proc clone_bytes:
+    ensures return == nil or owns return from a
+
+proc to_string:
+    ensures live return from bytes
+
+proc owned_string:
+
+proc free_string:
+    requires owns bytes from a
+
+proc part:
+    ensures return in a
+
+proc lengths:
+    requires owns p from a
+
+proc nothing_is_read:
+
+proc numbers_to_live:
+
+proc pointers_in_arena:
+    requires to in a and from in a
+
+proc names:
+
+proc evaluated_before:
+    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+
+proc lose:
+    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)

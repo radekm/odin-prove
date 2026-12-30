@@ -1,0 +1,48 @@
+proc from_freed:
+    requires owns to and owns from from a
+
+proc to_freed:
+    requires owns to from a
+
+proc string_of_freed:
+    requires owns bytes from a
+
+proc freed_twice:
+    requires owns bytes from a
+
+proc freed_part:
+    requires owns bytes from a
+
+proc to_live:
+
+proc to_arena:
+    requires to in a
+
+proc to_global:
+
+proc use_copied:
+
+proc count:
+    requires owns p from a
+
+proc empty:
+    requires owns p from a
+
+proc borrowed:
+
+proc first:
+    ensures live return from xs
+
+proc lose:
+    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+
+proc read_again:
+    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+
+proc cast_again:
+    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+
+proc transmuted_again:
+    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+
+proc conversions:

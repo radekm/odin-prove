@@ -61,6 +61,7 @@ Builtin :: enum {
 	Free_All,
 	Make,
 	Delete,
+	Copy,
 }
 
 Procedure :: struct {
@@ -518,6 +519,8 @@ make_procedure :: proc(
 			procedure.builtin = .Make
 		case "delete_slice", "delete_string":
 			procedure.builtin = .Delete
+		case "copy_slice", "copy_from_string":
+			procedure.builtin = .Copy
 		}
 	}
 	if procedure.builtin == .None && strings.has_prefix(p.semantics.types[e.type], "proc(") { // others have no context
@@ -1007,6 +1010,12 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		}
 		_, from_kind := resolve_type(b.p, from)
 		_, kind := resolve_type(b.p, type)
+		if kind == .String { // the result uses the same memory
+			element, _ := resolve_type(b.p, element_type(b.p, from))
+			if from_kind == .String || from_kind == .Slice && element == "u8" {
+				return type
+			}
+		}
 		// `transmute` can make a boolean which is neither `true` nor `false`.
 		if from_kind not_in NUMBER_KINDS || kind not_in NUMBER_KINDS || is_transmute && kind == .Boolean {
 			reject(b, node, fmt.aprintf("conversion from type `%s` to `%s` isn't supported yet", from, type if type != "" else "?"))
@@ -1388,7 +1397,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					}
 					continue
 				}
-				if callee.builtin == .Delete && i == 0 {
+				if callee.builtin == .Delete && i == 0 || callee.builtin == .Copy {
 					ok &&= bind_elements(b, arg, bind_expr(b, arg)) != ""
 					continue
 				}

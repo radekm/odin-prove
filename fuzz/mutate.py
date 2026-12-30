@@ -153,6 +153,8 @@ M={
 'exitkind':('verify','.Break if e.token.kind == .Or_Break else .Continue, e','.Break, e'),
 'allocname':('main','''p.types["Allocator"] = "" if "Allocator" in p.types else ALLOCATOR_DEFINITION''','''p.types["Allocator"] = p.types["Allocator"] or_else ALLOCATOR_DEFINITION'''),
 'foreignname':('main','	find_ambiguous_types(p)\n',''),
+'librarytrusted':('bind','if !proof.trusted || len(proof.loops) > 0 {','if len(proof.loops) > 0 {'),
+'librarypredicate':('bind','				clear(&proofs.predicates)\n',''),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv

@@ -115,6 +115,34 @@ a contract needs the result. An allocator can be stored to such memory, but it c
 - The body of a `trusted proc` isn't verified and the procedure is reported as unproved.
 - `main` and procedures with `@(init)`, `@(fini)` or `@(test)` can't have `requires` or `borrows`.
 
+### Library procedures
+
+Contracts of procedures from `base`, `core` and `vendor` are written to a separate directory, which is passed by
+`-contracts:<directory>`. The path determines the package: `core/strings.proof` belongs to `core:strings`,
+`core/unicode/utf8.proof` to `core:unicode/utf8`.
+
+```
+trusted proc trim_space:
+    ensures live res from s
+
+trusted proc has_prefix:
+```
+
+Names of parameters and results are in the source code of the library. In a group of procedures, for example
+`strings.builder_make`, the contract belongs to the one which is really called, its name is in the message. Only
+`trusted proc` can be there, predicates can't be used yet. A contract which comes with the verifier can't be replaced.
+
+The contract is trusted, so when it isn't true, the verifier accepts wrong programs too. Even an empty contract promises
+something, and for every call:
+
+- The procedure frees nothing it was given and doesn't use memory which may not be live.
+- It stores no pointers to memory from parameters and keeps no pointer from parameters after it returns.
+- It doesn't reset any arena, not even `context.temp_allocator`.
+
+`owns res from allocator` promises that `res` is a whole block. It isn't true for `strings.split_n`, because it can return
+only a part of the allocated slice. Procedures with `^strings.Builder` can't be described yet: after `b := a` both builders
+use the same memory and when one of them grows, the other one refers to freed memory.
+
 ### Live parameters
 
 ```

@@ -1,0 +1,3 @@
+trusted proc trim_space:
+
+trusted proc clone: // ERROR: procedure `clone` already has a proof

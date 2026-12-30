@@ -1,0 +1,5 @@
+trusted proc to_upper:
+    ensures res == nil or owns res from allocator
+
+trusted proc trim_space:
+    ensures live res from s

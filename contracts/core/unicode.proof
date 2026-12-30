@@ -1,0 +1,19 @@
+trusted proc is_control:
+
+trusted proc is_digit:
+
+trusted proc is_graphic:
+
+trusted proc is_letter:
+
+trusted proc is_lower:
+
+trusted proc is_punct:
+
+trusted proc is_space:
+
+trusted proc is_upper:
+
+trusted proc to_lower:
+
+trusted proc to_upper:

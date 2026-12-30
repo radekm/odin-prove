@@ -1,0 +1,81 @@
+// The package is an unchanged copy of `core:text/match` from dev-2026-12a.
+
+proc match_class:
+proc is_alnum:
+proc is_graph:
+proc is_xdigit:
+proc utf8_peek:
+proc utf8_advance:
+proc is_cont:
+proc utf8_prev:
+proc utf8_next:
+proc check_capture:
+proc capture_to_close:
+proc class_end:
+proc match_bracket_class:
+proc single_match:
+proc match_balance:
+proc max_expand:
+proc min_expand:
+proc start_capture:
+proc end_capture:
+proc match_capture:
+proc match:
+proc match_default:
+proc push_onecapture:
+proc push_captures:
+proc index_special:
+proc lmem_find:
+proc find_aux:
+
+proc gmatch:
+    borrows owns haystack and live haystack^
+    ensures live res from haystack^
+
+// A growing builder frees memory which its copies still use, no contract can describe that yet. This one refuses all useful
+// calls.
+trusted proc gsub_builder:
+    requires builder == nil
+
+// Uses `strings.Builder`.
+trusted proc gsub_allocator:
+    ensures return == nil or owns return from allocator
+
+// Calls a pointer to a procedure.
+trusted proc gsub_with:
+
+proc gfind:
+    borrows owns haystack and live haystack^
+    ensures live res from haystack^
+
+// See `gsub_builder`.
+trusted proc pattern_case_insensitive_builder:
+    requires builder == nil
+
+// Uses `strings.Builder`.
+trusted proc pattern_case_insensitive_allocator:
+    ensures return == nil or owns return from allocator
+
+proc matcher_init:
+    ensures live res.haystack from haystack and live res.iter from haystack and live res.pattern from pattern
+
+// Has `#no_bounds_check`.
+trusted proc matcher_find:
+
+// Has `#no_bounds_check` and `word` can be out of bounds of the haystack: its length is -2 for the pattern `()%1`. So nothing
+// is promised about it.
+trusted proc matcher_match:
+
+// Has `#no_bounds_check` and the result can be out of bounds of the haystack: pattern `hello()` captures the byte after
+// `hello`. So nothing is promised about it.
+trusted proc matcher_capture:
+
+// Has `#no_bounds_check`.
+trusted proc matcher_capture_raw:
+
+proc matcher_match_iter:
+    borrows owns matcher and live matcher^
+    ensures live res from matcher^
+
+proc matcher_captures_slice:
+    ensures live return from matcher

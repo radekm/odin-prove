@@ -170,6 +170,20 @@ výsledek.
 
 Výpis nemění výsledek ani dotazy.
 
+## Větší příklad
+
+V [`examples/text_match`](../../examples/text_match) je nezměněný balíček `core:text/match` a k němu důkazy. Z jeho 41 procedur
+je jich dokázaných 32 a zbylých 9 je `trusted`:
+
+- `gsub_allocator`, `gsub_builder`, `pattern_case_insensitive_allocator` a `pattern_case_insensitive_builder` používají
+  `strings.Builder`,
+- `gsub_with` volá ukazatel na proceduru,
+- `matcher_find`, `matcher_match`, `matcher_capture` a `matcher_capture_raw` mají `#no_bounds_check`.
+
+Poslední skupina ukazuje, proč je potřeba `trusted` kontrakty promýšlet. Nabízí se, že `matcher_capture` vrací část textu,
+tedy `ensures live return from matcher`. Neplatí to: vzor `hello()` si zapamatuje pozici za `hello`, a když tam text končí,
+vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku nic neslibuje a ověřovač nedovolí ho číst.
+
 ## Podporovaný kód
 
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo

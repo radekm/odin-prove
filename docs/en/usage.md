@@ -174,6 +174,21 @@ the trace prints only the result.
 
 Tracing changes neither the result nor the queries.
 
+## Larger example
+
+[`examples/text_match`](../../examples/text_match) contains an unchanged copy of `core:text/match` with its proofs. 32 of its
+41 procedures are proved and the other 9 are `trusted`:
+
+- `gsub_allocator`, `gsub_builder`, `pattern_case_insensitive_allocator` and `pattern_case_insensitive_builder` use
+  `strings.Builder`,
+- `gsub_with` calls a pointer to a procedure,
+- `matcher_find`, `matcher_match`, `matcher_capture` and `matcher_capture_raw` have `#no_bounds_check`.
+
+The last group shows why `trusted` contracts need care. It seems that `matcher_capture` returns a part of the text, which
+would be `ensures live return from matcher`. That doesn't hold: the pattern `hello()` captures the position after `hello`, and
+when the text ends there, `matcher_capture` returns the byte after its end. Its contract therefore promises nothing about the
+result and the verifier doesn't allow reading it.
+
 ## Supported code
 
 - Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition

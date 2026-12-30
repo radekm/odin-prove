@@ -1396,18 +1396,17 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		store(v, places[0], read_place(v, places[1], element) or_return) or_return
 
 	case .Free_All:
-		allocator := args[0].term
-		index := find_arena(v, allocator)
-		if index < 0 {
-			fail(v, expr.pos, "`%s` needs `%s`, which isn't proved%s", expr_text(v, expr),
-			     describe_chunk(v, {kind = .Arena, allocator = allocator}), explain_missing(v, .Arena, allocator))
-			return
+		text := fmt.aprintf("`%s`", expr_text(v, expr))
+		index := find_owned_arena(v, args[0].term, expr.pos, text) or_return
+		reset_arena(v, index, text)
+
+	case .Temp_Guard:
+		if !decide(v, args[0].term) { // `ignore`
+			param, _ := slice.linear_search(CONTEXT_PARAMS, "context.temp_allocator")
+			allocator := v.contexts[param].term
+			find_owned_arena(v, allocator, expr.pos, fmt.aprintf("`%s`", expr_text(v, expr))) or_return
+			v.guard = allocator
 		}
-		arena := v.chunks[index]
-		ordered_remove(&v.chunks, index) // otherwise its memory would seem live
-		append(&v.given, allocator)
-		invalidate(v, fmt.aprintf("`%s`", expr_text(v, expr)))
-		append(&v.chunks, arena) // with the same `id`
 
 	case .None:
 		is_possible :: proc(v: ^Verifier, state: State) -> bool {
@@ -1494,6 +1493,24 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 	}
 	return results, true
+}
+
+// Returns an index to `chunks`. `text` says what needs it.
+find_owned_arena :: proc(v: ^Verifier, allocator: Term, pos: tokenizer.Pos, text: string) -> (index: int, ok: bool) {
+	index = find_arena(v, allocator)
+	if index < 0 {
+		fail(v, pos, "%s needs `%s`, which isn't proved%s", text, describe_chunk(v, {kind = .Arena, allocator = allocator}),
+		     explain_missing(v, .Arena, allocator))
+	}
+	return index, index >= 0
+}
+
+reset_arena :: proc(v: ^Verifier, index: int, reason: string) {
+	arena := v.chunks[index]
+	ordered_remove(&v.chunks, index) // otherwise its memory would seem live
+	append(&v.given, arena.allocator)
+	invalidate(v, reason)
+	append(&v.chunks, arena) // with the same `id`
 }
 
 eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
@@ -1635,15 +1652,20 @@ exec_block :: proc(v: ^Verifier, stmts: []^ast.Stmt, end: tokenizer.Pos) -> (flo
 	Deferred :: struct {
 		stmt:     ^ast.Stmt,
 		contexts: []Value,
+		guard:    Maybe(Term), // `stmt` is a guard, whose end frees everything allocated since then from this allocator
 	}
 	visible, hidden, contexts := len(v.locals), len(v.hidden), v.contexts
 	deferred: [dynamic]Deferred
 	for stmt in stmts {
 		if defer_stmt, is_defer := stmt.derived_stmt.(^ast.Defer_Stmt); is_defer {
-			append(&deferred, Deferred{defer_stmt.stmt, v.contexts})
+			append(&deferred, Deferred{defer_stmt.stmt, v.contexts, nil})
 			continue
 		}
 		flow, ok = exec_stmt(v, stmt)
+		if v.guard != nil {
+			append(&deferred, Deferred{stmt, v.contexts, v.guard})
+			v.guard = nil
+		}
 		if !ok {
 			flow = v.jump.? or_return
 			v.jump = nil
@@ -1657,6 +1679,14 @@ exec_block :: proc(v: ^Verifier, stmts: []^ast.Stmt, end: tokenizer.Pos) -> (flo
 	pos := v.pos if flow.kind == .Return else end
 	#reverse for stmt in deferred {
 		v.contexts = stmt.contexts
+		if allocator, is_guard := stmt.guard.?; is_guard {
+			// Older memory stays live, but it isn't known which one it is, so everything is lost.
+			v.pos = pos
+			text := fmt.aprintf("end of the block with `%s`", expr_text(v, stmt.stmt.derived_stmt.(^ast.Expr_Stmt).expr))
+			trace(v, "%s", text, is_heading = true)
+			reset_arena(v, find_owned_arena(v, allocator, pos, text) or_return, text)
+			continue
+		}
 		exec_stmt(v, stmt.stmt) or_return // it can't jump out
 	}
 	v.contexts = contexts // changes are visible only in the block

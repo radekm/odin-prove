@@ -1,0 +1,17 @@
+proc double:
+    borrows arena(context.temp_allocator)
+    ensures return == nil or owns return from a
+
+proc sum_lengths:
+    borrows arena(context.temp_allocator)
+    loop 1:
+        invariant arena(context.temp_allocator)
+
+proc in_case:
+    borrows arena(a)
+
+proc ignored:
+    ensures return in context.temp_allocator
+
+proc compared:
+    requires owns p from a

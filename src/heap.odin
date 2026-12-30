@@ -136,6 +136,7 @@ State :: struct {
 	nesting:    int, // indentation of the trace
 	called:     ^Procedure, // the last one, for the trace
 	results:    []Value, // of `called`
+	guard:      Maybe(Term), // a call of `DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD` for this allocator was just executed
 	jump:       Maybe(Flow), // `or_return` or a similar expression leaves the statement, `exec_block` continues from here
 }
 

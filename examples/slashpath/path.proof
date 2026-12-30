@@ -1,0 +1,53 @@
+// The package is an unchanged copy of `core:path/slashpath` from dev-2026-12a.
+
+proc is_separator:
+
+proc is_abs:
+
+// The result is a part of `path` or a clone, depending on `new`, which contracts can't mention. The same holds for `ext` and
+// `name`.
+proc base:
+    loop 1:
+        invariant live path from path
+
+proc dir:
+    ensures return in allocator
+
+proc split:
+    ensures live dir from path and live file from path
+
+proc split_elements:
+    ensures return == nil or owns return from allocator
+
+// The result can be just the beginning of an allocated block, so it can't be owned.
+proc clean:
+    ensures return in allocator
+    loop 1:
+        invariant owns out and live out.s from path and (out.b == nil or owns out.b from context.allocator)
+    loop 2:
+        invariant owns out and live out.s from path and (out.b == nil or owns out.b from context.allocator)
+    loop 3:
+        invariant owns out and live out.s from path and (out.b == nil or owns out.b from context.allocator)
+
+// `allocator` must not get its memory from the temporary one, because the result would be freed.
+proc join:
+    borrows arena(context.temp_allocator)
+    ensures return in allocator
+    loop 1:
+        invariant arena(context.temp_allocator)
+
+proc ext:
+
+proc name:
+    loop 1:
+        invariant live name from path
+
+proc lazy_buffer_index:
+
+proc lazy_buffer_append:
+    borrows owns lb and live lb.s and (lb.b == nil or owns lb.b from context.allocator)
+
+proc lazy_buffer_string:
+    borrows owns lb and live lb.s
+    requires lb.b == nil or owns lb.b from context.allocator
+    ensures return in context.allocator

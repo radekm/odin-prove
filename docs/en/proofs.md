@@ -201,6 +201,33 @@ proc main:
 
 When another procedure calls `main`, it must own the arena and it loses it.
 
+### Guards of the temporary allocator
+
+```
+with_slash :: proc(path: string, a: Allocator) -> string {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = a == context.temp_allocator)
+	line := strings.concatenate({path, "/"}, context.temp_allocator)
+	return strings.clone(line, a)
+}
+```
+
+```
+proc with_slash:
+    borrows arena(context.temp_allocator)
+    ensures return == nil or owns return from a
+```
+
+At the end of the block the guard frees everything which was allocated from `context.temp_allocator` since the guard. The
+verifier treats it as `free_all(context.temp_allocator)` deferred there, so the arena must be owned and older memory from it
+can't be used after the block either.
+
+The arena is needed even though the guard keeps older memory: `a` can be another `Allocator` which gets its memory from the
+temporary one, for example `mem.Tracking_Allocator`. Then `ignore` is `false` and the result would be freed at the end of the
+block. With `arena(context.temp_allocator)` the caller must pass a different arena.
+
+After `free_all(context.temp_allocator)` between the guard and the end of the block the program can fail there on an `assert`
+from `base:runtime`. So `-disable-assert` can't be used in that case.
+
 ## Procedures
 
 - `requires` must hold when the procedure is called, `ensures` when it returns and `borrows` in both cases. Statements
@@ -476,6 +503,10 @@ has no allocator, so only `owns list` without `from` can take it over, and nobod
   through it.
 - Results can be used in the same way, `push(&result, 1, a)` followed by `return` is fine.
 
+The same holds for memory of a literal: `list := &List{}` declares also a variable without a name, which ends with the block
+in which the statement is. In a loop each iteration uses the same memory, so the address can't be kept for the next one. A
+literal in a condition such as `if sum(&List{}) == 0` or in a call lives until the end of that statement.
+
 `owns p` can be used for memory from any allocator, so `push` can also get a `List` allocated by `new`. The caller has its
 allocator again when the ownership returns and it's certain that the pointer is the same. In a loop with
 `invariant owns p` the allocator is forgotten.
@@ -563,6 +594,29 @@ for strings, which are returned for example by `strings.clone`.
   `i := find(p)`.
 - `for &x in xs` is the same as using `&xs[i]`: `x` is live as long as `xs` is.
 - Comparing two strings, also by `switch`, reads both of them, so they must be live. A comparison with `""` reads nothing.
+- `copy(to, from)` reads elements of `from` and stores them to `to`, so both must be live, unless one of them is empty. When
+  the elements contain pointers, the same rules hold as for assigning them one by one.
+- `string(bytes)` isn't a copy, it's the same memory as `bytes`: only one of them can be freed and `string(bytes[:n])` is a
+  part, which can't be freed. In `string(p.xs)[find(p):]` the program can read `p.xs` again too.
+
+A procedure which returns only a part of its block can't promise `owns`, because the result can't be passed to `delete`. It can
+move the block to the arena, the caller can then use the result until the arena is reset:
+
+```
+without_slash :: proc(path: string, a: Allocator) -> string {
+	bytes := make([]u8, len(path), a)
+	count := copy(bytes, path)
+	if count > 0 && bytes[count - 1] == '/' {
+		count -= 1
+	}
+	return string(bytes[:count])
+}
+```
+
+```
+proc without_slash:
+    ensures return in a
+```
 
 ### Pointers in elements
 

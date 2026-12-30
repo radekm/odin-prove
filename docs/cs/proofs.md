@@ -197,6 +197,33 @@ proc main:
 
 Když `main` zavolá jiná procedura, musí tu arénu vlastnit a přijde o ni.
 
+### Stráže dočasného alokátoru
+
+```
+with_slash :: proc(path: string, a: Allocator) -> string {
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore = a == context.temp_allocator)
+	line := strings.concatenate({path, "/"}, context.temp_allocator)
+	return strings.clone(line, a)
+}
+```
+
+```
+proc with_slash:
+    borrows arena(context.temp_allocator)
+    ensures return == nil or owns return from a
+```
+
+Stráž na konci bloku uvolní vše, co se od ní alokovalo z `context.temp_allocator`. Ověřovač ji bere jako
+`free_all(context.temp_allocator)` odložené na tom místě, takže arénu je potřeba vlastnit a po bloku nejde použít ani starší
+paměť z ní.
+
+Aréna je potřeba, i když stráž starší paměť zachová: `a` může být jiný `Allocator`, který si paměť bere z dočasného, například
+`mem.Tracking_Allocator`. `ignore` je pak `false` a výsledek by se na konci bloku uvolnil. S `arena(context.temp_allocator)`
+musí volající předat jinou arénu.
+
+Po `free_all(context.temp_allocator)` mezi stráží a koncem bloku tam program může skončit na `assert` z `base:runtime`.
+V takovém případě se proto nesmí použít `-disable-assert`.
+
 ## Procedury
 
 - `requires` musí platit při volání procedury, `ensures` při návratu a `borrows` v obou případech. Příkazy
@@ -466,6 +493,10 @@ alokátor, takže ji převezme jen `owns list` bez `from` a nikdo ji nemůže uv
 - `&list` jde předat jako [živý parametr](#živé-parametry) bez jakéhokoliv kontraktu. Pak přes něj jde ukládat jen čísla.
 - Stejně jde používat i výsledky, `push(&result, 1, a)` a pak `return` je v pořádku.
 
+Totéž platí pro paměť literálu: `list := &List{}` deklaruje i proměnnou beze jména, která skončí s blokem, ve kterém příkaz
+je. V cyklu používá každá iterace stejnou paměť, takže si adresu nejde nechat na další. Literál v podmínce, například
+`if sum(&List{}) == 0`, nebo ve volání žije do konce toho příkazu.
+
 `owns p` jde použít pro paměť z libovolného alokátoru, takže `push` může dostat i `List` vytvořený pomocí `new`. Volající
 zná jeho alokátor znovu, jakmile se vlastnictví vrátí a je jisté, že jde o stejný ukazatel. V cyklu
 s `invariant owns p` se alokátor zapomene.
@@ -550,6 +581,29 @@ vrátí například `strings.clone`.
   je `in a`, to jisté není nikdy, takže index musí být předem v proměnné: `i := find(p)`.
 - `for &x in xs` je totéž jako použití `&xs[i]`: `x` je živé, dokud je živý `xs`.
 - Porovnání dvou řetězců, i pomocí `switch`, oba čte, takže musí být živé. Porovnání s `""` nečte nic.
+- `copy(to, from)` přečte prvky `from` a uloží je do `to`, takže živé musí být oba, pokud není některý prázdný. Když prvky
+  obsahují ukazatele, platí totéž, jako kdyby se přiřazovaly po jednom.
+- `string(bytes)` není kopie, je to stejná paměť jako `bytes`: uvolnit jde jen jedno z nich a `string(bytes[:n])` je část, kterou
+  uvolnit nejde. I v `string(p.xs)[find(p):]` může program číst `p.xs` znovu.
+
+Procedura, která vrací jen část svého bloku, nemůže slíbit `owns`, protože výsledek nejde předat `delete`. Může ale blok
+převést do arény a volající pak smí výsledek používat, dokud se aréna neresetuje:
+
+```
+without_slash :: proc(path: string, a: Allocator) -> string {
+	bytes := make([]u8, len(path), a)
+	count := copy(bytes, path)
+	if count > 0 && bytes[count - 1] == '/' {
+		count -= 1
+	}
+	return string(bytes[:count])
+}
+```
+
+```
+proc without_slash:
+    ensures return in a
+```
 
 ### Ukazatele v prvcích
 

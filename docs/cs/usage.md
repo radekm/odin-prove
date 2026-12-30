@@ -24,7 +24,7 @@ nedokázané.
 ```
 ./build.sh          # sestaví build/odin-prove
 ./build.sh test     # spustí testy
-build/odin-prove <adresář balíčku> [-check-nil] [-trace:<procedura>] [-trace-z3:<soubor>] [parametry pro odin check]
+build/odin-prove <adresář balíčku> [-check-nil] [-contracts:<adresář>] [-trace:<procedura>] [-trace-z3:<soubor>] [parametry pro odin check]
 ```
 
 Nástroj spouští `odin` z `PATH`, musí to být dev-2026-12a nebo novější. Starší verze předávají větší struktury odkazem,
@@ -196,8 +196,10 @@ Výpis nemění výsledek ani dotazy.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují `cast`, `auto_cast` ani volání, kromě převodů
   jako `u8(5)`, `len`, `min` a `max`. Po `cast` by ukazatel mohl mířit na paměť jiného typu.
 - Alokátor se musí předat výslovně: `new(T, a)`, `make([]T, n, a)` a `delete(xs, a)`, ne `new(T)`.
-- Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `make`
-  a `delete` pro řezy a řetězce, `strings.clone` a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.
+- Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy
+  a řetězce. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
+  [`contracts`](../../contracts), další jde [doplnit](proofs.md#knihovní-procedury). Kontrakty balíčků, které nejsou
+  součástí Odinu, zatím psát nejde.
 - Typy se exportují bez jména balíčku. Když mají dva různé typy stejné jméno, použití jejich polí se odmítne,
   i když program jmenuje jen jeden z nich a druhý používá jen cizí balíček.
   Vlastní typ jménem `Allocator` nebo `Allocator_Error` proto nejde použít, ani když program ten z `runtime` nejmenuje.

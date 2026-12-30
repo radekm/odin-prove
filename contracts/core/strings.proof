@@ -3,3 +3,9 @@ trusted proc clone:
 
 trusted proc concatenate:
     ensures res == nil or owns res from allocator
+
+trusted proc contains:
+
+trusted proc index_byte:
+
+trusted proc last_index:

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:odin/ast"
 import "core:odin/tokenizer"
 import tool_format "core:odin/tool-format"
+import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -500,6 +501,12 @@ called_entity :: proc(p: ^Program, file: ^ast.File, call: ^ast.Call_Expr) -> (en
 find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Procedure {
 	callee, found := p.callees[entity_index]
 	entity := &p.semantics.entities[entity_index]
+	path := p.semantics.files[entity.file] if entity.file >= 0 else ""
+	library := "" // directory of the package relative to `odin_root`, empty for other packages
+	if directory := filepath.dir(path); strings.has_prefix(directory, p.odin_root) {
+		library, _ = strings.replace_all(directory[len(p.odin_root):], "\\", "/")
+		library = library[1:] if strings.has_prefix(library, "/") else ""
+	}
 	if !found {
 		for attribute in entity.attributes {
 			if strings.has_prefix(attribute.name, "deferred_") {
@@ -508,7 +515,6 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 			}
 		}
 
-		path := p.semantics.files[entity.file] if entity.file >= 0 else ""
 		file := load_file(p, path) if path != "" else nil
 		Finder :: struct {
 			offset: int,
@@ -543,17 +549,43 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 			return nil
 		}
 
-		if callee.builtin == .None {
-			directory := filepath.dir(path)
-			if strings.has_prefix(directory, p.odin_root) {
-				if proofs := p.library_proofs[strings.trim_left(directory[len(p.odin_root):], "/\\")]; proofs != nil {
-					callee.proof = proofs.procs[entity.name]
-					if callee.proof != nil && !bind_contracts(p, callee, proofs) {
-						return nil
+		if callee.builtin == .None && library != "" {
+			proofs, is_loaded := p.library_proofs[library]
+			if !is_loaded {
+				proofs = new(Proofs)
+				p.library_proofs[library] = proofs
+				for known in LIBRARY_PROOFS {
+					if known.directory == library {
+						parse_proofs(p, proofs, strings.concatenate({"contracts/", library, ".proof"}), known.text)
+					}
+				}
+				file_name := strings.concatenate({p.contracts, "/", library, ".proof"})
+				if p.contracts != "" && os.exists(file_name) {
+					if full_name, err := os.get_absolute_path(file_name, context.allocator); err == nil {
+						file_name = full_name
+					}
+					text, err := os.read_entire_file(file_name, context.allocator)
+					if err != nil {
+						report(p, .Error, {file = file_name, line = 1, column = 1}, "the file can't be read: %v", err)
+					}
+					parse_proofs(p, proofs, file_name, string(text)) // it refuses procedures which already have a contract
+				}
+				for _, predicate in proofs.predicates {
+					report(p, .Error, predicate.pos, "predicates can't be used for libraries yet")
+				}
+				clear(&proofs.predicates)
+				for _, proof in proofs.procs {
+					if !proof.trusted || len(proof.loops) > 0 {
+						report(p, .Error, proof.pos, "only `trusted proc` without invariants can be used for libraries")
 					}
 				}
 			}
+			callee.proof = proofs.procs[entity.name]
 			if callee.proof != nil {
+				if !bind_contracts(p, callee, proofs) {
+					p.callees[entity_index] = nil // errors are reported only once
+					return nil
+				}
 				callee.name = strings.concatenate({entity.pkg, ".", entity.name})
 				report(p, .Unproved, pos, "the contract of `%s` is trusted", callee.name)
 			}
@@ -561,11 +593,18 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 		p.callees[entity_index] = callee
 	}
 
+	if callee == nil {
+		return nil
+	}
 	if callee.builtin == .None && callee.proof == nil {
 		if entity.file >= 0 && p.semantics.files[entity.file] in p.exported {
 			report(p, .Error, pos, "`%s` has no contract, `proc %s:` is missing", callee.name, callee.name)
+		} else if library != "" {
+			report(p, .Error, pos, "`%s.%s` has no contract, `trusted proc %s:` is missing in `%s.proof` in the directory given by `-contracts`",
+			       entity.pkg, entity.name, entity.name, library)
 		} else {
-			report(p, .Error, pos, "`%s.%s` has no contract, other packages can't have their own yet", entity.pkg, entity.name)
+			report(p, .Error, pos, "`%s.%s` has no contract, only packages distributed with Odin can have them yet",
+			       entity.pkg, entity.name)
 		}
 		return nil
 	}

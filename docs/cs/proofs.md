@@ -112,6 +112,33 @@ výsledek potřebuje kontrakt. Alokátor do takové paměti uložit jde, ale po 
 - Tělo `trusted proc` se neověřuje a procedura se vypíše jako nedokázaná.
 - `main` a procedury s `@(init)`, `@(fini)` nebo `@(test)` nesmí mít `requires` ani `borrows`.
 
+### Knihovní procedury
+
+Kontrakty procedur z `base`, `core` a `vendor` se píšou do zvláštního adresáře, který se předá přes `-contracts:<adresář>`.
+Balíček určuje cesta: `core/strings.proof` patří ke `core:strings`, `core/unicode/utf8.proof` ke `core:unicode/utf8`.
+
+```
+trusted proc trim_space:
+    ensures live res from s
+
+trusted proc has_prefix:
+```
+
+Jména parametrů a výsledků jsou ve zdrojovém kódu knihovny. U skupiny procedur, například `strings.builder_make`, má
+kontrakt ta, která se opravdu volá, její jméno řekne hlášení. Smí tam být jen `trusted proc`, predikáty zatím ne. Kontrakt,
+který už dodává ověřovač, nahradit nejde.
+
+Kontraktu se věří, takže když neplatí, ověřovač přijme i chybný program. I prázdný kontrakt něco slibuje, a to pro každé
+volání:
+
+- Procedura neuvolní nic, co dostala, a nepoužívá paměť, která nemusí být živá.
+- Do paměti z parametrů neuloží žádné ukazatele a žádný ukazatel z parametrů si nenechá po návratu.
+- Neresetuje žádnou arénu, ani `context.temp_allocator`.
+
+`owns res from allocator` slibuje, že `res` je celý blok. Pro `strings.split_n` to neplatí, protože může vrátit jen část
+alokovaného řezu. Procedury s `^strings.Builder` zatím popsat nejde: po `b := a` používají oba buildery stejnou paměť, a když
+se jeden zvětší, druhý ukazuje na uvolněnou.
+
 ### Živé parametry
 
 ```

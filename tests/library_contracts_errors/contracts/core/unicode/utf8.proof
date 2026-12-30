@@ -1,0 +1,5 @@
+predicate empty(s: string): // ERROR: predicates can't be used for libraries yet
+    s == nil
+
+trusted proc valid_string:
+    requires empty(s) // ERROR: `empty`

@@ -1,0 +1,12 @@
+proc upper:
+
+proc trim:
+    ensures live return from s
+
+proc trim_freed:
+
+proc letters:
+
+proc runes:
+
+proc missing:

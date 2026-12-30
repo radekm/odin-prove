@@ -16,11 +16,12 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 
-USAGE :: `Usage: odin-prove <package directory> [-check-nil] [-trace:<procedure>] [-trace-z3:<file>] [odin check flags]
+USAGE :: `Usage: odin-prove <package directory> [-check-nil] [-contracts:<directory>] [-trace:<procedure>] [-trace-z3:<file>] [odin check flags]
 
-	-check-nil          refuse accesses through pointers which may be nil
-	-trace:<procedure>  print the course of its proof, the name is the same as in .proof files
-	-trace-z3:<file>    write queries for Z3 to the file, all of them or only those of the traced procedure
+	-check-nil              refuse accesses through pointers which may be nil
+	-contracts:<directory>  contracts of library procedures, those of core:strings are in core/strings.proof there
+	-trace:<procedure>      print the course of its proof, the name is the same as in .proof files
+	-trace-z3:<file>        write queries for Z3 to the file, all of them or only those of the traced procedure
 
 Exit codes:
 	0  everything is proved
@@ -32,7 +33,10 @@ LIBRARY_PROOFS := []struct {
 	directory: string, // relative to `odin root`
 	text:      string,
 } {
+	{"base/runtime", #load("../contracts/base/runtime.proof", string)},
 	{"core/strings", #load("../contracts/core/strings.proof", string)},
+	{"core/unicode", #load("../contracts/core/unicode.proof", string)},
+	{"core/unicode/utf8", #load("../contracts/core/unicode/utf8.proof", string)},
 }
 
 Diagnostic_Kind :: enum {
@@ -57,9 +61,10 @@ Program :: struct {
 	type_entities:   map[string]int, // the first entity of that name
 	globals:         map[int]struct{}, // entities of supported global variables
 	changed_globals: map[int]struct{}, // those of them which something in the package may change
-	library_proofs:  map[string]^Proofs, // by directory relative to `odin_root`
+	contracts:       string, // directory with contracts of library procedures, empty when there is none
+	library_proofs:  map[string]^Proofs, // by directory relative to `odin_root`, filled lazily
 	procs:           [dynamic]^Procedure, // of the checked package
-	callees:         map[int]^Procedure, // by entity, contains `procs` too
+	callees:         map[int]^Procedure, // by entity, contains `procs` too, nil when the contract is wrong
 	diagnostics:     [dynamic]Diagnostic,
 }
 
@@ -72,11 +77,18 @@ main :: proc() {
 
 	target := ""
 	check_nil := false
+	contracts := ""
 	trace_options: Trace_Options
 	flags: [dynamic]string
 	for arg in os.args[1:] {
 		if arg == "-check-nil" {
 			check_nil = true
+		} else if strings.has_prefix(arg, "-contracts:") {
+			contracts = arg[len("-contracts:"):]
+			if !os.is_dir(contracts) {
+				fmt.eprintfln("%s isn't a directory", contracts)
+				os.exit(3)
+			}
 		} else if strings.has_prefix(arg, "-trace:") {
 			trace_options.procedure = arg[len("-trace:"):]
 			trace_options.output = os.to_stream(os.stdout)
@@ -102,7 +114,7 @@ main :: proc() {
 		os.exit(3)
 	}
 
-	program, ok := check(target, flags[:], check_nil, trace_options)
+	program, ok := check(target, flags[:], check_nil, contracts, trace_options)
 	if !ok {
 		os.exit(3)
 	}
@@ -137,7 +149,7 @@ summarize :: proc(p: ^Program) -> string {
 		}
 	}
 	for _, callee in p.callees {
-		if callee.builtin == .None && callee.proof != nil && !slice.contains(p.procs[:], callee) {
+		if callee != nil && callee.builtin == .None && callee.proof != nil && !slice.contains(p.procs[:], callee) {
 			append(&trusted, callee.name)
 		}
 	}
@@ -163,7 +175,7 @@ report :: proc(p: ^Program, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: s
 
 // Everything is allocated with `context.allocator` and never freed. Prints why when it fails.
 check :: proc(
-	target: string, flags: []string, check_nil := false, trace_options := Trace_Options{},
+	target: string, flags: []string, check_nil := false, contracts := "", trace_options := Trace_Options{},
 ) -> (p: ^Program, ok: bool) {
 	run_odin :: proc(command: []string) -> (stdout: string, ok: bool) {
 		state, out, err_out, err := os.process_exec({command = command}, context.allocator)
@@ -197,7 +209,7 @@ check :: proc(
 	}
 
 	p = new(Program)
-	p.check_nil, p.trace = check_nil, trace_options
+	p.check_nil, p.contracts, p.trace = check_nil, contracts, trace_options
 	p.odin_root = strings.trim_right(strings.trim_space(run_odin({"odin", "root"}) or_return), "/\\")
 
 	directory, path_err := os.get_absolute_path(target, context.allocator)
@@ -246,19 +258,6 @@ check :: proc(
 		p.types["Allocator_Error"] = "" if "Allocator_Error" in p.types else ALLOCATOR_ERROR_DEFINITION
 	}
 	find_ambiguous_types(p)
-
-	for library in LIBRARY_PROOFS {
-		proofs := new(Proofs)
-		file_name := strings.concatenate({"contracts/", library.directory, ".proof"})
-		if parse_proofs(p, proofs, file_name, library.text) {
-			for _, proof in proofs.procs {
-				if !proof.trusted {
-					report(p, .Error, proof.pos, "only `trusted proc` can be used for libraries")
-				}
-			}
-		}
-		p.library_proofs[library.directory] = proofs
-	}
 
 	proofs := new(Proofs)
 	entries, entries_err := os.read_all_directory_by_path(directory, context.allocator)

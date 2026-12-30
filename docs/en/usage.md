@@ -25,7 +25,7 @@ unproved.
 ```
 ./build.sh          # builds build/odin-prove
 ./build.sh test     # runs the tests
-build/odin-prove <package directory> [-check-nil] [-trace:<procedure>] [-trace-z3:<file>] [odin check flags]
+build/odin-prove <package directory> [-check-nil] [-contracts:<directory>] [-trace:<procedure>] [-trace-z3:<file>] [odin check flags]
 ```
 
 It runs `odin` from `PATH`, which must be dev-2026-12a or later. Older versions pass larger structures by reference, so
@@ -201,9 +201,10 @@ Tracing changes neither the result nor the queries.
 - Global variables of the checked package whose values contain neither `cast`, `auto_cast` nor calls, except for
   conversions such as `u8(5)`, `len`, `min` and `max`. After `cast` a pointer could refer to memory of another type.
 - Allocators must be passed explicitly: `new(T, a)`, `make([]T, n, a)` and `delete(xs, a)`, not `new(T)`.
-- A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
-  `free_all`, `make` and `delete` for slices and strings, `strings.clone` and `strings.concatenate`.
-  Contracts for other packages can't be written yet.
+- A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
+  for slices and strings. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
+  the directory [`contracts`](../../contracts), others can be [added](proofs.md#library-procedures). Contracts of packages
+  which aren't a part of Odin can't be written yet.
 - Types are exported without names of packages. When two different types have the same name, using their fields is refused,
   even when the program names only one of them and the other is used just by another package.
   Your own type named `Allocator` or `Allocator_Error` therefore can't be used, even if the program never names the one

@@ -1,0 +1,4 @@
+proc is_symbol: // ERROR: only `trusted proc` without invariants can be used for libraries
+
+trusted proc is_title:
+    requires owns x // ERROR: `x`

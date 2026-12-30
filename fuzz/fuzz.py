@@ -1023,7 +1023,7 @@ def indirect(p):  # uses variables with slices and strings through pointers
     kinds=dict(p.params); pointers=set(); out=[]
     def other(k): return R.choice([v for v in kinds if kinds[v]==k])
     for l in p.lines:
-        for v in pointers:
+        for v in sorted(pointers):
             if R.random()<.7: l=re.sub(rf'(?<![\w.]){v}\[',f'{v}_[',l); l=l.replace(f'len({v})',f'len({v}_)')
             if R.random()<.12: l=re.sub(rf'(?<![\w.])({v}_?\[)([01])(?=[\]:])',lambda m: f'{m[1]}swap_{kinds[v]}(&{v}, {other(kinds[v])}) + {m[2]}',l,count=1)
         out.append(l); m=re.match(r'\t(v\d+)(?:: string = | := )([^;]*)',l)

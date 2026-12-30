@@ -1,5 +1,8 @@
 package odin_prove
 
+import "core:odin/ast"
+import "core:os"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
@@ -40,6 +43,150 @@ add_type :: proc(p: ^Program, entity_index: int) {
 	is_same_declaration := old.file == entity.file && old.offset == entity.offset
 	if p.types[entity.name] != definition || strings.has_suffix(definition, "fields...}") && !is_same_declaration {
 		p.types[entity.name] = ""
+	}
+}
+
+// Other packages can use a type which the program never names, so it isn't exported. When an exported type has the same
+// name, for example one of the program, it would be mistaken for it, so the name becomes ambiguous.
+find_ambiguous_types :: proc(p: ^Program) {
+	// Whether the type `name` of the package is exported, maybe under the same name from another package.
+	is_exported :: proc(p: ^Program, directory, name: string) -> bool {
+		if directory == strings.concatenate({p.odin_root, "/base/runtime"}) {
+			if name == "Allocator" || name == "Allocator_Error" {
+				return true // they are always known
+			}
+		}
+		for entity in p.semantics.entities {
+			if entity.kind == .Type && entity.name == name && entity.file >= 0 {
+				if filepath.dir(p.semantics.files[entity.file]) == directory {
+					return true
+				}
+			}
+		}
+		entries, _ := os.read_all_directory_by_path(directory, context.allocator)
+		for entry in entries {
+			file := load_file(p, entry.fullpath) if filepath.ext(entry.name) == ".odin" else nil
+			if file == nil {
+				continue
+			}
+			for decl in file.decls {
+				alias, is_value := decl.derived_stmt.(^ast.Value_Decl)
+				if !is_value || len(alias.names) != 1 || len(alias.values) != 1 {
+					continue
+				}
+				ident, _ := alias.names[0].derived_expr.(^ast.Ident)
+				selector, is_selector := alias.values[0].derived_expr.(^ast.Selector_Expr)
+				if ident != nil && ident.name == name && is_selector && selector.field.name == name {
+					target, _ := imported_directory(p, file, selector.expr)
+					return target != "" && target != directory && is_exported(p, target, name)
+				}
+			}
+		}
+		return false
+	}
+
+	// The directory is empty when it isn't known.
+	imported_directory :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr) -> (directory: string, is_import: bool) {
+		ident := expr.derived_expr.(^ast.Ident) or_return
+		for decl in file.imports {
+			path := strings.trim(decl.relpath.text, "\"`")
+			colon := strings.index_byte(path, ':')
+			name := decl.name.text if decl.name.text != "" else filepath.base(path[colon + 1:])
+			if name != ident.name {
+				continue
+			}
+			if colon < 0 {
+				directory, _ = filepath.join({filepath.dir(file.fullpath), path}, context.allocator)
+			} else if path[:colon] == "base" || path[:colon] == "core" || path[:colon] == "vendor" {
+				directory, _ = filepath.join({p.odin_root, path[:colon], path[colon + 1:]}, context.allocator)
+			}
+			return directory, true
+		}
+		return
+	}
+
+	Use :: struct {
+		file: int,
+		name: string,
+	}
+	visited: map[Use]struct{}
+	for entity in p.semantics.entities {
+		// Files of the checked package come first.
+		if entity.file < len(p.semantics.exported) || entity.type < 0 {
+			continue
+		}
+		text := p.semantics.types[entity.type]
+		if strings.has_prefix(text, "enum ") {
+			continue
+		}
+		for i := 0; i < len(text); {
+			start := i
+			for i < len(text) && is_name_byte(text[i]) {
+				i += 1
+			}
+			name := text[start:i]
+			if name == "" {
+				i += 1
+				continue
+			}
+			use := Use{entity.file, name}
+			is_field := i < len(text) && text[i] == ':'
+			if is_field || use in visited || name not_in p.type_entities && name != "Allocator" && name != "Allocator_Error" {
+				continue
+			}
+			if index, found := p.type_entities[name]; found && p.semantics.entities[index].file < 0 {
+				continue // a basic type
+			}
+			visited[use] = {}
+
+			Finder :: struct {
+				p:        ^Program,
+				file:     ^ast.File,
+				name:     string,
+				is_poly:  bool,
+				is_own:   bool, // the name is used without a package
+				is_wrong: bool,
+			}
+			path := p.semantics.files[entity.file]
+			finder := Finder{p = p, file = load_file(p, path), name = name}
+			visitor := ast.Visitor {
+				visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+					if node == nil {
+						return nil
+					}
+					finder := (^Finder)(v.data)
+					#partial switch n in node.derived {
+					case ^ast.Poly_Type:
+						finder.is_poly ||= n.type != nil && n.type.name == finder.name
+					case ^ast.Ident:
+						finder.is_own ||= n.name == finder.name
+					case ^ast.Selector_Expr:
+						if n.field == nil || n.field.name != finder.name {
+							return v
+						}
+						directory, is_import := imported_directory(finder.p, finder.file, n.expr)
+						if is_import {
+							finder.is_wrong ||= directory == "" || !is_exported(finder.p, directory, finder.name)
+						} else {
+							ast.walk(v, n.expr) // it's a field
+						}
+						return nil
+					}
+					return v
+				},
+				data = &finder,
+			}
+			if finder.file != nil {
+				for decl in finder.file.decls {
+					ast.walk(&visitor, decl)
+				}
+			}
+			is_wrong := finder.file == nil || finder.is_wrong
+			is_wrong ||= finder.is_own && !finder.is_poly && !is_exported(p, filepath.dir(path), name)
+			if is_wrong {
+				p.types[name] = ""
+			}
+		}
 	}
 }
 

@@ -186,13 +186,15 @@ Výpis nemění výsledek ani dotazy.
   nezměnila, se ví, jen když nový typ obsahuje všechny hodnoty původního. `int` může mít podle cílové platformy 32 nebo
   64 bitů, takže to neplatí pro `int(x)`, kde `x` je `i64`.
 - Podmíněné výrazy `x if c else y` a `c ? x : y`. Rozdělí cestu stejně jako `if`. Prvky jejich polí pevné délky číst nejde,
-  například `(a if c else b)[0]`, výsledek se musí nejdřív uložit do proměnné.
+  například `(a if c else b)[0]` a `for x in a if c else b`. Překladač totiž pole nekopíruje, takže by byly vidět i pozdější
+  změny `a` nebo `b`. Výsledek se musí nejdřív uložit do proměnné.
 - `or_return`, `or_break` a `or_continue`, když je poslední hodnota `bool`, výčet nebo ukazatel. Rozdělí cestu stejně
-  jako `if`. `or_break` a `or_continue` nesmí být v hlavičce cyklu ani v `case`, protože tam překladač opustí jiný cyklus
-  než ten, pro který je zkontroloval.
+  jako `if`. `or_break` a `or_continue` nesmí být v hlavičce cyklu ani v `case`, protože není na první pohled vidět, ke
+  kterému cyklu patří: v inicializaci a podmínce `for` k tomuto cyklu, v jeho kroku, v rozsahu `for x in` a v `case`
+  k vnějšímu. Hodnotu lze předem uložit do proměnné nebo výraz přesunout do těla cyklu.
 - `min` a `max` čísel a výčtů, také `max(u8)`.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují `cast`, `auto_cast` ani volání, kromě převodů
-  jako `u8(5)`, `len`, `min` a `max`.
+  jako `u8(5)`, `len`, `min` a `max`. Po `cast` by ukazatel mohl mířit na paměť jiného typu.
 - Alokátor se musí předat výslovně: `new(T, a)`, `make([]T, n, a)` a `delete(xs, a)`, ne `new(T)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `make`
   a `delete` pro řezy a řetězce, `strings.clone` a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.

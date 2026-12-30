@@ -20,16 +20,18 @@ Modes:
            like in `variables`
   literals `tiny`, `variables`, `slices` or `arrays` depending on the seed, but whole nodes are often assigned and passed
            as literals
+  exits    like `literals`, but with `or_return`, `or_break`, conditional expressions, conversions of numbers, `min` and
+           `max`, procedures without a result often return an error
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','arrays','literals'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','arrays','literals','exits'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
-seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode=='literals' else opt.mode; prover=os.path.abspath(opt.prover)
+seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else opt.mode; prover=os.path.abspath(opt.prover)
 NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
@@ -62,6 +64,7 @@ use_X :: proc(xs: []string) { for x, i in xs { use_S(x); use_S(xs[i]) } }
 use_Z :: proc(xs: []^Node) { for i in 0 ..< len(xs) { use_N(xs[i]) } }
 use_W :: proc(xs: []Node) { for &x in xs { use_N(&x) } }
 '''
+if opt.mode=='exits': HEAD+='I8 :: i8\nI64 :: i64\nfailed: Node\nexit_value :: proc(ok: bool) -> (int, bool) { return 0, ok }\n' # `i8` can be a variable
 USED='SNEFGXZW' # kinds which have such a procedure
 def ch(*xs): return R.choice(xs)
 def clause(f,t,name):
@@ -83,7 +86,7 @@ if mode in ('variables','fields'):
     preds.append('predicate u1(n: ^Node, a: Allocator):\n    owns n and q0(n.next, a)\n')
     preds.append('predicate u2(n: ^Node, a: Allocator):\n    n == nil or (owns n and u2(n.next, a) and n.other in a)\n')
 TY={'O':'^Box','E':'[2]string','F':'[2]^Node','G':'[2]Node','H':'[3]int','L':'^[2]^Node','M':'^[2]string','I':'[]int','W':'[]Node','Z':'[]^Node','B':'^Big','Q':'^^Node','N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node'}
-class P: pass
+class P: fails=None # the type of the error, when the procedure has no other result
 procs=[]
 def mem(path,t,al,strong):
     e={'N':'nil','S':'""','X':'nil'}[t]
@@ -1014,9 +1017,95 @@ def literalize(p):  # replaces assignments of fields by assignments of literals
         for j in R.sample(places,min(len(places),2)):
             y=ch('next','next','other'); t=re.match(r'\t*',out[i-1])[0]; added.setdefault(j,[]).append(t+ch(f'if {x}.{y} != nil {{ {x}.{y}.value += 1 }}',f'_ = strings.clone({x}.name, b)',f'if {x}.{y} != nil {{ free({x}.{y}, a) }}' if R.random()<.3 else f'_ = {x}'))
     p.lines=[l for j,o in enumerate(out) for l in added.get(j,[])+[o]]
+def gen_exits(i):  # frees two nodes around early exits, deferred statements depend on the result
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None
+    p.kind='E'; p.fails=ch('(ok: bool)','(ok: bool)','(ok: ^Node)'); is_bool='bool' in p.fails; good,bad=('true','false') if is_bool else ('nil','&failed')
+    def L(x,ind): p.lines.append(chr(9)*ind+x)
+    def cond(): return f'k {ch("==","!=","<",">")} {R.randrange(5)}'
+    def leave(x): return f'({x}) or_return' if is_bool else f'({"nil" if x=="true" else bad if x=="false" else f"nil if {x} else {bad}"}) or_return'
+    def simple(): x=ch('x','x','y'); return ch(f'free({x}, a)',f'{x}.value += 1')
+    def failed(): return ch('ok','!ok') if is_bool else ch('ok == nil','ok != nil')
+    def block(ind,n,label,in_switch):
+        for _ in range(n):
+            c=R.random()
+            if c<.3: L(simple(),ind)
+            elif c<.5: L(leave(ch(cond(),cond(),'false')),ind)
+            elif c<.6: L(f'ok = {ch(good,bad)}',ind)
+            elif c<.68: L(f'if {cond()} {{ {simple()} }}',ind)
+            elif c<.74 and ind==1: L(f'defer if {failed()} {{ {simple()} }}',ind)
+            elif c<.84 and label: L(f'({cond()}) {ch("or_break","or_continue")}{ch("",f" {label}")}',ind)
+            elif ind<3:
+                p.n+=1; l=f'l{p.n}'; j=f'i{p.n}'; header=(leave(cond()) if is_bool else '')
+                if R.random()<.3 and label:
+                    L('switch k {',ind); L('case 0 ..= 3:',ind); block(ind+1,2,label,True); L('}',ind); continue
+                p.loops.append([f'owns {x} from a' for x in 'xy' if R.random()<.4])
+                if R.random()<.5: L(f'{l}: for {j} := 0; {j} < 2; {j} += 1 {{',ind)
+                else: L(f'{l}: for {j} := 0; (exit_value({cond()}) or_return) + {j} < 2; {j} += 1 {{' if is_bool else f'{l}: for {j} in 0 ..< 2 {{',ind)
+                block(ind+1,ch(1,2,2),l,False)
+                if R.random()<.5: L('break' if R.random()<.5 else f'return {ch(good,bad)}',ind+1)
+                L('}',ind)
+    for x in 'xy': L(f'{x} := new(Node, a); _ = {x}',1); L(f'if {x} == nil {{ return {good} }}',1)
+    if R.random()<.7: L(f'defer if {failed()} {{ {simple()} }}',1)
+    block(1,R.randint(2,5),'',False); L(f'return {ch(good,bad)}',1)
+    return p
+def call_end(l,i):  # index after the call whose name starts at `i`
+    depth=0
+    for j in range(l.index('(',i),len(l)):
+        depth+={'(':1,')':-1}.get(l[j],0)
+        if depth==0: return j+1
+def add_exits(p):  # rewrites statements to use expressions which leave them or which have two operands
+    p.fails=ch(None,'bool','(ok: bool)','(err: runtime.Allocator_Error)','(err: runtime.Allocator_Error)') if p.ret is None else None
+    success=None if not p.fails else 'true' if 'bool' in p.fails else 'nil'; is_enum=success=='nil'
+    condition=ch('k < 3','k == 2','k != 1','k > 4'); out=[]; pools=[]; defers=[]; depth=0; text='\n'.join(p.lines)
+    nodes={n for n,t in p.params if t=='N'}|set(re.findall(r'(\w+)(?: := new\(Node,|: \^Node)',text))|{x for x,i in re.findall(r'(\w+) := f(\d+)\(',text) if BYI(int(i)).ret=='N'}
+    def one_of(x,y): return ch(f'{x} if {condition} else {y}',f'{x} if {condition} else {y}',f'({condition}) ? {y} : {x}')
+    def scenario(t,x):  # frees the node and uses it under a condition which may exclude it
+        c=R.random(); m=f'm{p.n}'; p.n+=1; T=ch('u8','I8','u8','I64','int','u16'); n=ch(0,0,0,0,1)
+        free_=f'free({x}, a)'; use=f'{x}.value += 1'
+        if c<.5: return [f'{t}{m} := k * {ch(1,64,64,64,-1)}',f'{t}if {ch(f"{T}({m})",f"cast({T}){m}")} == {n} {{ {free_} }}',f'{t}if {m} {ch("!=","!=","!=",">")} {n} {{ {use} }}']
+        f=ch('min','max'); return [f'{t}{m} := {f}(k, {ch(1,2,3)}{ch("",", 4")})',f'{t}if {m} {ch("==","<",">")} {ch(1,2,3)} {{ {free_} }}',f'{t}if {ch("k",m)} {ch("==","<",">")} {ch(1,2,3)} {{ {use} }}']
+    for l in p.lines:
+        for l in l.split('\n'):
+            if not l.strip(): out.append(l); continue
+            t=re.match(r'\t*',l)[0]; closes=l.strip().startswith('}'); depth=len(t)
+            while pools and pools[-1][1]>depth: pools.pop()
+            while defers and (defers[-1]>depth or defers[-1]==depth and not closes): defers.pop()
+            in_defer=bool(defers) or 'defer' in l; names=[x for x,_ in pools]; before=out[-1].strip() if out else ''
+            is_place=l.strip() and not re.match(r'\s*(case|\}|else)',l) and not re.search(r'(^|\s)(break|continue|return|fallthrough)\b[^}]*$',before) and not re.match(r'(\w+: )?switch',before)
+            if is_place and not in_defer and p.fails and R.random()<.08: out.append(f'{t}({"k != "+str(R.randrange(6))}) or_return' if not is_enum else f'{t}(runtime.Allocator_Error.None if k != {R.randrange(6)} else .Out_Of_Memory) or_return')
+            if is_place and names and not in_defer and R.random()<.12: out+=scenario(t,R.choice(names))
+            if p.fails:
+                l=re.sub(r'\breturn(?=\s*(\}|;|$))','return '+success,l)
+                if not in_defer and is_enum and R.random()<.7: l=re.sub(r'(:= )(new\(\w+, a\)|make\([^;]*, a\))(?=;|$)',r'\1\2 or_return',l)
+                m=re.fullmatch(r'(\t*)if ([^{;]+) \{ return true \}',l)
+                if m and not in_defer and R.random()<.7: l=f'{t}(!({m[2]})) or_return'  # fails instead of a success
+            m=re.fullmatch(r'(\t*)if ([^{;]+) \{ (break|continue) \}(.*)',l)
+            if m and not in_defer and R.random()<.7: l=f'{t}(!({m[2]})) or_{m[3]}{m[4]}'
+            if names:
+                if R.random()<.4: l=re.sub(r'\bfree\((\w+), a\)',lambda m: f'free({one_of(m[1],R.choice(names+["nil"]))}, a)' if m[1] in names else m[0],l)
+                m=re.fullmatch(r'(\t*)([\w.\[\]^<>]+\.(?:next|other)) = ([^;{}]+)',l)
+                if m and R.random()<.4: l=f'{t}{m[2]} = {one_of(m[3],R.choice(names+["nil"]))}'
+                if R.random()<.3: l=re.sub(r'(?<=[(] )?\b(f\d+\()(\w+)(?=,)',lambda m: m[1]+one_of(m[2],R.choice(names)) if m[2] in names else m[0],l)
+            if R.random()<.5: l=re.sub(r'\[k\]',ch('[min(k, 1)]','[int(u8(k))]','[max(k, 1) - 1]'),l)
+            if R.random()<.5: l=re.sub(r'\b(\w+\.value)( != 1)',ch(r'I64(\1)\2',r'u8(\1)\2',r'min(\1, 5)\2',r'max(\1, 0)\2'),l)
+            i=0
+            while m:=re.search(r'(^\t*|[{;] |defer )(f(\d+)\()',l[i:]):
+                q=next((q for q in procs if q.i==int(m[3])),None); start=i+m.start(2); end=call_end(l,start)
+                if q and q.fails:
+                    if p.fails and is_enum==('Error' in q.fails) and not in_defer and R.random()<.6: l=l[:end]+' or_return'+l[end:]
+                    else: l=l[:start]+'_ = '+l[start:]; end+=4
+                i=end
+            out.append(l)
+            if m:=re.match(r'\t*if (\w+) == nil \{ return',l) or re.match(r'\t*\(!\((\w+) == nil\)\) or_(?:return|break)',l): m[1] in nodes and pools.append((m[1],depth))
+            elif m:=re.match(r'\t*(\w+) := new\(Node, a\) or_return',l): pools.append((m[1],depth))
+            if re.match(r'\t*defer .*\{$',l): defers.append(depth)
+            if names and not in_defer and re.match(r'\t*free\(',l) and R.random()<.3: out.append(f'{t}({one_of(R.choice(names),R.choice(names))}).value += 1')
+            if p.fails and p.fails!='bool' and pools and not in_defer and depth==1 and mode=='tiny' and p.kind=='C' and R.random()<.06: out.append(f'{t}defer if {"!ok" if not is_enum else "err != nil"} {{ free({pools[-1][0]}, a) }}')
+    if p.fails: out.append(f'\treturn {success}')
+    p.lines=out
 def src(p,run=False):
     ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params)
-    return f'f{p.i} :: proc({ps}k: int, a, b: Allocator){" -> "+TY[p.ret] if p.ret else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
+    return f'f{p.i} :: proc({ps}k: int, a, b: Allocator){" -> "+(TY[p.ret] if p.ret else p.fails) if p.ret or p.fails else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
 def render(s,run):
     if mode not in ('variables','fields','arrays'): return s
     s=re.sub(r'<@(\w+): (\S+?)>',r'\1_ := stack_new(\2); defer stack_free(\1_);' if run else '',s)
@@ -1036,13 +1125,14 @@ nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):
     old=list(procs); new=[]
     for _ in range(NP):
-        p={'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); new.append(p)
+        is_exit=opt.mode=='exits' and R.random()<.3
+        p=gen_exits(nxt) if is_exit else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
         t=src(p); where.append((line,line+t.count('\n'),p.i)); text+=t; line+=t.count('\n')
     open(W+'/v/a.odin','w').write(text)
-    open(W+'/v/a.proof','w').write(''.join(preds)+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+''.join(map(proof,procs)))
+    open(W+'/v/a.proof','w').write(''.join(preds)+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+''.join(map(proof,procs)))
     try: 
         pr=subprocess.Popen([prover,W+'/v'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True); out,err=pr.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
@@ -1064,8 +1154,8 @@ while st:
 if opt.stats:
     for k,v in sorted(msgs.items(),key=lambda x:-x[1])[:12]: print(v,k)
 RT=open(os.path.dirname(os.path.abspath(__file__))+'/runtime.odin.template').read()
-open(W+'/r/rt.odin','w').write(RT.replace('DRIVERS',', '.join(f'{{{i}, f{i}}}' for i in dr)))
-open(W+'/r/a.odin','w').write(HEAD+''.join(src(BY[i],True) for i in sorted(used)))
+open(W+'/r/rt.odin','w').write(RT.replace('DRIVERS',', '.join(f'{{{i}, d{i}}}' if BY[i].fails else f'{{{i}, f{i}}}' for i in dr)))
+open(W+'/r/a.odin','w').write(HEAD+''.join(src(BY[i],True) for i in sorted(used))+''.join(f'd{i} :: proc(k: int, a, b: Allocator) {{ _ = f{i}(k, a, b) }}\n' for i in dr if BY[i].fails))
 c=subprocess.run(['odin','build',W+'/r','-out:'+W+'/x','-o:none',*opt.build_flags.split()],capture_output=True,text=True)
 if c.returncode: print(seed,'BUILD FAILED',c.stderr[:800]); sys.exit(1)
 r=subprocess.run([W+'/x'],capture_output=True,text=True,timeout=600)

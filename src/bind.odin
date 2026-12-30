@@ -720,6 +720,29 @@ slice_literal :: proc(p: ^Program, arg: ^ast.Expr, param_type: string) -> ^ast.C
 	return literal if is_literal && literal.type == nil && kind == .Slice else nil
 }
 
+// Types of all values of the expression, a call can have several of them or none. It must be bound.
+value_types :: proc(procedure: ^Procedure, expr: ^ast.Expr) -> []string {
+	#partial switch e in ast.unparen_expr(expr).derived_expr {
+	case ^ast.Call_Expr:
+		call, is_call := procedure.calls[e]
+		if !is_call {
+			break
+		}
+		types := make([]string, len(call.callee.results))
+		for &type, i in types {
+			type = procedure.types[e] if i == 0 else call.callee.results[i].type
+		}
+		return types
+	case ^ast.Or_Return_Expr:
+		types := value_types(procedure, e.expr)
+		return types[:max(len(types) - 1, 0)]
+	case ^ast.Or_Branch_Expr:
+		types := value_types(procedure, e.expr)
+		return types[:max(len(types) - 1, 0)]
+	}
+	return slice.clone([]string{procedure.types[expr]})
+}
+
 // The type of an expression whose value is one of two operands.
 common_type :: proc(a, b: string) -> string {
 	if !strings.has_prefix(a, "untyped ") || b == "untyped nil" {
@@ -745,6 +768,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		procedure: ^Procedure,
 		proofs:    ^Proofs,
 		locals:    [dynamic]Variable,
+		in_header: bool, // of a loop or in `case`
 	}
 
 	reject :: proc(b: ^Binder, node: ^ast.Node, what: string) {
@@ -915,13 +939,23 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		i := 0
 		for expr in exprs {
 			bind_expr(b, expr, expected[i] if i < len(expected) else "")
-			i += 1
-			if call, is_call := ast.unparen_expr(expr).derived_expr.(^ast.Call_Expr); is_call && len(exprs) != len(expected) {
-				if call in b.procedure.calls {
-					i += len(b.procedure.calls[call].callee.results) - 1
-				}
-			}
+			i += 1 if len(exprs) == len(expected) else len(value_types(b.procedure, expr))
 		}
+	}
+
+	// Binds `or_return`, `or_break` or `or_continue`. The last value of `operand` decides, the others are the result.
+	bind_exit :: proc(b: ^Binder, expr, operand: ^ast.Expr) -> string {
+		type := bind_expr(b, operand)
+		if type == "" {
+			return ""
+		}
+		types := value_types(b.procedure, operand)
+		last_type := types[len(types) - 1] if len(types) > 0 else ""
+		if _, kind := resolve_type(b.p, last_type); kind != .Boolean && kind != .Enum && kind != .Pointer {
+			reject(b, expr, fmt.aprintf("deciding by a value of type `%s` isn't supported yet", last_type))
+			return ""
+		}
+		return type if len(types) > 1 else "()"
 	}
 
 	bind_expr_type :: proc(b: ^Binder, expr: ^ast.Expr, expected: string) -> string {
@@ -1267,6 +1301,17 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			right := bind_expr(b, e.y, expected if expected != "" else left)
 			return common_type(left, right) if condition != "" && left != "" && right != "" else ""
 
+		case ^ast.Or_Return_Expr:
+			return bind_exit(b, e, e.expr)
+
+		case ^ast.Or_Branch_Expr:
+			if b.in_header {
+				// The compiler jumps out of another loop than the one for which it checks it.
+				reject(b, e, "`or_break` or `or_continue` in a header of a loop or in `case` isn't supported yet")
+				return ""
+			}
+			return bind_exit(b, e, e.expr)
+
 		case ^ast.Type_Cast:
 			return bind_cast(b, e, e.expr, type_text(b, e.type), is_transmute = e.tok.kind == .Transmute)
 
@@ -1348,7 +1393,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return
 
 		case ^ast.Expr_Stmt:
-			if _, is_call := s.expr.derived_expr.(^ast.Call_Expr); is_call {
+			#partial switch _ in s.expr.derived_expr {
+			case ^ast.Call_Expr, ^ast.Or_Return_Expr, ^ast.Or_Branch_Expr:
 				bind_expr(b, s.expr)
 				return
 			}
@@ -1409,6 +1455,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			for clause_stmt in s.body.derived_stmt.(^ast.Block_Stmt).stmts {
 				clause := clause_stmt.derived_stmt.(^ast.Case_Clause)
+				b.in_header = true
 				for expr in clause.list {
 					if low, high, _, is_range := range_bounds(expr); is_range {
 						bind_expr(b, low, tag_type)
@@ -1420,6 +1467,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 						reject(b, expr, fmt.aprintf("`case` of type `%s` isn't supported yet", type))
 					}
 				}
+				b.in_header = false
 				visible_in_clause := len(b.locals)
 				for inner in clause.body {
 					bind_stmt(b, inner)
@@ -1430,12 +1478,14 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return
 
 		case ^ast.For_Stmt:
+			b.in_header = true
 			bind_stmt(b, s.init)
 			bind_loop(b, s, nil)
 			if s.cond != nil {
 				bind_expr(b, s.cond)
 			}
 			bind_stmt(b, s.post)
+			b.in_header = false
 			bind_stmt(b, s.body)
 			resize(&b.locals, visible)
 			return
@@ -1453,6 +1503,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				is_supported &&= is_ident
 			}
 			is_bound := false
+			b.in_header = true
 			if low, high, _, is_interval := range_bounds(s.expr); is_interval {
 				low_type, high_type := bind_expr(b, low), bind_expr(b, high)
 				is_bound = low_type != "" && high_type != ""
@@ -1473,6 +1524,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					}
 				}
 			}
+			b.in_header = false
 			if !is_supported {
 				reject(b, s, "only `for` through numbers, slices and arrays is supported yet")
 			} else if is_bound {

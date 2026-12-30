@@ -692,6 +692,10 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		results := eval_call(v, e) or_return
 		return results[0] if len(results) > 0 else Value{term = OPAQUE}, true
 
+	case ^ast.Or_Return_Expr, ^ast.Or_Branch_Expr:
+		values := eval_values(v, expr) or_return
+		return values[0] if len(values) > 0 else Value{term = OPAQUE}, true
+
 	case ^ast.Ternary_If_Expr:
 		selected := e.x if decide(v, (eval(v, e.cond) or_return).term) else e.y
 		return convert(v, eval(v, selected) or_return, v.procedure.types[selected], type), true
@@ -982,21 +986,61 @@ constant_value :: proc(v: ^Verifier, entity: int, type: string) -> Value {
 	return make_value(v, type)
 }
 
+// Returns all values of the expression, a call can have several of them or none. When `or_return` or a similar expression
+// leaves the statement, it sets `v.jump` and returns false.
+eval_values :: proc(v: ^Verifier, expr: ^ast.Expr) -> (values: []Value, ok: bool) {
+	operand: ^ast.Expr
+	flow: Flow
+	name := ""
+	#partial switch e in ast.unparen_expr(expr).derived_expr {
+	case ^ast.Call_Expr:
+		if e in v.procedure.calls {
+			return eval_call(v, e)
+		}
+	case ^ast.Or_Return_Expr:
+		operand, flow.kind, name = e.expr, .Return, e.token.text
+	case ^ast.Or_Branch_Expr:
+		operand, flow.kind, name = e.expr, .Break if e.token.kind == .Or_Break else .Continue, e.token.text
+		if e.label != nil {
+			flow.label = e.label.derived_expr.(^ast.Ident).name
+		}
+	}
+	if operand == nil {
+		return slice.clone([]Value{eval(v, expr) or_return}), true
+	}
+
+	values = eval_values(v, operand) or_return
+	types := value_types(v.procedure, operand)
+	last := len(values) - 1
+	_, kind := resolve_type(v.p, types[last])
+	if decide(v, values[last].term if kind == .Boolean else is_null(v, values[last].term)) {
+		return values[:last], true
+	}
+	trace(v, "`%s` leaves the statement", name)
+	v.pos = expr.pos
+	if flow.kind == .Return {
+		index := len(v.procedure.results) - 1
+		value := convert(v, values[last], types[last], v.procedure.results[index].type)
+		store_result(v, index, value)
+		flow.results = named_results(v)
+		flow.results[index] = value
+	}
+	v.jump = flow
+	return nil, false
+}
+
 // Results of calls are spread when there are fewer expressions than expected values.
 eval_list :: proc(v: ^Verifier, exprs: []^ast.Expr, expected: int) -> (values: []Value, types: []string, ok: bool) {
 	value_list: [dynamic]Value
 	type_list: [dynamic]string
 	for expr in exprs {
-		call, is_call := ast.unparen_expr(expr).derived_expr.(^ast.Call_Expr)
-		if !is_call || len(exprs) == expected {
+		if len(exprs) == expected {
 			append(&value_list, eval(v, expr) or_return)
 			append(&type_list, v.procedure.types[expr])
 			continue
 		}
-		append(&value_list, ..(eval_call(v, call) or_return))
-		for result, i in v.procedure.calls[call].callee.results {
-			append(&type_list, v.procedure.types[expr] if i == 0 else result.type)
-		}
+		append(&value_list, ..(eval_values(v, expr) or_return))
+		append(&type_list, ..value_types(v.procedure, expr))
 	}
 	return value_list[:], type_list[:], true
 }
@@ -1342,16 +1386,37 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 	return true
 }
 
+// Deferred statements can see the result, but they can't change what is returned.
+store_result :: proc(v: ^Verifier, index: int, value: Value) {
+	result := v.procedure.results[index]
+	if result.name == "" {
+		return
+	}
+	local := find_local(v, result.entity)
+	if chunk := find_variable(v, local); chunk >= 0 {
+		v.chunks[chunk].value = value
+		end_loans(v, v.chunks[chunk], fmt.aprintf("`%s` was changed", result.name))
+	} else if local.pointer == OPAQUE {
+		local.value = value
+	}
+}
+
 // Its variables stay in `v.locals` after `return`, there they are useful for messages.
 exec_block :: proc(v: ^Verifier, stmts: []^ast.Stmt, end: tokenizer.Pos) -> (flow: Flow, ok: bool) {
-	visible := len(v.locals)
+	visible, hidden := len(v.locals), len(v.hidden)
 	deferred: [dynamic]^ast.Stmt
 	for stmt in stmts {
 		if defer_stmt, is_defer := stmt.derived_stmt.(^ast.Defer_Stmt); is_defer {
 			append(&deferred, defer_stmt.stmt)
 			continue
 		}
-		flow = exec_stmt(v, stmt) or_return
+		flow, ok = exec_stmt(v, stmt)
+		if !ok {
+			flow = v.jump.? or_return
+			v.jump = nil
+			append(&v.chunks, ..v.hidden[hidden:]) // it could have been in a header of a loop
+			resize(&v.hidden, hidden)
+		}
 		if flow.kind != .Next {
 			break
 		}
@@ -1497,16 +1562,7 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		values, types := eval_list(v, s.results, len(v.procedure.results)) or_return
 		for &value, i in values {
 			value = convert(v, value, types[i], v.procedure.results[i].type)
-			// Deferred statements can see it, but they can't change what is returned.
-			if result := v.procedure.results[i]; result.name != "" {
-				local := find_local(v, result.entity)
-				if index := find_variable(v, local); index >= 0 {
-					v.chunks[index].value = value
-					end_loans(v, v.chunks[index], fmt.aprintf("`%s` was changed", result.name))
-				} else if local.pointer == OPAQUE {
-					local.value = value
-				}
-			}
+			store_result(v, i, value)
 		}
 		v.pos = s.pos
 		return {kind = .Return, results = values}, true
@@ -1865,7 +1921,7 @@ next_element :: proc(
 	// slice.
 	is_new := false
 	#partial switch _ in ast.unparen_expr(range.expr).derived_expr {
-	case ^ast.Call_Expr, ^ast.Slice_Expr, ^ast.Ternary_If_Expr:
+	case ^ast.Call_Expr, ^ast.Slice_Expr, ^ast.Ternary_If_Expr, ^ast.Or_Return_Expr:
 		is_new = true
 	}
 	if array.is_slice && !is_new {

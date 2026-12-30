@@ -132,6 +132,7 @@ State :: struct {
 	nesting:    int, // indentation of the trace
 	called:     ^Procedure, // the last one, for the trace
 	results:    []Value, // of `called`
+	jump:       Maybe(Flow), // `or_return` or a similar expression leaves the statement, `exec_block` continues from here
 }
 
 // An answer which the path depends on.

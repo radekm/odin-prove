@@ -1,0 +1,33 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc make_node:
+    ensures n == nil or (owns n from a and n.next == nil)
+
+proc make_two:
+    ensures list(result, a)
+
+proc find:
+    ensures live n from first
+    loop 1:
+        invariant live n from first
+
+proc unnamed:
+
+proc check:
+
+proc pointer:
+    ensures live return
+
+proc missing:
+    ensures live return
+
+proc pair:
+    ensures live x and live y
+
+proc spread:
+
+proc in_loops:
+
+proc header:
+    requires owns p from a

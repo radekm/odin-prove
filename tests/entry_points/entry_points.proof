@@ -1,0 +1,15 @@
+proc frame:
+    borrows arena(context.temp_allocator)
+
+proc work:
+    borrows arena(scratch)
+
+proc nothing:
+
+proc main:
+    loop 1:
+        invariant arena(context.temp_allocator)
+
+proc run_again:
+    requires arena(context.temp_allocator)
+    requires nil in context.allocator

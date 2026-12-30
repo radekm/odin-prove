@@ -681,6 +681,8 @@ the package changes. Otherwise iterate over a copy: `xs := p.xs`. A part as in
 In `for i in low ..< high` `low` is evaluated once and `high` before each iteration, after the invariants. So `high` can
 use only the same memory as the body. With `..=` it isn't evaluated again after the last iteration.
 
+`for x in next(&it)` calls a procedure before each iteration, see [iterators](#iterators).
+
 [Variables whose address is used](#addresses-of-variables) can be used in a loop without an invariant, unless invariants
 own them. Each iteration must keep their ownership. When the loop changes pointers in such a variable, invariants must
 say what is known about them, such as `invariant nodes(list.first, a)`. Without it the memory would be lost.
@@ -758,6 +760,86 @@ something happens to the borrowed memory. In the loop `first` itself can be used
 A nested loop can borrow only what the body of the outer loop can use. When the outer loop goes through the list with
 `live n from first`, `live m from first` or `live m from n` is enough in the inner one. When the outer loop doesn't go
 through the list, it needs the invariant `live first from first`.
+
+### Iterators
+
+A loop can go through results of a procedure whose last result is a boolean. With `next_char` which returns also `ok`,
+`count_chars` from [above](#live-values-behind-an-owned-pointer) can be written like this:
+
+```
+next_char :: proc(rest: ^string) -> (res: string, ok: bool) {
+	s := rest^
+	if len(s) == 0 {
+		return
+	}
+	rest^ = s[1:]
+	return s[:1], true
+}
+
+count_chars :: proc(s: string) -> int {
+	rest := s
+	count := 0
+	for c in next_char(&rest) {
+		if c != " " {
+			count += 1
+		}
+	}
+	return count
+}
+```
+
+```
+proc next_char:
+    borrows owns rest and live rest^
+    ensures live res from rest^
+
+proc count_chars:
+    loop 1:
+        invariant live rest from s
+```
+
+It's the same as `for` without a condition which starts with `c, ok := next_char(&rest)` and `if !ok { break }`:
+
+- The whole call including its arguments is evaluated before each iteration, after the invariants. So it can use only the
+  same memory as the body.
+- Variables of the loop are copies of the results, except for the last one. They know only what `ensures` says and
+  invariants can't mention them.
+- When the call returns `false`, the loop ends and the other results are lost. If one of them was an owned block, nobody can
+  free it anymore.
+
+An iteration can take over ownership and free the memory:
+
+```
+pop :: proc(list: ^List, a: Allocator) -> (n: ^Node, ok: bool) {
+	n = list.first
+	if n == nil {
+		return nil, false
+	}
+	list.first = n.next
+	return n, true
+}
+
+destroy_list :: proc(list: ^List, a: Allocator) {
+	for n in pop(list, a) {
+		free(n, a)
+	}
+}
+```
+
+```
+proc pop:
+    borrows owns list and nodes(list.first, a)
+    ensures n == nil or owns n from a
+
+proc destroy_list:
+    borrows owns list and nodes(list.first, a)
+    loop 1:
+        invariant owns list and nodes(list.first, a)
+```
+
+`for x in f()` where `f` returns a slice and a boolean goes through results of the calls, not through elements of the slice.
+It's true even with `#optional_ok`. When the last result is an error and `f` has `#optional_allocator_error`, `f` is called only
+once and the loop goes through the elements.
 
 ## Grammar
 

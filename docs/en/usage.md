@@ -195,8 +195,8 @@ result and the verifier doesn't allow reading it.
 
 - Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition
   or through numbers, slices and arrays: `for i in 0 ..< n`, `for x, i in xs`, `for &x in xs` (also with
-  `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, blocks and calls. Constants, types and nested procedures
-  can be declared too.
+  `#unroll`), or through [results of calls](proofs.md#iterators) `for x in next(&it)`, `break`, `continue`, `fallthrough`,
+  `return`, `defer`, blocks and calls. Constants, types and nested procedures can be declared too.
 - Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, `xs[i]`,
   `&xs[i]`, `xs[i:j]`, `len(xs)`, arithmetic, comparisons and calls. `xs` can also be a pointer to an array, a slice or a string.
   A slice literal can be only an argument of a call.

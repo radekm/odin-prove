@@ -855,6 +855,17 @@ value_types :: proc(procedure: ^Procedure, expr: ^ast.Expr) -> []string {
 	return slice.clone([]string{procedure.types[expr]})
 }
 
+// Whether `for x in expr` evaluates the expression before each iteration and the last value decides if there is one.
+// Otherwise it goes through its elements. The last value isn't always a boolean, when its type isn't known.
+is_iterator :: proc(p: ^Program, procedure: ^Procedure, expr: ^ast.Expr) -> bool {
+	types := value_types(procedure, expr)
+	if len(types) < 2 {
+		return false
+	}
+	_, kind := resolve_type(p, types[len(types) - 1])
+	return kind != .Enum // `#optional_allocator_error`, only the first value is used
+}
+
 // The type of an expression whose value is one of two operands.
 common_type :: proc(a, b: string) -> string {
 	if !strings.has_prefix(a, "untyped ") || b == "untyped nil" {
@@ -1636,7 +1647,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		case ^ast.Range_Stmt:
 			bind_loop(b, s, s.vals)
 			names := slice.clone(s.vals)
-			is_supported := s.init == nil && !s.reverse && len(names) < 3
+			is_supported := s.init == nil && !s.reverse
 			is_reference := false
 			for &name, i in names {
 				if unary, is_unary := name.derived_expr.(^ast.Unary_Expr); is_unary && i == 0 {
@@ -1646,6 +1657,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				is_supported &&= is_ident
 			}
 			is_bound := false
+			max_name_count := 2 // the third one is `lane` of `#unroll`
 			b.in_header = true
 			if low, high, _, is_interval := range_bounds(s.expr); is_interval {
 				low_type, high_type := bind_expr(b, low), bind_expr(b, high)
@@ -1658,11 +1670,22 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				type := bind_expr(b, s.expr)
 				is_bound = type != "" && check_array_operand(b, s.expr)
 				_, kind := resolve_type(b.p, type)
-				array := array_type(b.p, type)
-				is_supported &&= !is_bound || kind == .Slice || array != ""
-				if element := element_type(b.p, array if array != "" else type); is_bound && is_supported && is_qualified(element) {
-					reject(b, s, fmt.aprintf("type `%s` can't be told apart from another one with the same name", element))
-					is_bound = false
+				types: []string // of variables
+				if is_bound && is_iterator(b.p, b.procedure, s.expr) {
+					types = value_types(b.procedure, s.expr)
+					max_name_count = len(types) - 1
+					_, condition_kind := resolve_type(b.p, types[max_name_count])
+					is_supported &&= condition_kind == .Boolean
+				} else {
+					array := array_type(b.p, type)
+					is_supported &&= !is_bound || kind == .Slice || array != ""
+					types = slice.clone([]string{element_type(b.p, array if array != "" else type)})
+				}
+				for variable_type in types {
+					if is_bound && is_supported && is_qualified(variable_type) {
+						reject(b, s, fmt.aprintf("type `%s` can't be told apart from another one with the same name", variable_type))
+						is_bound = false
+					}
 				}
 				if is_reference && is_supported && is_bound {
 					is_bound = bind_elements(b, s, type) != ""
@@ -1672,8 +1695,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 			}
 			b.in_header = false
-			if !is_supported {
-				reject(b, s, "only `for` through numbers, slices and arrays is supported yet")
+			if !is_supported || is_bound && len(names) > max_name_count {
+				reject(b, s, "only `for` through numbers, slices, arrays and iterators is supported yet")
 			} else if is_bound {
 				add_locals(b, names)
 				index := range_variable(b.p, b.procedure.file, names[0]) if is_reference else -1

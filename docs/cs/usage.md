@@ -190,8 +190,8 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
 
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo
   přes čísla, řezy a pole: `for i in 0 ..< n`, `for x, i in xs`, `for &x in xs`
-  (i s `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde i konstanty, typy
-  a vnořené procedury.
+  (i s `#unroll`), nebo přes [výsledky volání](proofs.md#iterátory) `for x in next(&it)`, `break`, `continue`,
+  `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde i konstanty, typy a vnořené procedury.
 - Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, `xs[i]`, `&xs[i]`,
   `xs[i:j]`, `len(xs)`, aritmetika, porovnání a volání. `xs` může být i ukazatel na pole, řez nebo řetězec. Literál řezu
   smí být jen argumentem volání.

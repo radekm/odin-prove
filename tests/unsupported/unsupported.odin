@@ -79,10 +79,10 @@ control_flow :: proc(x: int, xs: []int, u: union {int}, pair: Pair) {
 	}
 	when ODIN_DEBUG { // ERROR: statement isn't supported yet
 	}
-	#reverse for y in xs { // ERROR: only `for` through numbers, slices and arrays is supported yet
+	#reverse for y in xs { // ERROR: only `for` through numbers, slices, arrays and iterators is supported yet
 		_ = y
 	}
-	for c in "text" { // ERROR: only `for` through numbers, slices and arrays is supported yet
+	for c in "text" { // ERROR: only `for` through numbers, slices, arrays and iterators is supported yet
 		_ = c
 	}
 	empty: []Empty
@@ -169,7 +169,7 @@ variadic :: proc(xs: ..int) { // ERROR: parameter isn't supported yet
 }
 
 lanes :: proc(xs: [4]int) {
-	#unroll(4) for x, i, lane in xs { // ERROR: only `for` through numbers, slices and arrays is supported yet
+	#unroll(4) for x, i, lane in xs { // ERROR: only `for` through numbers, slices, arrays and iterators is supported yet
 		_, _, _ = x, i, lane
 	}
 }

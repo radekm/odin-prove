@@ -138,14 +138,11 @@ no_allocator :: proc() {
 calls :: proc(f: proc(), a: Allocator, s: string) {
 	f() // ERROR: call isn't supported yet
 	x_is_used(1) // ERROR: `x_is_used` has no contract
-	n := new(Node) // ERROR: argument `allocator` must be passed explicitly
 	xs := make([dynamic]int, 3, a) // ERROR: has no contract
 	maps := make([]map[int]int, 3, a) // ERROR: allocating this type isn't supported yet
 	empty := make([]Empty, 3, a) // ERROR: elements with type `Empty` aren't supported yet
-	ys := make([]int, 3) // ERROR: argument `allocator` must be passed explicitly
 	t := strings.to_upper(s, a) // ERROR: `strings.to_upper` has no contract
-	_ = strings.clone(s) // ERROR: argument `allocator` must be passed explicitly // UNPROVED: `strings.clone` is trusted
-	_, _, _, _, _, _ = n, xs, t, maps, empty, ys
+	_, _, _, _ = xs, t, maps, empty
 }
 
 generic :: proc(x: $T) -> T { // ERROR: generic procedures aren't supported yet

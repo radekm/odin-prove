@@ -96,6 +96,12 @@ trace_state :: proc(v: ^Verifier) {
 			append(&facts, term_text(v, fact))
 		}
 	}
+	changed: [dynamic]string
+	for value, i in v.contexts {
+		if value.term != v.params[len(v.params) - len(v.contexts) + i].term {
+			append(&changed, fmt.aprintf("%s = %s", CONTEXT_PARAMS[i], describe_term(v, value.term)))
+		}
+	}
 	if len(owned) == 0 {
 		append(&owned, "nothing")
 	}
@@ -108,6 +114,7 @@ trace_state :: proc(v: ^Verifier) {
 			{"shared", shared[:]},
 			{"borrowed", borrowed[:]},
 			{"values", values[:]},
+			{"changed", changed[:]},
 			{"facts", facts[:]},
 		}) {
 		if len(group.texts) > 0 {
@@ -160,6 +167,11 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 	names[v.live] = {"live", true}
 	names[v.stack] = {"stack", true}
 	names[v.forever] = {"forever", true}
+	for param, i in v.procedure.params {
+		if is_context(param) && i < len(v.params) {
+			names[v.params[i].term] = {param.name, true}
+		}
+	}
 	for global in v.globals {
 		names[global.pointer] = {strings.concatenate({"&", v.p.semantics.entities[global.entity].name}), true}
 	}

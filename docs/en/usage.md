@@ -148,6 +148,8 @@ Each statement is preceded by what is known there:
 - `shared`: memory which is `in` some allocator or `live`.
 - `borrowed`: pointers to memory which is reachable from something else.
 - `values`: variables and fields of owned memory with the same value as something else.
+- `changed`: allocators from `context` which were changed. Elsewhere in the trace and in messages `context.allocator` means
+  the original one.
 - `facts`: conditions which hold on this path.
 
 Then it says what the statement does: `+` is obtained, `-` is lost (with the reason), `unfold` replaces a predicate by
@@ -216,9 +218,14 @@ result and the verifier doesn't allow reading it.
 - `min` and `max` of numbers and enumerations, also `max(u8)`.
 - Global variables of the checked package whose values contain neither `cast`, `auto_cast` nor calls, except for
   conversions such as `u8(5)`, `len`, `min` and `max`. After `cast` a pointer could refer to memory of another type.
-- Allocators must be passed explicitly: `new(T, a)`, `make([]T, n, a)` and `delete(xs, a)`, not `new(T)`.
+- `context.allocator` and `context.temp_allocator`, see [proofs](proofs.md#allocators-from-context). They can be changed only
+  by a separate statement in a block, such as `context.allocator = a`. Due to bugs in the compiler it can't be done
+  - in `defer`: code after a conditional `return` could then use a wrong allocator
+    ([#8218](https://github.com/odin-lang/Odin/issues/8218)),
+  - for the second time in the same block when there is a `defer` between the changes: the deferred statement could use the new
+    allocator instead of the old one ([#9021](https://github.com/odin-lang/Odin/issues/9021)).
 - Default values of parameters and results: numbers, booleans, enumerations, strings, `nil`, `{}`, `#caller_location`,
-  `#caller_expression` and constants. An argument with another default value, for example a
+  `#caller_expression`, constants and both allocators from `context`. An argument with another default value, for example a
   global variable with a pointer, must be passed explicitly. In library procedures only values written directly in the
   declaration are known, not constants.
 - A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
@@ -255,7 +262,8 @@ result and the verifier doesn't allow reading it.
 - Borrowing from a slice literal, such as `find_name({"a", "b"})` with `ensures live return`.
 - Passing an owned slice or array as a live parameter or making it `in a`, when nothing is known about its
   [elements](proofs.md#pointers-in-elements) and they can contain pointers.
-- Allocators which aren't parameters of the procedure and whose `arena` isn't owned.
+- Allocators which aren't parameters of the procedure or from its `context`, when their `arena` isn't owned either.
+- Other fields of `context` and assigning the whole `context`.
 - Contracts which can hold only after more than 16 predicates are unfolded, see
   [contradictory assumptions](proofs.md#contradictory-assumptions).
 - Procedures with more than 10,000 paths. Each `if` which can't be decided may double their number, a `switch`

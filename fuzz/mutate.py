@@ -9,8 +9,8 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect` and `behind` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`,
-# `exits`, `indirect` and `live`
+# `indirect`, `behind` and `context` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`,
+# `literals`, `exits`, `indirect`, `live` and `context`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -70,8 +70,8 @@ M={
 'varsglobaladdress':('bind','					if n.op.kind == .And {\n						add_place','					if false {\n						add_place'),
 'varsslice':('verify',' || slice.contains(v.procedure.pointed[:], entity)\n		if is_in_memory','\n		if is_in_memory'),
 'varsdeferorder':('verify','	#reverse for stmt in deferred {','	for stmt in deferred {'),
-'varsdeferreturn':('verify','		exec_stmt(v, stmt) or_return // it','		if flow.kind == .Return {\n			break\n		}\n		exec_stmt(v, stmt) or_return // it'),
-'varsdeferjump':('verify','		exec_stmt(v, stmt) or_return // it','		if flow.kind != .Return && flow.kind != .Next {\n			break\n		}\n		exec_stmt(v, stmt) or_return // it'),
+'varsdeferreturn':('verify','		exec_stmt(v, stmt.stmt) or_return // it','		if flow.kind == .Return {\n			break\n		}\n		exec_stmt(v, stmt.stmt) or_return // it'),
+'varsdeferjump':('verify','		exec_stmt(v, stmt.stmt) or_return // it','		if flow.kind != .Return && flow.kind != .Next {\n			break\n		}\n		exec_stmt(v, stmt.stmt) or_return // it'),
 'varsfallthrough':('verify','			if flow.kind != .Fallthrough {\n				break\n			}\n','			if true {\n				break\n			}\n'),
 'varsrangeend':('verify','.Lt_Eq if includes_high else .Lt, tag','.Lt_Eq, tag'),
 'varsrangefull':('verify','.Lt_Eq if includes_high else .Lt, tag','.Lt, tag'),
@@ -172,6 +172,19 @@ M={
 'defaultnumber':('bind','	return .Unknown if is_plain(p, variable.type) else','	return .Zero if is_plain(p, variable.type) else'),
 'defaultpointer':('bind','	return .Unknown if is_plain(p, variable.type) else .Unsupported, -1','	return .Unknown, -1'),
 'defaultliteral':('verify','convert(v, {term = make_integer(v.solver, number)}, "untyped integer", variable.type)','make_value(v, variable.type, is_zero = true)'),
+'contextother':('verify','			args[i] = v.contexts[index] if','			args[i] = v.contexts[0 * index] if'),
+'contextoriginal':('verify','			args[i] = v.contexts[index] if index < len(v.contexts)','			args[i] = v.params[len(v.params) - 2 + index] if index < len(v.contexts)'),
+'contextblock':('verify','	v.contexts = contexts // changes','	_ = contexts // changes'),
+'contextdefer':('verify','		v.contexts = stmt.contexts\n',''),
+'contextagain':('bind','				is_deferred = is_changed\n','				is_deferred = false && is_changed\n'),
+'contextdeferred':('bind','		can_change_context := b.in_block && !b.in_defer\n','		can_change_context := b.in_block\n'),
+'contextloop':('verify','	copy(params[len(params) - len(v.contexts):], v.contexts)\n',''),
+'contextsame':('heap','	return is_arena_required\n','	return false && is_arena_required\n'),
+'contextmissing':('verify','				if len(v.missing) > 0 {\n','				if false {\n'),
+'contextpredicate':('heap','					append(&v.missing, arg.term)\n',''),
+'contextafter':('verify','			   can_be_arena(call.callee, i) != is_before {','			   can_be_arena(call.callee, i) != is_before || is_context(param) && !is_before {'),
+'contextbefore':('verify','		check_allocators(v, expr, call, args, is_before = true) or_return\n',''),
+'contextconvention':('bind','	if procedure.builtin == .None && strings.has_prefix(p.semantics.types[e.type], "proc(") {','	if procedure.builtin == .None {'),
 'allocname':('main','''p.types["Allocator"] = "" if "Allocator" in p.types else ALLOCATOR_DEFINITION''','''p.types["Allocator"] = p.types["Allocator"] or_else ALLOCATOR_DEFINITION'''),
 'foreignname':('main','	find_ambiguous_types(p)\n',''),
 'librarytrusted':('bind','if !proof.trusted || len(proof.loops) > 0 {','if len(proof.loops) > 0 {'),
@@ -191,7 +204,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

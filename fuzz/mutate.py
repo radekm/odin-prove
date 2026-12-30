@@ -9,8 +9,8 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind` and `context` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`,
-# `literals`, `exits`, `indirect`, `live` and `context`
+# `indirect`, `behind`, `context` and `next` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
+# `arrays`, `literals`, `exits`, `indirect`, `live`, `context` and `iterators`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -188,7 +188,7 @@ M={
 'allocname':('main','''p.types["Allocator"] = "" if "Allocator" in p.types else ALLOCATOR_DEFINITION''','''p.types["Allocator"] = p.types["Allocator"] or_else ALLOCATOR_DEFINITION'''),
 'foreignname':('types','				p.types[name] = "" // it can also be a keyword\n','				_ = is_wrong\n'),
 'foreignqualified':('bind','		if is_qualified(type) {\n','		if false && is_qualified(type) {\n'),
-'foreignrange':('bind','is_bound && is_supported && is_qualified(element) {','false && is_qualified(element) {'),
+'foreignrange':('bind','is_bound && is_supported && is_qualified(variable_type) {','false && is_qualified(variable_type) {'),
 'foreignclash':('types','for i := 1; (name in p.types) || ','for i := 1; '),
 'foreigntarget':('types',' && ident.name not_in declarations\n','\n'),
 'foreignunion':('types',' || type.is_raw_union || ',' || '),
@@ -196,6 +196,12 @@ M={
 'severalvalues':('bind','				if arg == nil || len(value_types(b.procedure, arg)) < 2 {\n','				if true || len(value_types(b.procedure, arg)) < 2 {\n'),
 'librarytrusted':('bind','if !proof.trusted || len(proof.loops) > 0 {','if len(proof.loops) > 0 {'),
 'librarypredicate':('bind','				clear(&proofs.predicates)\n',''),
+'nextwalk':('verify','	if iterator != nil {\n		ast.walk(','	if false {\n		ast.walk('),
+'nextend':('verify','		is_entered = decide(v, values[len(values) - 1].term)\n','		_ = values\n'),
+'nextbody':('verify','		is_entered = decide(v, values[len(values) - 1].term)\n','		is_entered = false\n'),
+'nextvalue':('verify','convert(v, values[i], types[i], type))\n','make_value(v, type, is_zero = true))\n'),
+'nextelements':('bind','	return kind != .Enum // `#opt','	_, first_kind := resolve_type(p, types[0])\n	return kind != .Enum && first_kind != .Slice // `#opt'),
+'nextallocator':('bind','	return kind != .Enum // `#opt','	return kind != .Unknown // `#opt'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -211,7 +217,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

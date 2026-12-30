@@ -8,8 +8,8 @@ With `-tests` it runs only the tests, which is much faster.
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array` and `struct` use the
-# modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays` and `literals`
+# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct` and `exit` use
+# the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals` and `exits`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -58,8 +58,8 @@ M={
 'varscond':('verify','	if cond != nil {\n		ast.walk(','	if false {\n		ast.walk('),
 'varskept':('verify','				if !is_kept {\n','				if false && !is_kept {\n'),
 'varsnumbers':('verify','		block.value = forget_numbers(v, block.value, type)\n		append','		append'),
-'varsresult':('verify','					v.chunks[index].value = value\n','					_ = value\n'),
-'varsresultlocal':('verify','				} else if local.pointer == OPAQUE {\n					local.value = value\n','				} else if local.pointer == OPAQUE {\n					_ = local\n'),
+'varsresult':('verify','		v.chunks[chunk].value = value\n','		_ = value\n'),
+'varsresultlocal':('verify','	} else if local.pointer == OPAQUE {\n		local.value = value\n','	} else if local.pointer == OPAQUE {\n		_ = local\n'),
 'varsglobalstore':('heap','	if inner == outer || inner == v.static {','	if inner == outer || inner == v.static || outer == v.forever && is_region(v, inner) {'),
 'varsglobalowned':('heap','		if !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only','		if allocator != v.forever && !proves(v, make_equal(v.solver, block.allocator, allocator)) {\n			fail(v, pos, "%s, but `%s` isn\'t proved, only'),
 'varsglobalin':('heap','	if inner == outer || inner == v.static {','	if inner == outer || inner == v.static || inner == v.forever {'),
@@ -135,6 +135,23 @@ M={
 'structorder':('verify','		for elem, i in e.elems { //','		#reverse for elem, i in e.elems { //'),
 'structlarge':('verify','		value = make_value(v, type, is_zero = true)\n		for elem, i in e.elems','		value = make_value(v, type, is_zero = true)\n		for &field in value.fields {\n			field.term = make_integer(s, 0) if field.term == OPAQUE && len(field.fields) == 0 else field.term\n		}\n		for elem, i in e.elems'),
 'structargument':('bind','	return literal if is_literal && literal.type == nil && kind == .Slice else nil','	return literal if is_literal && kind != .Unknown else nil'),
+'exitcast':('verify','	if is_from_known && is_to_known && to_low <= from_low && from_high <= to_high {','	if is_from_known && is_to_known {'),
+'exitword':('verify','integer_range(v.p, to, word_bits = 32)','integer_range(v.p, to, word_bits = 64)'),
+'exitfloat':('verify','info.sort == .Int && !is_float(v.p, from) {','info.sort == .Int {'),
+'exitminmax':('verify','make_not(s, make_less(s, other, selected) if is_min else make_less(s, selected, other))','make_not(s, make_less(s, other, selected))'),
+'exitequal':('verify','		assume(v, make_or(s, make_equal(s, selected, result.term), make_equal(s, selected, value.term)))\n','		assume(v, make_equal(s, selected, result.term))\n'),
+'exitlimits':('verify',' || low != low_64 && is_min || high != high_64 && !is_min {',' {\n			_, _ = low_64, high_64'),
+'exitnegative':('verify','make_integer(s, -s.terms[value.term].value)','make_integer(s, s.terms[value.term].value)'),
+'exitglobal':('main','case ^ast.Type_Cast, ^ast.Auto_Cast: //','case ^ast.Or_Else_Expr: //'),
+'exitselected':('verify','		selected := e.x if decide(v, (eval(v, e.cond) or_return).term) else e.y\n','		selected := e.y if decide(v, (eval(v, e.cond) or_return).term) else e.x\n'),
+'exitelements':('bind','			case ^ast.Ternary_If_Expr:\n				reject(b, expr, "elements of a conditional expression aren\'t supported yet")\n				return false\n',''),
+'exitheader':('bind','			if b.in_header {','			if false {'),
+'exithidden':('verify','			append(&v.chunks, ..v.hidden[hidden:]) // it could','			_ = 0 // it could'),
+'exitstored':('verify','		store_result(v, index, value)\n		flow','		flow'),
+'exitresult':('verify','		flow.results[index] = value\n',''),
+'exitcondition':('verify','v, values[last].term if kind == .Boolean else is_null(','v, values[last].term if kind == .Boolean else make_not(v.solver, FALSE) if kind == .Pointer else is_null('),
+'exitkind':('verify','.Break if e.token.kind == .Or_Break else .Continue, e','.Break, e'),
+'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
 for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
@@ -149,7 +166,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

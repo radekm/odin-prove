@@ -56,6 +56,11 @@ stack_new :: proc($T: typeid) -> ^T {
 	fail_at = saved
 	return p
 }
+// The value of `&T{...}` is stored to a block from `stack_new`.
+stack_set :: proc(p: ^$T, value: T) -> ^T {
+	p^ = value
+	return p
+}
 stack_free :: proc(p: rawptr) {
 	free(p, Allocator{page_allocator, rawptr(uintptr(3))})
 }

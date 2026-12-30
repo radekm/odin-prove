@@ -24,8 +24,10 @@ proc list_destroy:
   proměnné `in a` není.
 - `live p from x`: `p` je `nil`, prázdný řetězec, neměnná statická data, nebo ukazuje do paměti dosažitelné
   z [živého parametru](#živé-parametry) `x`, kterou volající drží živou po celé volání. Bez `from` je z kteréhokoliv
-  živého parametru. Smí být jen v `ensures` a v invariantech, viz [níže](#vrácení-ukazatele-ze-živého-parametru).
-  V invariantu smí být `x` i vlastněné, viz [níže](#vlastněná-paměť-v-cyklu).
+  živého parametru, viz [níže](#vrácení-ukazatele-ze-živého-parametru). V invariantu smí být `x` i vlastněné, viz
+  [níže](#vlastněná-paměť-v-cyklu). V `requires` a `borrows` se píše bez `from` a jen o hodnotě za vlastněným ukazatelem,
+  například `live p^`, viz [níže](#živé-hodnoty-za-vlastněným-ukazatelem). `p` smí být i struktura nebo pole, pak to platí
+  pro všechny ukazatele v nich.
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání, viz [níže](#or).
@@ -50,8 +52,8 @@ Týká se to jen `owns`, `arena` a predikátů, které je obsahují. `in`, `live
 - `owns p from a and owns p from a`: neplatí nikdy.
 - `arena(a) and arena(b)`: `a` a `b` jsou různé arény.
 
-Několik `requires` jedné procedury znamená totéž jako jedno s `and`. Stejně je to s několika `ensures` a s několika
-invarianty jednoho cyklu.
+Několik `requires` a `borrows` jedné procedury znamená totéž jako jedno s `and`, záleží tedy i na jejich pořadí. Stejně je
+to s několika `ensures` a s několika invarianty jednoho cyklu.
 
 ### `or`
 
@@ -217,6 +219,95 @@ if found != nil {
 ```
 
 V cyklu jde vypůjčený ukazatel používat i bez invariantu, pokud invarianty nevlastní paměť, ze které je vypůjčený.
+
+### Živé hodnoty za vlastněným ukazatelem
+
+Některé procedury vrátí kus textu a proměnnou volajícího posunou na zbytek. V `core:text/match` tak funguje `gmatch`,
+zjednodušeně:
+
+```
+next_char :: proc(rest: ^string) -> string {
+	s := rest^
+	if len(s) == 0 {
+		return ""
+	}
+	rest^ = s[1:]
+	return s[:1]
+}
+
+count_chars :: proc(s: string) -> int {
+	rest := s
+	count := 0
+	for len(rest) > 0 {
+		c := next_char(&rest)
+		if c != " " {
+			count += 1
+		}
+	}
+	return count
+}
+```
+
+```
+proc next_char:
+    borrows owns rest and live rest^
+    ensures live return from rest^
+
+proc count_chars:
+    loop 1:
+        invariant live rest from s
+```
+
+`live rest^` v `borrows` říká, že text, na který `rest^` ukazuje, drží volající živý po celé volání. `next_char` tedy
+vlastní jen proměnnou s řetězcem, ne samotný text: `rest^` smí přepsat, ale text nesmí uvolnit. Bez tohoto tvrzení by
+kontrakt napsat nešel:
+
+- Bez `owns rest` je `rest` [živý parametr](#živé-parametry), takže přes něj nejde uložit řetězec.
+- S pouhým `borrows owns rest` se neví, jestli je text živý. `next_char` by ho nemohla číst a `count_chars` by nemohl
+  použít `c` ani `rest`.
+- `rest^ in a` potřebuje alokátor, který procedura nemá, a text ani nemusí být z arény.
+
+Samo od sebe to pro vše za `owns` platit nemůže. Procedura, která uvolní seznam a má `ensures owns list`, nechá
+v `list.first` ukazatel na uvolněnou paměť.
+
+- `requires live p^`: paměť, na kterou ukazují ukazatele v `p^`, a vše, co je z ní dosažitelné, je živé po celé volání.
+  Platí pro ni totéž co pro živý parametr, procedura ji nesmí uvolnit ani do ní uložit ukazatel.
+- `borrows live p^`: navíc při návratu ukazují ukazatele v `p^` do stejné paměti jako při volání, nebo jsou `nil` či
+  statické. Po pouhém `requires` volající o nových ukazatelích neví nic.
+- `from rest^` v `ensures` a invariantech znamená vždy hodnotu při volání, i když ji procedura mezitím přepsala.
+- `owns p` musí předcházet, protože tvrzení čte `p^`. Do predikátu `live` napsat nejde.
+
+Volající o výsledku i o novém `rest^` ví totéž, jako kdyby je procedura vrátila ze živého parametru: jsou vypůjčené
+z paměti, na kterou `rest^` ukazoval při volání. Pojistí to i proti tomuto:
+
+```
+bad_count :: proc(s: string, a: Allocator) {
+	rest := s
+	c := next_char(&rest)
+	delete(s, a)
+	if c == "x" { // chyba, `c` je část `s`
+		return
+	}
+}
+```
+
+```
+proc bad_count:
+    requires owns s from a
+```
+
+U struktury mluví `live matcher^` o všech polích najednou, ale nerozlišuje je. Když se kterákoliv část té paměti ztratí,
+nejde použít výsledek ani žádné z polí. Procedura naopak smí ukazatele mezi poli přesouvat. Když je potřeba pole rozlišit,
+píše se každé zvlášť:
+
+```
+proc next_match:
+    borrows owns matcher and live matcher.text and live matcher.pattern
+    ensures live return from matcher.text
+```
+
+Cyklus, který `next_char` volá na proměnnou z parametru, potřebuje v invariantu obojí: `owns rest and live rest^`.
+S více živými parametry je přesnější `live rest^ from rest^`.
 
 ### Rozporné předpoklady
 
@@ -538,7 +629,8 @@ a ukládat čísla, ale ne ukazatele, a nejde ho uvolnit. Použít ho jde i za c
 nestane. V cyklu jde stejně používat i samotný `first`.
 
 - Za `from` může být parametr, výsledek, lokální proměnná, nebo jejich pole. Nesmí se číst přes ukazatel: pro
-  `list: ^List` se místo `live n from list.first` píše `live n from list`.
+  `list: ^List` se místo `live n from list.first` píše `live n from list`. Výjimkou jsou hodnoty, které jsou
+  [živé podle kontraktu](#živé-hodnoty-za-vlastněným-ukazatelem).
 - Myslí se hodnota, kterou měla proměnná před cyklem, i když ji cyklus změní. Parametr má vždy svou původní hodnotu.
 - Vše, co je z `first` dosažitelné, musí být před cyklem živé. Predikát proto musí mluvit o všech ukazatelích ve své
   paměti, stejně jako když se `first` předává jako [živý parametr](#živé-parametry).

@@ -199,12 +199,27 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 
 	case .Owns, .In, .Live:
-		if assertion.kind == .Live && !names.has_results {
-			report(p, .Error, assertion.pos, "`live` can be used only in `ensures` and invariants")
+		if assertion.kind == .Live && names.predicate != nil {
+			report(p, .Error, assertion.pos, "`live` can't be used in predicates")
 			return
+		}
+		if assertion.kind == .Live && !names.has_results {
+			if len(values) > 1 {
+				report(p, .Error, values[1].pos, "`from` can't be used here, the caller chooses the memory")
+				return
+			}
+			if !slice.contains(full_steps(p, values[0]), "^") {
+				report(p, .Error, values[0].pos, "`live` is needed here only for values behind pointers from `owns`, like `live p^`")
+				return
+			}
 		}
 		#partial switch path_kind(p, values[0]) {
 		case .Pointer, .Slice, .String:
+		case .Struct, .Array:
+			if assertion.kind != .Live || is_plain(p, path_type(values[0])) {
+				report(p, .Error, values[0].pos, "expected a pointer, a slice or a string, found type `%s`", path_type(values[0]))
+				return
+			}
 		case .Nil:
 			if assertion.kind == .Owns {
 				report(p, .Error, values[0].pos, "`nil` can't be owned")
@@ -352,7 +367,7 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 	return
 }
 
-// Checks `x` in all `live p from x`. In contracts it must be a live parameter, invariants can borrow from any variable. It
+// Checks `x` in all `live p from x`. In contracts it must be a `Live_Place`, invariants can borrow from any variable. It
 // must be called after all contracts are bound.
 check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion, in_loop := false) -> (ok: bool) {
 	ok = true
@@ -361,6 +376,11 @@ check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Asser
 	}
 	if assertion.kind == .Live && len(assertion.values) > 1 {
 		source := assertion.values[1]
+		for place in live_places(p, procedure) {
+			if is_place_in(p, place, source) {
+				return
+			}
+		}
 		if in_loop {
 			for type in source.types[:len(source.steps)] {
 				if pointed_type(p, type) != "" {
@@ -377,12 +397,9 @@ check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Asser
 			}
 			return
 		}
-		for place in live_places(p, procedure) {
-			if is_place_in(place, source) {
-				return
-			}
-		}
-		report(p, .Error, source.pos, "`%s` isn't a live parameter of `%s` or its field", path_text(source), procedure.name)
+		report(p, .Error, source.pos,
+		       "`%s` isn't a live parameter of `%s`, its field, or a value from `live` in `requires` or `borrows`",
+		       path_text(source), procedure.name)
 		return false
 	}
 	return

@@ -935,10 +935,28 @@ read_fields :: proc(v: ^Verifier, value: Value, fields: []Place_Field, type: str
 		return values[0]
 	}
 	result := make_value(v, type) // the type of the field could be unknown
-	if is_element && !is_plain(v.p, type) {
+	share :: proc(v: ^Verifier, result: Value, values: []Value, type: string, pos: tokenizer.Pos) {
+		if is_plain(v.p, type) {
+			return
+		}
+		if _, kind := resolve_type(v.p, type); kind == .Struct {
+			for field, i in struct_fields(v.p, type) {
+				inner := make([]Value, len(values))
+				for value, j in values {
+					inner[j] = value.fields[i] if i < len(value.fields) else {term = OPAQUE}
+				}
+				if i < len(result.fields) {
+					share(v, result.fields[i], inner, field.type, pos)
+				}
+			}
+			return
+		}
 		if region, is_known := shared_region(v, values, type); is_known {
 			add_shared(v, result, type, region, pos)
 		}
+	}
+	if is_element {
+		share(v, result, values, type, pos)
 	}
 	return result
 }

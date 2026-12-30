@@ -86,3 +86,6 @@ proc owned_elements:
 proc unrolled:
 
 proc only_indices:
+
+proc copied_elements:
+    ensures live return from name

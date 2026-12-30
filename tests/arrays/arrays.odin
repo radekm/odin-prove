@@ -387,3 +387,18 @@ only_indices :: proc(xs: [4]string) -> (total: int) {
 }
 
 total_names: [2]string
+
+// Nothing is known about the owned nodes when they are read, but the names are still live.
+copied_elements :: proc(name: string, a: Allocator) -> string {
+	nodes: [2]Node
+	next := new(Node, a)
+	nodes[1] = {name = name, next = next}
+	for n in nodes {
+		if n.name == "x" {
+			break
+		}
+	}
+	free(next, a)
+	n := nodes[0]
+	return n.name
+}

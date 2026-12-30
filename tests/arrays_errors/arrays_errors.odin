@@ -315,3 +315,14 @@ part_of_nil :: proc(xs: ^[4]int) -> bool {
 	}
 	return false
 }
+
+copied_element :: proc(name: string, a: Allocator) {
+	nodes: [2]Node
+	next := new(Node, a)
+	nodes[1].next = next
+	n := nodes[1]
+	free(next, a)
+	if n.next != nil {
+		n.next.value = 1 // ERROR: `n.next.value` isn't proved to be in live memory
+	}
+}

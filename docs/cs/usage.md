@@ -199,6 +199,7 @@ Výpis nemění výsledek ani dotazy.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `make`
   a `delete` pro řezy a řetězce, `strings.clone` a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.
 - Typy se exportují bez jména balíčku. Když mají dva různé typy stejné jméno, použití jejich polí se odmítne.
+  Vlastní typ jménem `Allocator` nebo `Allocator_Error` proto nejde použít, ani když program ten z `runtime` nejmenuje.
 
 ## Co se zatím neověřuje
 

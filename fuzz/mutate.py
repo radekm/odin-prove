@@ -151,6 +151,7 @@ M={
 'exitresult':('verify','		flow.results[index] = value\n',''),
 'exitcondition':('verify','v, values[last].term if kind == .Boolean else is_null(','v, values[last].term if kind == .Boolean else make_not(v.solver, FALSE) if kind == .Pointer else is_null('),
 'exitkind':('verify','.Break if e.token.kind == .Or_Break else .Continue, e','.Break, e'),
+'allocname':('main','''p.types["Allocator"] = "" if "Allocator" in p.types else ALLOCATOR_DEFINITION''','''p.types["Allocator"] = p.types["Allocator"] or_else ALLOCATOR_DEFINITION'''),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv

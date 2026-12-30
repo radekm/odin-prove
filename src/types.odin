@@ -20,6 +20,7 @@ Type_Kind :: enum {
 }
 
 ALLOCATOR_DEFINITION :: "struct {procedure: Allocator_Proc, data: rawptr}"
+ALLOCATOR_ERROR_DEFINITION :: "enum u8 {None, Out_Of_Memory, Invalid_Pointer, Invalid_Argument, Mode_Not_Implemented}"
 
 add_type :: proc(p: ^Program, entity_index: int) {
 	entity := &p.semantics.entities[entity_index]

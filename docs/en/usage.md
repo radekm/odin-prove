@@ -205,6 +205,8 @@ Tracing changes neither the result nor the queries.
   `free_all`, `make` and `delete` for slices and strings, `strings.clone` and `strings.concatenate`.
   Contracts for other packages can't be written yet.
 - Types are exported without names of packages. When two different types have the same name, using their fields is refused.
+  Your own type named `Allocator` or `Allocator_Error` therefore can't be used, even if the program never names the one
+  from `runtime`.
 
 ## What isn't verified yet
 

@@ -692,6 +692,10 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		results := eval_call(v, e) or_return
 		return results[0] if len(results) > 0 else Value{term = OPAQUE}, true
 
+	case ^ast.Ternary_If_Expr:
+		selected := e.x if decide(v, (eval(v, e.cond) or_return).term) else e.y
+		return convert(v, eval(v, selected) or_return, v.procedure.types[selected], type), true
+
 	case ^ast.Type_Cast:
 		return cast_value(v, eval(v, e.expr) or_return, v.procedure.types[e.expr], type), true
 
@@ -1859,9 +1863,12 @@ next_element :: proc(
 ) -> (ok: bool) {
 	// The compiler remembers only the length of a slice. The pointer is read again before each iteration, unless it's a new
 	// slice.
-	_, is_call := ast.unparen_expr(range.expr).derived_expr.(^ast.Call_Expr)
-	_, is_part := ast.unparen_expr(range.expr).derived_expr.(^ast.Slice_Expr)
-	if array.is_slice && !is_call && !is_part {
+	is_new := false
+	#partial switch _ in ast.unparen_expr(range.expr).derived_expr {
+	case ^ast.Call_Expr, ^ast.Slice_Expr, ^ast.Ternary_If_Expr:
+		is_new = true
+	}
+	if array.is_slice && !is_new {
 		entity := root_entity(v, range.expr)
 		is_in_memory := entity < 0 || entity in v.p.changed_globals || slice.contains(v.procedure.pointed[:], entity)
 		if is_in_memory && changes_memory || slice.contains(assigned, entity) {

@@ -185,6 +185,8 @@ Výpis nemění výsledek ani dotazy.
 - Převody mezi čísly, `bool` a výčty: `int(x)`, `cast(int)x`, `transmute(u32)x` a `auto_cast x`. Že se převodem hodnota
   nezměnila, se ví, jen když nový typ obsahuje všechny hodnoty původního. `int` může mít podle cílové platformy 32 nebo
   64 bitů, takže to neplatí pro `int(x)`, kde `x` je `i64`.
+- Podmíněné výrazy `x if c else y` a `c ? x : y`. Rozdělí cestu stejně jako `if`. Prvky jejich polí pevné délky číst nejde,
+  například `(a if c else b)[0]`, výsledek se musí nejdřív uložit do proměnné.
 - `min` a `max` čísel a výčtů, také `max(u8)`.
 - Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují `cast`, `auto_cast` ani volání, kromě převodů
   jako `u8(5)`, `len`, `min` a `max`.

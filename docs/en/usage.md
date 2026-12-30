@@ -189,6 +189,8 @@ Tracing changes neither the result nor the queries.
 - Conversions between numbers, booleans and enumerations: `int(x)`, `cast(int)x`, `transmute(u32)x` and `auto_cast x`. The
   value is known to stay the same only when the new type contains all values of the original one. `int` has 32 or 64 bits
   depending on the target, so it isn't true for `int(x)` where `x` is `i64`.
+- Conditional expressions `x if c else y` and `c ? x : y`. They split the path in the same way as `if`. Elements of their
+  fixed arrays can't be read, such as `(a if c else b)[0]`, the result must be stored to a variable first.
 - `min` and `max` of numbers and enumerations, also `max(u8)`.
 - Global variables of the checked package whose values contain neither `cast`, `auto_cast` nor calls, except for
   conversions such as `u8(5)`, `len`, `min` and `max`.

@@ -126,9 +126,8 @@ literals :: proc(a: Allocator) {
 	anonymous := struct{x: int}{1} // ERROR: expression isn't supported yet
 	kinds: bit_set[Kind] = {.A} // ERROR: literal of type `bit_set[Kind]` isn't supported yet: `{.A}`
 	allocator := Allocator{data = nil} // ERROR: literal of type `Allocator` isn't supported yet
-	conditional: Pair = {} if ODIN_DEBUG else {a = 1} // ERROR: expression isn't supported yet
 	_, _, _, _, _, _ = n, names, by_kind, no_name, promoted, unknown
-	_, _, _, _, _ = inner, anonymous, kinds, allocator, conditional
+	_, _, _, _ = inner, anonymous, kinds, allocator
 }
 
 no_allocator :: proc() {

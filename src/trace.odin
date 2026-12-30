@@ -181,13 +181,17 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 		}
 	}
 	for local in v.locals {
-		if local.pointer != OPAQUE {
-			names[local.pointer] = {strings.concatenate({"&", v.p.semantics.entities[local.entity].name}), true}
+		if local.pointer != OPAQUE && local.entity >= 0 {
+			names[local.pointer] = {strings.concatenate({"&", local.name}), true}
 		}
 	}
 	#reverse for local in v.locals {
-		entity := v.p.semantics.entities[local.entity]
-		add_names(v, &names, local.value, v.p.semantics.types[entity.type], entity.name, values)
+		add_names(v, &names, local.value, local.type, local.name, values)
+	}
+	for local in v.locals { // literals which no variable refers to
+		if local.pointer != OPAQUE && local.pointer not_in names {
+			names[local.pointer] = {strings.concatenate({"&", local.name}), true}
+		}
 	}
 
 	// Lost blocks are the last, because their contents can be out of date.

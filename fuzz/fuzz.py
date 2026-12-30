@@ -25,16 +25,18 @@ Modes:
            as literals
   exits    like `literals`, but with `or_return`, `or_break`, conditional expressions, conversions of numbers, `min` and
            `max`, procedures without a result often return an error
+  context  `tiny`, `borrowed`, `variables` or `slices` depending on the seed, but allocators are often from `context` or
+           they are default arguments, some of them are the same arena
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
-seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
+seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
 NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
@@ -90,7 +92,10 @@ if mode in ('variables','fields'):
     preds.append('predicate u1(n: ^Node, a: Allocator):\n    owns n and q0(n.next, a)\n')
     preds.append('predicate u2(n: ^Node, a: Allocator):\n    n == nil or (owns n and u2(n.next, a) and n.other in a)\n')
 TY={'O':'^Box','E':'[2]string','F':'[2]^Node','G':'[2]Node','H':'[3]int','L':'^[2]^Node','M':'^[2]string','I':'[]int','W':'[]Node','Z':'[]^Node','B':'^Big','Q':'^^Node','N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node','C':'^Pair','T':'^string'}
-class P: fails=None # the type of the error, when the procedure has no other result
+CTX={'a':'context.allocator','b':'context.temp_allocator'}
+class P:
+    fails=None # the type of the error, when the procedure has no other result
+    style={'a':'param','b':'param'} # `default` parameters are the same as in `CTX`, with `context` there is no parameter
 procs=[]
 def mem(path,t,al,strong):
     e={'N':'nil','S':'""','X':'nil'}[t]
@@ -1254,9 +1259,119 @@ def add_exits(p):  # rewrites statements to use expressions which leave them or 
             if p.fails and p.fails!='bool' and pools and not in_defer and depth==1 and mode=='tiny' and p.kind=='C' and R.random()<.06: out.append(f'{t}defer if {"!ok" if not is_enum else "err != nil"} {{ free({pools[-1][0]}, a) }}')
     if p.fails: out.append(f'\treturn {success}')
     p.lines=out
+def use_context(p):  # replaces allocators by those from `context`
+    p.style={al:ch('param','default','context','context') for al in 'ab'}; rate=ch(0,0,.1,.3)
+    def replace(s):
+        def one(m):
+            al=m[0]
+            if p.style[al]=='context': return CTX[al if R.random()>=rate/3 else ch('a','b')]
+            return CTX[ch('a','a','b')] if R.random()<rate else al
+        return re.sub(r'(?<![\w."])[ab](?![\w"])',one,s)
+    out=[]; changed={}
+    if R.random()<.3:  # `context` is changed at the beginning
+        for x in ch('a','b','ab'): changed[x]=CTX[x]
+        p.lines=[re.sub(r'(?<![\w."])[ab](?![\w"])',lambda m: changed.get(m[0],m[0]) if R.random()<.7 else m[0],l) for l in p.lines]
+    p.lines=[f'\t{x} = {al}' for al,x in changed.items() if p.style[al]!='context' or R.random()<.1]+p.lines
+    if R.random()<.25:
+        places=[i for i,l in enumerate(p.lines) if re.match(r'\t[^\t}]',l) and not re.match(r'\tcase\b',l)]; i=R.choice(places or [0]); x,y=ch(*CTX.values()),ch('a','b',*CTX.values())
+        j=ch(i,i+1,i+2,len(p.lines))
+        if j in places and '{' not in ''.join(p.lines[i:j]) and ':=' not in ''.join(p.lines[i:j]) and ': ' not in ''.join(p.lines[i:j]): p.lines[i:j]=['\t{',f'\t\t{x} = {y}']+['\t'+l for l in p.lines[i:j]]+['\t}']
+        else: p.lines.insert(i,f'\t{x} = {y}')
+    for l in map(replace,p.lines):
+        i=0
+        while m:=re.search(r'\bf(\d+)\(',l[i:]):
+            start=i+m.end(); end=call_end(l,i+m.start())-1; args,x,y=l[start:end].rsplit(', ',2); style=BYI(int(m[1])).style; is_named=False
+            for al,e in (('a',x),('b',y)):
+                if style[al]=='context' or style[al]=='default' and e==CTX[al] and R.random()<.8: is_named=True; continue
+                args+=f', {al} = {e}' if is_named else f', {e}'
+            l=l[:start]+args+l[end:]; i=start
+        out.append(l)
+    p.lines=out; p.arena_list=[(k,replace(al)) for al,k in p.arena.items()]
+    if len({x for _,x in p.arena_list})<len(p.arena_list): p.arena_list=p.arena_list[:1]
+    for name in ('req','ens','bor'):
+        if hasattr(p,name): setattr(p,name,[replace(x) for x in getattr(p,name)])
+    p.loops=[[replace(x) for x in inv] for inv in p.loops]
+    for x in CTX.values():
+        if R.random()<.3: p.req.append(f'nil in {x}')
+def gen_context(i):  # short procedures which mostly use the right allocator, `now` says which one `context` has
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.arena_list=[]; p.loops=[]; p.n=0; p.lines=[]; p.ret=None
+    p.kind='K'; p.style={al:ch('param','default','context','context') for al in 'ab'}; X=list(CTX.values())
+    own=[al for al in 'ab' if p.style[al]!='context']; names=own+X; now={x:x for x in X}; owned=[]
+    def L(x,ind=1): p.lines.append(chr(9)*ind+x)
+    def text(value,now): # an expression with the value
+        c=[x for x in own if x==value]+[x for x in X if now[x]==value]; return R.choice(c) if c and R.random()<.93 else R.choice(names)
+    def value(x,now): return now.get(x,x)
+    def allocated(e,x): return f'{e})' if x=='context.allocator' and R.random()<.8 else f'{e}, {x})'
+    def call(q,first,now):
+        args=[first] if first else []; args.append('k'); named=False; got=dict(now)
+        for al in 'ab':
+            if q.style[al]=='context': continue
+            if q.style[al]=='default' and R.random()<.5: named=True; got[al]=now[CTX[al]]; continue
+            x=R.choice(names); got[al]=value(x,now); args.append(f'{al} = {x}' if named else x)
+        p.calls.add(q.i); return f'f{q.i}({", ".join(args)})',lambda x: got[x]
+    def pool(role): return [q for q in procs if getattr(q,'role',None)==role][-12:]
+    c=R.random(); p.role=ch('make','drop','reset') if c<.45 else 'use'
+    if p.role!='use' and R.random()<.25:  # changes `context` before anything else
+        x,y=ch(*X),R.choice(names); L(f'{x} = {y}'); now[x]=y
+    if p.role=='make':
+        v=R.choice(names); p.ret='N'; e=allocated('new(Node',text(v,now)); L(f'return {e}'); p.ens.append(ch(f'return == nil or owns return from {v}',f'return == nil or owns return from {v}',f'return in {v}')); p.result=(v,' in ' not in p.ens[0]); return p
+    if p.role=='drop':
+        v=R.choice(names); p.params=[('n','N')]; p.req.append(f'owns n from {v}'); L('n.value += 1'); L(allocated('free(n',text(v,now))); p.taken=v; return p
+    if p.role=='reset' or R.random()<.6:
+        for x in R.sample(names,ch(1,1,2)): p.arena_list.append((ch('borrows','borrows','borrows','requires') if p.role=='reset' else 'borrows',x)); owned.append(x)
+    for x in X:
+        if x not in owned and R.random()<.45: p.req.append(f'nil in {x}')
+    def block(ind,n,now,vs,changed):
+        vs=list(vs); saved=dict(now); deferred=False
+        for _ in range(n):
+            c=R.random(); live=[v for v in vs if v[2]]
+            if c<.34 or not live:
+                p.n+=1; v=f'n{p.n}'; qs=pool('make')
+                if qs and R.random()<.5:
+                    q=R.choice(qs); e,f=call(q,None,now); s,is_owned=f(q.result[0]),q.result[1]
+                else: x=R.choice(names); s,is_owned=value(x,now),True; e=allocated('new(Node',x)
+                L(f'{v} := {e}',ind); L(f'if {v} == nil {{ return }}',ind); vs.append([v,s,True,is_owned])
+            elif c<.48:
+                if deferred and changed: continue
+                x,y=ch(*X),R.choice(names); L(f'{x} = {y}',ind); now[x]=value(y,now); changed=True
+            elif c<.58:
+                v=R.choice(live); L(f'defer {allocated(f"free({v[0]}",text(v[1],now))}',ind); deferred=deferred or changed; R.random()<.9 and v.__setitem__(2,False)
+                if R.random()<.25 and not changed:  # wrong, if the deferred statement used the new allocator
+                    p.lines.pop(); L(f'defer free({v[0]})',ind); y=text(v[1],{x:'' for x in X}); L(f'context.allocator = {y}',ind); now['context.allocator']=value(y,now); changed=True
+            elif c<.7:
+                v=R.choice(live); qs=[q for q in pool('drop')]
+                if qs and R.random()<.5: e,f=call(R.choice(qs),v[0],now); L(e,ind)
+                else: L(allocated(f'free({v[0]}',text(v[1],now)),ind)
+                if R.random()<.9: v[2]=False
+            elif c<.82:
+                qs=pool('reset'); x=R.choice(owned) if owned else None
+                if qs and R.random()<.6: q=R.choice(qs); e,f=call(q,None,now); L(e,ind); gone=[f(y) for _,y in q.arena_list]
+                elif x: L(f'free_all({text(x,now)})',ind); gone=[x]
+                else: continue
+                for v in vs:
+                    if v[1] in gone and R.random()<.85: v[2]=False
+            elif c<.92 and ind<3:
+                L(ch('{','if k > 2 {','for _ in 0 ..< 2 {'),ind)
+                if p.lines[-1].strip().startswith('for'): p.loops.append([f'arena({x})' for x in owned if R.random()<.7])
+                block(ind+1,ch(1,2,3),now,[] if 'for' in p.lines[-1] else vs,False); L('}',ind); inner=block.last
+                if live and R.random()<.3: v=R.choice(live); L(allocated(f'free({v[0]}',text(v[1],inner)),ind); v[2]=False  # as if the change was still valid
+            for v in vs:
+                if v[2] and R.random()<.4: L(f'{v[0]}.value += 1',ind)
+        for v in vs:
+            if v[2] and v[3] and R.random()<.3: L(allocated(f'free({v[0]}',text(v[1],now)),ind); v[2]=False
+        block.last=dict(now); now.update(saved)
+    block(1,R.randint(2,7),now,[],False); return p
+def driver(p):  # calls the procedure with allocators which its contract allows
+    text=proof(p).split('    loop ')[0]; arenas=[x for _,x in p.arena_list]; names=[al for al in 'ab' if p.style[al]!='context']+list(CTX.values()); s=''
+    for _ in range(3):
+        ids=R.sample([1,2,4,5],4); own=dict(zip(arenas,ids)); rest=ids[len(own):]; al={}
+        for x in names: al[x]=own[x] if x in own else R.choice(ids if x in CTX.values() and arenas and x not in text else rest)
+        args=''.join(f', {x} = {{page_allocator, rawptr(uintptr({al[x]}))}}' for x in 'ab' if x in al)
+        s+=f'\tif k % 3 == {_} {{ '+''.join(f'{x} = {{page_allocator, rawptr(uintptr({al[x]}))}}; ' for x in CTX.values())+f'f{p.i}(k{args}) }}\n'
+    return f'd{p.i} :: proc(k: int, a, b: Allocator) {{\n{s}}}\n'
 def src(p,run=False):
-    ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params)
-    return f'f{p.i} :: proc({ps}k: int, a, b: Allocator){" -> "+(TY[p.ret] if p.ret else p.fails) if p.ret or p.fails else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
+    ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params); als=''.join(f', {x}: Allocator' if p.style[x]=='param' else f', {x} := {CTX[x]}' for x in 'ab' if p.style[x]!='context')
+    return f'f{p.i} :: proc({ps}k: int{als}){" -> "+(TY[p.ret] if p.ret else p.fails) if p.ret or p.fails else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
 def render(s,run):
     if mode not in ('variables','fields','arrays','live'): return s
     s=re.sub(r'<@(\w+): (\S+?)>',r'\1_ := stack_new(\2); defer stack_free(\1_);' if run else '',s)
@@ -1265,7 +1380,7 @@ def render(s,run):
     return re.sub(r'<(\w+)>',r'\1_^' if run else r'\1',s)
 def proof(p):
     s=f'proc f{p.i}:\n'
-    for al,k in p.arena.items(): s+=f'    {k} arena({al})\n'
+    for k,al in getattr(p,'arena_list',[(k,al) for al,k in p.arena.items()]): s+=f'    {k} arena({al})\n'
     for r in getattr(p,'bor',[]): s+=f'    borrows {r}\n' # first, `requires live p^` needs `owns p`
     for r in p.req: s+=f'    requires {r}\n'
     for r in p.ens: s+=f'    ensures {r}\n'
@@ -1277,7 +1392,8 @@ for rnd in range(ROUNDS):
     old=list(procs); new=[]
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
-        p=gen_exits(nxt) if is_exit else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        is_context=opt.mode=='context' and R.random()<.5
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
@@ -1305,8 +1421,8 @@ while st:
 if opt.stats:
     for k,v in sorted(msgs.items(),key=lambda x:-x[1])[:12]: print(v,k)
 RT=open(os.path.dirname(os.path.abspath(__file__))+'/runtime.odin.template').read()
-open(W+'/r/rt.odin','w').write(RT.replace('DRIVERS',', '.join(f'{{{i}, d{i}}}' if BY[i].fails else f'{{{i}, f{i}}}' for i in dr)))
-open(W+'/r/a.odin','w').write(HEAD+''.join(src(BY[i],True) for i in sorted(used))+''.join(f'd{i} :: proc(k: int, a, b: Allocator) {{ _ = f{i}(k, a, b) }}\n' for i in dr if BY[i].fails))
+open(W+'/r/rt.odin','w').write(RT.replace('DRIVERS',', '.join(f'{{{i}, d{i}}}' if BY[i].fails or opt.mode=='context' else f'{{{i}, f{i}}}' for i in dr)))
+open(W+'/r/a.odin','w').write(HEAD+''.join(src(BY[i],True) for i in sorted(used))+''.join(f'd{i} :: proc(k: int, a, b: Allocator) {{ _ = f{i}(k, a, b) }}\n' for i in dr if BY[i].fails)+''.join(driver(BY[i]) for i in dr if opt.mode=='context'))
 c=subprocess.run(['odin','build',W+'/r','-out:'+W+'/x','-o:none',*opt.build_flags.split()],capture_output=True,text=True)
 if c.returncode: print(seed,'BUILD FAILED',c.stderr[:800]); sys.exit(1)
 r=subprocess.run([W+'/x'],capture_output=True,text=True,timeout=600)

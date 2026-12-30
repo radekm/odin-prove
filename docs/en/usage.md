@@ -190,13 +190,16 @@ Tracing changes neither the result nor the queries.
   value is known to stay the same only when the new type contains all values of the original one. `int` has 32 or 64 bits
   depending on the target, so it isn't true for `int(x)` where `x` is `i64`.
 - Conditional expressions `x if c else y` and `c ? x : y`. They split the path in the same way as `if`. Elements of their
-  fixed arrays can't be read, such as `(a if c else b)[0]`, the result must be stored to a variable first.
+  fixed arrays can't be read, such as `(a if c else b)[0]` and `for x in a if c else b`. The compiler doesn't copy the array,
+  so later changes of `a` or `b` would be visible. The result must be stored to a variable first.
 - `or_return`, `or_break` and `or_continue` when the last value is a boolean, an enumeration or a pointer. They split the
-  path in the same way as `if`. `or_break` and `or_continue` can't be in a header of a loop or in `case`, because there the
-  compiler leaves another loop than the one for which it checked them.
+  path in the same way as `if`. `or_break` and `or_continue` can't be in a header of a loop or in `case`, because it isn't
+  obvious which loop they belong to: in the initialization and the condition of `for` it's this loop, in its post statement,
+  in the range of `for x in` and in `case` it's the outer one. The value can be stored to a variable before, or the
+  expression can be moved to the body of the loop.
 - `min` and `max` of numbers and enumerations, also `max(u8)`.
 - Global variables of the checked package whose values contain neither `cast`, `auto_cast` nor calls, except for
-  conversions such as `u8(5)`, `len`, `min` and `max`.
+  conversions such as `u8(5)`, `len`, `min` and `max`. After `cast` a pointer could refer to memory of another type.
 - Allocators must be passed explicitly: `new(T, a)`, `make([]T, n, a)` and `delete(xs, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
   `free_all`, `make` and `delete` for slices and strings, `strings.clone` and `strings.concatenate`.

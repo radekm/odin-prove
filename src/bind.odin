@@ -1306,7 +1306,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 		case ^ast.Or_Branch_Expr:
 			if b.in_header {
-				// The compiler jumps out of another loop than the one for which it checks it.
+				// In the initialization and the condition of `for` it belongs to this loop, elsewhere to the outer one.
 				reject(b, e, "`or_break` or `or_continue` in a header of a loop or in `case` isn't supported yet")
 				return ""
 			}

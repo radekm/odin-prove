@@ -261,7 +261,7 @@ struct_fields :: proc(p: ^Program, type: string) -> []Variable {
 	}
 	for field in split_list(definition[len("struct {"):len(definition) - 1]) {
 		if colon := strings.index_byte(field, ':'); colon >= 0 {
-			append(&fields, Variable{field[:colon], strings.trim_space(field[colon + 1:]), -1})
+			append(&fields, Variable{name = field[:colon], type = strings.trim_space(field[colon + 1:]), entity = -1})
 		}
 	}
 	return fields[:]

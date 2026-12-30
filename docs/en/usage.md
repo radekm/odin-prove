@@ -217,6 +217,10 @@ result and the verifier doesn't allow reading it.
 - Global variables of the checked package whose values contain neither `cast`, `auto_cast` nor calls, except for
   conversions such as `u8(5)`, `len`, `min` and `max`. After `cast` a pointer could refer to memory of another type.
 - Allocators must be passed explicitly: `new(T, a)`, `make([]T, n, a)` and `delete(xs, a)`, not `new(T)`.
+- Default values of parameters and results: numbers, booleans, enumerations, strings, `nil`, `{}`, `#caller_location`,
+  `#caller_expression` and constants. An argument with another default value, for example a
+  global variable with a pointer, must be passed explicitly. In library procedures only values written directly in the
+  declaration are known, not constants.
 - A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
   for slices and strings. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
   the directory [`contracts`](../../contracts), others can be [added](proofs.md#library-procedures). Contracts of packages

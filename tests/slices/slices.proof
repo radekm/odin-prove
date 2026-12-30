@@ -87,3 +87,14 @@ proc find:
 
 proc is_same_name:
     borrows owns n and owns n.name
+
+proc call_in_index:
+    requires owns table from a and table.sizes in a
+
+proc changed_copies:
+    loop 1:
+        invariant live xs
+    loop 2:
+        invariant live xs
+    loop 3:
+        invariant live xs

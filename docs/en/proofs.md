@@ -366,6 +366,10 @@ for strings, which are returned for example by `strings.clone`.
 - After `xs[i]` the verifier assumes that `i` is in bounds, because the program would end otherwise. An index which is always
   out of bounds is an error.
 - `xs[i:j]` doesn't read memory, so `xs` doesn't have to be live there.
+- In `p.xs[find(p)]` and `p.xs[find(p):]` the program can read `p.xs` again after the call. If the call changed it, the
+  old pointer would be used with the new length, or the new slice would be used. That's why it's an error, unless `p.xs`
+  surely stays the same. For memory which is `in a` it's never sure, so the index must be stored in a variable before:
+  `i := find(p)`.
 - `for &x in xs` is the same as using `&xs[i]`: `x` is live as long as `xs` is.
 - Comparing two strings, also by `switch`, reads both of them, so they must be live. A comparison with `""` reads nothing.
 
@@ -480,7 +484,8 @@ length of `xs`, but it reads the pointer again before each iteration. If the loo
 slice up to the old length, possibly behind its end. That's why it's an error to assign to the variable `xs` in the
 loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
 through pointers. The same is true when the address of `xs` is used or when `xs` is a global variable which something in
-the package changes. Otherwise iterate over a copy: `xs := p.xs`.
+the package changes. Otherwise iterate over a copy: `xs := p.xs`. A part as in
+`for x in p.xs[1:]` is a copy, `p.xs[:]` and `p.xs[0:]` aren't.
 
 In `for i in low ..< high` `low` is evaluated once and `high` before each iteration, after the invariants. So `high` can
 use only the same memory as the body. With `..=` it isn't evaluated again after the last iteration.

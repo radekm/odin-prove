@@ -159,3 +159,30 @@ proc loop_without_size:
 
 proc switch_from_deleted:
     requires owns s from a
+
+proc replace:
+    borrows owns xs
+
+proc part_replaced_by_index:
+    requires owns other from a
+
+proc length_replaced_by_index:
+
+proc freed_by_index:
+    requires owns table from a and table.sizes in a
+
+proc free_table:
+    requires owns table from a
+
+proc index_in_arena:
+    requires table in a
+
+proc changed_global_index:
+
+proc changed_whole_part:
+    loop 1:
+        invariant live xs
+
+proc changed_part_from_zero:
+    loop 1:
+        invariant live xs

@@ -357,6 +357,9 @@ vrátí například `strings.clone`.
 - Za `xs[i]` ověřovač předpokládá, že `i` je v mezích, protože program by jinak skončil. Index, který je mimo meze vždy, je
   chyba.
 - `xs[i:j]` paměť nečte, takže `xs` tam živý být nemusí.
+- V `p.xs[find(p)]` a `p.xs[find(p):]` může program číst `p.xs` znovu až po volání. Kdyby ho volání změnilo, použil by
+  starý ukazatel s novou délkou, nebo nový řez. Je to proto chyba, pokud není jisté, že se `p.xs` nezměnil. U paměti, která
+  je `in a`, to jisté není nikdy, takže index musí být předem v proměnné: `i := find(p)`.
 - `for &x in xs` je totéž jako použití `&xs[i]`: `x` je živé, dokud je živý `xs`.
 - Porovnání dvou řetězců, i pomocí `switch`, oba čte, takže musí být živé. Porovnání s `""` nečte nic.
 
@@ -468,7 +471,8 @@ smí cyklus z `a` jen alokovat.
 ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl by nový řez až do staré délky, třeba i za
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
 nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když se používá adresa `xs` nebo když je to
-globální proměnná, kterou něco v balíčku mění. Jinak je potřeba procházet kopii: `xs := p.xs`. Část jako v `for x in p.xs[1:]` kopie je.
+globální proměnná, kterou něco v balíčku mění. Jinak je potřeba procházet kopii: `xs := p.xs`. Část jako
+v `for x in p.xs[1:]` kopie je, `p.xs[:]` ani `p.xs[0:]` ne.
 
 [Proměnné, jejichž adresa se používá](#adresy-proměnných), jde v cyklu používat i bez invariantu, pokud je invarianty
 nevlastní. Každá iterace musí jejich vlastnictví zachovat. Když cyklus mění ukazatele v takové proměnné, musí invarianty

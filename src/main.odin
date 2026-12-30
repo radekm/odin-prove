@@ -343,7 +343,17 @@ check :: proc(
 								checker := (^Checker)(v.data)
 								#partial switch n in node.derived {
 								case ^ast.Call_Expr:
-									report(checker.p, .Error, n.pos, "call in a value of a global variable isn't supported yet")
+									// Only conversions of numbers, `len`, `min` and `max` are harmless.
+									entity, name := called_entity(checker.p, checker.file, n)
+									kind := checker.p.semantics.entities[entity].kind if entity >= 0 else .Invalid
+									_, type_kind := resolve_type(checker.p, name)
+									is_conversion := kind == .Type && type_kind in NUMBER_KINDS
+									if !is_conversion && (kind != .Builtin || name != "len" && name != "min" && name != "max") {
+										report(checker.p, .Error, n.pos, "call in a value of a global variable isn't supported yet")
+										checker.is_valid = false
+									}
+								case ^ast.Type_Cast, ^ast.Auto_Cast: // the memory could have another type
+									report(checker.p, .Error, node.pos, "`cast` in a value of a global variable isn't supported yet")
 									checker.is_valid = false
 								case ^ast.Ident:
 									entity := find_entity(checker.p, checker.file, n.pos.offset)

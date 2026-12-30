@@ -481,6 +481,21 @@ find_entity :: proc(p: ^Program, file: ^ast.File, offset: int, is_definition := 
 	return int(idents[0].entity) if len(idents) == 1 else -1
 }
 
+// What stands before the parentheses, it can also be a type or a builtin procedure. `entity` is -1 when it isn't known.
+called_entity :: proc(p: ^Program, file: ^ast.File, call: ^ast.Call_Expr) -> (entity: int, name: string) {
+	callee := ast.unparen_expr(call.expr)
+	ident, _ := callee.derived_expr.(^ast.Ident)
+	if selector, is_selector := callee.derived_expr.(^ast.Selector_Expr); is_selector {
+		if base, is_ident := selector.expr.derived_expr.(^ast.Ident); is_ident {
+			index := find_entity(p, file, base.pos.offset)
+			if index >= 0 && p.semantics.entities[index].kind == .Import {
+				ident = selector.field
+			}
+		}
+	}
+	return find_entity(p, file, ident.pos.offset) if ident != nil else -1, ident.name if ident != nil else ""
+}
+
 // Returns the procedure called through an identifier, nil when it can't be called. Reports why.
 find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Procedure {
 	callee, found := p.callees[entity_index]
@@ -664,6 +679,7 @@ find_changed_globals :: proc(p: ^Program) {
 	}
 }
 
+NUMBER_KINDS :: bit_set[Type_Kind]{.Boolean, .Number, .Enum}
 COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice}
 
 // Where an element of a literal belongs. Returns false when it isn't a direct field of the structure. `part_type` is
@@ -702,6 +718,14 @@ slice_literal :: proc(p: ^Program, arg: ^ast.Expr, param_type: string) -> ^ast.C
 	literal, is_literal := arg.derived_expr.(^ast.Comp_Lit)
 	_, kind := resolve_type(p, param_type)
 	return literal if is_literal && literal.type == nil && kind == .Slice else nil
+}
+
+// The type of an expression whose value is one of two operands.
+common_type :: proc(a, b: string) -> string {
+	if !strings.has_prefix(a, "untyped ") || b == "untyped nil" {
+		return a
+	}
+	return b if !strings.has_prefix(b, "untyped ") || b == "untyped float" else a
 }
 
 // Bounds of a range in `case` or `for`.
@@ -838,6 +862,22 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			append(&b.procedure.pointed, variable)
 		}
 		return true
+	}
+
+	// Returns `type`, empty after an error.
+	bind_cast :: proc(b: ^Binder, node: ^ast.Node, operand: ^ast.Expr, type: string, is_transmute := false) -> string {
+		from := bind_expr(b, operand)
+		if from == "" {
+			return ""
+		}
+		_, from_kind := resolve_type(b.p, from)
+		_, kind := resolve_type(b.p, type)
+		// `transmute` can make a boolean which is neither `true` nor `false`.
+		if from_kind not_in NUMBER_KINDS || kind not_in NUMBER_KINDS || is_transmute && kind == .Boolean {
+			reject(b, node, fmt.aprintf("conversion from type `%s` to `%s` isn't supported yet", from, type if type != "" else "?"))
+			return ""
+		}
+		return type
 	}
 
 	// Returns an empty type after an error. Literals without a type have the `expected` one.
@@ -1090,18 +1130,34 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return right if strings.has_prefix(left, "untyped ") else left
 
 		case ^ast.Call_Expr:
-			callee_expr := ast.unparen_expr(e.expr)
-			ident, _ := callee_expr.derived_expr.(^ast.Ident)
-			if selector, is_selector := callee_expr.derived_expr.(^ast.Selector_Expr); is_selector {
-				if base, is_ident := selector.expr.derived_expr.(^ast.Ident); is_ident {
-					index := find_entity(p, file, base.pos.offset)
-					if index >= 0 && p.semantics.entities[index].kind == .Import {
-						ident = selector.field
-					}
-				}
+			index, name := called_entity(p, file, e)
+			kind := p.semantics.entities[index].kind if index >= 0 else .Invalid
+			if kind == .Type && len(e.args) == 1 {
+				return bind_cast(b, e, e.args[0], type_text(b, e.expr))
 			}
-			index := find_entity(p, file, ident.pos.offset) if ident != nil else -1
-			if index >= 0 && p.semantics.entities[index].kind == .Builtin && ident.name == "len" && len(e.args) == 1 {
+			if kind == .Builtin && (name == "min" || name == "max") {
+				if len(e.args) == 1 { // of all values of a type
+					type := type_text(b, e.args[0])
+					if _, type_kind := resolve_type(p, type); type_kind != .Number && type_kind != .Enum {
+						reject(b, e, UNSUPPORTED)
+						return ""
+					}
+					return type
+				}
+				result := ""
+				is_valid := true
+				for arg in e.args {
+					type := bind_expr(b, arg)
+					if _, type_kind := resolve_type(p, type); type != "" && type_kind != .Number && type_kind != .Enum {
+						reject(b, e, fmt.aprintf("`%s` of type `%s` isn't supported yet", name, type))
+						return ""
+					}
+					is_valid &&= type != ""
+					result = common_type(result, type) if result != "" else type
+				}
+				return result if is_valid else ""
+			}
+			if kind == .Builtin && name == "len" && len(e.args) == 1 {
 				type := bind_expr(b, e.args[0])
 				if _, kind := resolve_type(p, type); type != "" && kind != .Slice && kind != .String && array_type(p, type) == "" {
 					reject(b, e, fmt.aprintf("`len` of type `%s` isn't supported yet", type))
@@ -1109,7 +1165,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				return "int" if type != "" else ""
 			}
-			if index < 0 || p.semantics.entities[index].kind != .Procedure || e.ellipsis.kind == .Ellipsis {
+			if kind != .Procedure || e.ellipsis.kind == .Ellipsis {
 				reject(b, e, "call isn't supported yet")
 				return ""
 			}
@@ -1181,6 +1237,12 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			b.procedure.calls[e] = Call{callee, args}
 			return result if ok else ""
+
+		case ^ast.Type_Cast:
+			return bind_cast(b, e, e.expr, type_text(b, e.type), is_transmute = e.tok.kind == .Transmute)
+
+		case ^ast.Auto_Cast:
+			return bind_cast(b, e, e.expr, expected)
 		}
 		reject(b, expr, UNSUPPORTED)
 		return ""

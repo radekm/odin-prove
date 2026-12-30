@@ -182,7 +182,12 @@ Výpis nemění výsledek ani dotazy.
   ho zná překladač: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Neuvedená pole struktury jsou nulová. Literál se
   nejdřív celý vyhodnotí a až potom uloží, takže `t = {x = t.y, y = t.x}` pole prohodí. `{}` je nulová hodnota všech
   podporovaných typů.
-- Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují volání.
+- Převody mezi čísly, `bool` a výčty: `int(x)`, `cast(int)x`, `transmute(u32)x` a `auto_cast x`. Že se převodem hodnota
+  nezměnila, se ví, jen když nový typ obsahuje všechny hodnoty původního. `int` může mít podle cílové platformy 32 nebo
+  64 bitů, takže to neplatí pro `int(x)`, kde `x` je `i64`.
+- `min` a `max` čísel a výčtů, také `max(u8)`.
+- Globální proměnné kontrolovaného balíčku, jejichž hodnoty neobsahují `cast`, `auto_cast` ani volání, kromě převodů
+  jako `u8(5)`, `len`, `min` a `max`.
 - Alokátor se musí předat výslovně: `new(T, a)`, `make([]T, n, a)` a `delete(xs, a)`, ne `new(T)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Z knihoven ho mají `new`, `free`, `free_all`, `make`
   a `delete` pro řezy a řetězce, `strings.clone` a `strings.concatenate`. Kontrakty pro jiné balíčky zatím psát nejde.

@@ -17,7 +17,7 @@ outer :: proc(first: ^Node, a: Allocator) -> (last: ^Node) {
 	inner :: proc(n: ^Other, a: Allocator) {
 		free(n, a)
 	}
-	_ = Node(1) // ERROR: call isn't supported yet
+	_ = Node(1) // ERROR: conversion from type `untyped integer` to `Node` isn't supported yet
 	inner(nil, a)
 	return first
 }

@@ -186,7 +186,12 @@ Tracing changes neither the result nor the queries.
   where the compiler knows it: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Fields which aren't mentioned are zero.
   The whole literal is evaluated before it's stored, so `t = {x = t.y, y = t.x}` swaps the fields. `{}` is a zero value of
   all supported types.
-- Global variables of the checked package whose values contain no calls.
+- Conversions between numbers, booleans and enumerations: `int(x)`, `cast(int)x`, `transmute(u32)x` and `auto_cast x`. The
+  value is known to stay the same only when the new type contains all values of the original one. `int` has 32 or 64 bits
+  depending on the target, so it isn't true for `int(x)` where `x` is `i64`.
+- `min` and `max` of numbers and enumerations, also `max(u8)`.
+- Global variables of the checked package whose values contain neither `cast`, `auto_cast` nor calls, except for
+  conversions such as `u8(5)`, `len`, `min` and `max`.
 - Allocators must be passed explicitly: `new(T, a)`, `make([]T, n, a)` and `delete(xs, a)`, not `new(T)`.
 - A called procedure must have a contract, even an empty one. Library procedures with a contract are `new`, `free`,
   `free_all`, `make` and `delete` for slices and strings, `strings.clone` and `strings.concatenate`.

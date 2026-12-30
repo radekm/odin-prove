@@ -191,6 +191,45 @@ is_plain :: proc(p: ^Program, type: string) -> bool {
 	return false
 }
 
+is_float :: proc(p: ^Program, type: string) -> bool {
+	switch definition, _ := resolve_type(p, type); definition {
+	case "f16", "f32", "f64", "untyped float":
+		return true
+	}
+	return false
+}
+
+// Values of an integer or an enumeration. `word_bits` is the size of `int`, which depends on the target. Returns false for
+// types without a size and for `u128`, whose values don't fit.
+integer_range :: proc(p: ^Program, type: string, word_bits: uint) -> (low, high: i128, ok: bool) {
+	definition, kind := resolve_type(p, type)
+	if kind == .Enum { // `enum u8 {A, B}`
+		definition = strings.trim_prefix(definition, "enum ")
+		definition, _ = resolve_type(p, definition[:strings.index_byte(definition, ' ')])
+	}
+	bits: uint
+	switch definition {
+	case "int", "uint", "uintptr":
+		bits = word_bits
+	case "i8", "u8":
+		bits = 8
+	case "i16", "u16":
+		bits = 16
+	case "i32", "u32", "rune":
+		bits = 32
+	case "i64", "u64":
+		bits = 64
+	case "i128":
+		return min(i128), max(i128), true
+	case:
+		return
+	}
+	if definition[0] == 'u' {
+		return 0, 1 << bits - 1, true
+	}
+	return -(1 << (bits - 1)), 1 << (bits - 1) - 1, true
+}
+
 is_same_type :: proc(p: ^Program, a, b: string, depth := 16) -> bool {
 	if a == b || depth == 0 { // `A :: ^B` and `B :: ^A` never differ
 		return a == b

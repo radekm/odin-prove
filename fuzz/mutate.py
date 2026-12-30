@@ -8,8 +8,9 @@ With `-tests` it runs only the tests, which is much faster.
 """
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`
-# and `indirect` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits` and `indirect`
+# name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
+# `indirect` and `behind` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`,
+# `exits`, `indirect` and `live`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -37,13 +38,13 @@ M={
 'loanstore':('verify','				is_loan := find_loan(v, block.allocator) >= 0\n','				is_loan := find_loan(v, block.allocator) >= 0\n				if is_loan {\n					return true\n				}\n'),
 'loansource':('heap','			if allocator == other || is_param && other == v.live {','			if allocator == other || is_param {'),
 'loanpart':('heap','		if !slice.contains(outer_reach.chunks, id) {\n			return false','		if false {\n			return false'),
-'loanfrom':('heap','		if !has_source || is_place_in(place, assertion.values[1]) {\n			reach','		if has_source && !is_place_in(place, assertion.values[1]) || !has_source && i == 0 {\n			reach'),
+'loanfrom':('heap','		is_source := !has_source || is_place_in(v.p, place, assertion.values[1])\n','		is_source := !(has_source && !is_place_in(v.p, place, assertion.values[1]) || !has_source && i == 0)\n'),
 'walksource':('heap','	if source.is_loan && find_loan(v, source.region) < 0 {','	if false && source.is_loan {'),
-'walkpart':('heap','			if !is_part_of(v, region_of(v, reach), wanted.allocator) {','			if false && len(reach.chunks) > 0 {'),
+'walkpart':('heap','	if !is_part_of(v, region_of(v, reach), region) {','	if false && len(reach.chunks) > 0 {'),
 'walkreach':('heap','	region := region_of(v, reach)\n	add_shared','	region := region_of(v, {allocators = reach.allocators})\n	add_shared'),
 'walkallocators':('heap','	region := region_of(v, reach)\n	add_shared','	region := region_of(v, {chunks = reach.chunks})\n	add_shared'),
 'walkpath':('heap','	return a.root == b.root && a.index == b.index &&','	return a.root == b.root &&'),
-'walkshared':('heap','find_shared(v, wanted.pointer, wanted.allocator) < 0 {','find_shared(v, wanted.pointer) < 0 {'),
+'walkshared':('heap','find_shared(v, pointer, region) >= 0) {','find_shared(v, pointer) >= 0) {'),
 'varsend':('verify','		lose_chunk(v, index, fmt.aprintf("`%s` ended", entity.name))\n',''),
 'varslost':('verify','		if index < 0 {\n			fail(v, v.pos, "`%s` ends','		if index < 0 {\n			continue\n		}\n		if index < 0 {\n			fail(v, v.pos, "`%s` ends'),
 'varsreturn':('verify','	v.pos = pos\n	end_locals(v, visible) or_return\n','	v.pos = pos\n	if flow.kind == .Next {\n		end_locals(v, visible) or_return\n	}\n'),
@@ -111,6 +112,15 @@ M={
 'sliceswitchlow':('verify','					check_compared_strings(v, tag, low_value, s.cond, low) or_return\n',''),
 'sliceswitchhigh':('verify','					check_compared_strings(v, tag, high_value, s.cond, high) or_return\n',''),
 'sliceloopsize':('verify','	if !is_elements(type) || has_size(v.p, type) {\n','	if true {\n'),
+'behindunchecked':('verify','						check_live(v, &visited, argument.value, place.type, expr.pos, purpose) or_return\n','						_ = argument.value\n'),
+'behindany':('heap','		is_required ||= place.assertion == assertion\n','		is_required ||= scope.callee != nil && place.assertion == assertion\n'),
+'behindother':('heap','		if place.assertion == assertion if is_required else is_source {\n','		if place.assertion != assertion if is_required && len(places) > 1 else is_source {\n'),
+'behindstruct':('heap','				check_region(v, value.fields[i], field.type, region, assertion, purpose) or_return\n','				check_region(v, value.fields[0], fields[0].type, region, assertion, purpose) or_return\n				_, _ = field, i\n'),
+'behindarray':('heap','			check_region(v, element, element_type(v.p, type), region, assertion, purpose) or_return\n','			_ = element\n'),
+'behindowned':('bind','			if !slice.contains(full_steps(p, values[0]), "^") {','			if false {'),
+'behindsource':('heap','	return is_inside && !slice.contains(place.steps[len(steps):], "^")\n','	return is_inside\n'),
+'behindnow':('heap','			append(&scope.live, Live_Argument{assertion, value})\n','			purpose, type := scope.purpose, path.types[len(path.steps)]\n			value_reach(v, value, type, v.pos, purpose) or_return\n'),
+'behindliteral':('verify','			is_returned := contract.kind == .Ensures && returns_from(','			is_returned := returns_from('),
 'indirectreread':('verify','	if source.expr == nil || !finder.has_calls {','	if true || source.expr == nil {'),
 'indirectrereadshared':('verify','	if block.kind == .Shared && is_region(v, block.allocator) {\n		return true //','	if block.kind == .Shared {\n		return true //'),
 'indirectrereadglobal':('verify','; sliced == type && root in v.p.globals && root not_in v.p.changed_globals {','; sliced == type && root in v.p.globals {'),
@@ -177,7 +187,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

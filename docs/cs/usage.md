@@ -252,6 +252,7 @@ vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku 
   vlastněný.
 - Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and live n from first`. Cyklus
   proto nemůže seznam procházet a zároveň do něj ukládat ukazatele nebo z něj uzly vyjímat.
+- Volání `f(g())`, kde `g` vrací několik hodnot a každá je jeden argument. Hodnoty se musí nejdřív uložit do proměnných.
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.
 - Předání vlastněného řezu nebo pole, o jehož [prvcích](proofs.md#ukazatele-v-prvcích) se nic neví a mohou obsahovat ukazatele, jako
   živého parametru a jeho převod na `in a`.

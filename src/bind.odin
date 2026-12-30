@@ -1117,6 +1117,9 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			type := p.semantics.types[entity.type] if entity.type >= 0 else ""
 			#partial switch entity.kind {
 			case .Constant, .Nil:
+				if type == "" {
+					reject(b, e, UNSUPPORTED)
+				}
 				return type
 			case .Parameter, .Variable:
 				lit := b.procedure.lit
@@ -1162,7 +1165,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			type := p.semantics.types[entity.type] if entity.type >= 0 else ""
 			if ident, is_ident := e.expr.derived_expr.(^ast.Ident); is_ident {
 				if base := find_entity(p, file, ident.pos.offset); base >= 0 && p.semantics.entities[base].kind == .Import {
-					if entity.kind != .Constant {
+					if entity.kind != .Constant || type == "" {
 						reject(b, e, UNSUPPORTED)
 						return ""
 					}
@@ -1175,6 +1178,9 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			if type_ident != nil && entity.kind == .Constant {
 				if base := find_entity(p, file, type_ident.pos.offset); base >= 0 && p.semantics.entities[base].kind == .Type {
+					if type == "" {
+						reject(b, e, UNSUPPORTED)
+					}
 					return type
 				}
 			}
@@ -1190,7 +1196,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 		case ^ast.Implicit_Selector_Expr:
 			index := find_entity(p, file, e.field.pos.offset)
-			if index < 0 || p.semantics.entities[index].kind != .Constant {
+			if index < 0 || p.semantics.entities[index].kind != .Constant || p.semantics.entities[index].type < 0 {
 				reject(b, e, UNSUPPORTED)
 				return ""
 			}
@@ -1431,6 +1437,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					ok &&= bind_elements(b, arg, bind_expr(b, arg)) != ""
 					continue
 				}
+				if arg == nil {
+					reject(b, e, fmt.aprintf("argument `%s` isn't supported yet", param.name))
+					return ""
+				}
 				if literal := slice_literal(p, arg, param.type); literal != nil {
 					b.procedure.types[arg] = param.type
 					for elem in literal.elems {
@@ -1439,6 +1449,19 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					continue
 				}
 				ok &&= bind_expr(b, arg, param.type) != ""
+			}
+			for arg in args {
+				if arg == nil || len(value_types(b.procedure, arg)) < 2 {
+					continue
+				}
+				if call, is_call := ast.unparen_expr(arg).derived_expr.(^ast.Call_Expr); is_call {
+					lit := b.procedure.calls[call].callee.lit
+					if (lit.tags + lit.type.tags) & {.Optional_Ok, .Optional_Allocator_Error} != {} {
+						continue // only the first value is used
+					}
+				}
+				reject(b, arg, "argument with several values isn't supported yet") // they are several arguments
+				return ""
 			}
 			b.procedure.calls[e] = Call{callee, args}
 			return result if ok else ""

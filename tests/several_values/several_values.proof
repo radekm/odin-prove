@@ -1,0 +1,19 @@
+proc two_values:
+
+proc optional:
+    ensures live res from n
+
+proc with_default:
+    requires n == nil
+
+proc without_default:
+
+proc one_pointer:
+
+proc several:
+
+proc only_first:
+
+proc three_values:
+
+proc after_or_return:

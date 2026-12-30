@@ -49,10 +49,12 @@ Assertion_Kind :: enum {
 	Live, // memory which the caller keeps live during the call, `values[1]`, if any, is from where it came
 	Equal,
 	Not_Equal,
+	True, // `values[0]` is a boolean
+	False, // likewise
 	Arena,
 	Predicate,
 	And, // memory owned by different `parts` is different
-	Or, // all `parts` but the last one are comparisons, the last one holds when none of them does
+	Or, // all `parts` but the last one are comparisons or booleans, the last one holds when none of them does
 }
 
 Assertion :: struct {
@@ -185,8 +187,10 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			return alternatives[0], true
 		}
 		for alternative in alternatives[:len(alternatives) - 1] {
-			if alternative.kind != .Equal && alternative.kind != .Not_Equal {
-				report(q.program, .Error, alternative.pos, "only a comparison can be on the left side of `or`")
+			#partial switch alternative.kind {
+			case .Equal, .Not_Equal, .True, .False:
+			case:
+				report(q.program, .Error, alternative.pos, "only a comparison or a boolean can be on the left side of `or`")
 				return
 			}
 		}
@@ -221,6 +225,11 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 				append(&values, parse_path(q) or_return)
 			}
 
+		case peek(q) == "!":
+			next(q)
+			assertion.kind = .False
+			append(&values, parse_path(q) or_return)
+
 		case is_name(peek(q)) && peek(q, 1) == "(":
 			assertion.predicate_name = next(q).text
 			assertion.kind = .Arena if assertion.predicate_name == "arena" else .Predicate
@@ -242,6 +251,9 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 				assertion.kind = .Equal
 			case "!=":
 				assertion.kind = .Not_Equal
+			case "", ")", "and", "or", "requires", "ensures", "borrows", "loop", "invariant", "proc", "predicate", "trusted":
+				assertion.kind, assertion.values = .True, values[:]
+				return assertion, true
 			case:
 				fail(q, "`in`, `==` or `!=`")
 				return

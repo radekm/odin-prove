@@ -1,0 +1,36 @@
+predicate next_node(n: ^Node, is_owned: bool, a: Allocator):
+    !is_owned or n == nil or owns n from a
+
+predicate owner(n: ^Node, a: Allocator):
+    owns n from a and next_node(n.next, n.is_owned, a)
+
+proc short_name:
+    ensures new or live return from path
+    ensures !new or return == nil or owns return from a
+
+proc use_name:
+
+proc pass_on:
+
+proc find:
+    ensures live n from first and (!ok or n != nil)
+
+proc create:
+    ensures ok or n == nil
+    ensures !ok or owns n from a
+
+proc use_created:
+
+proc free_once:
+    requires owns n from a
+    loop 1:
+        invariant !is_freed and owns n from a
+
+proc destroy:
+    requires owner(n, a)
+
+proc make_owner:
+    requires !is_owned or owns next from a
+
+proc never:
+    requires is_first

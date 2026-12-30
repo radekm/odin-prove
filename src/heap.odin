@@ -1360,7 +1360,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 		}
 		for assertion, i in known {
 			switch assertion.kind {
-			case .Not_Equal, .Arena, .Live:
+			case .Not_Equal, .True, .False, .Arena, .Live:
 			case .Equal:
 				if says_empty(assertion, param, steps) {
 					return true
@@ -1535,6 +1535,9 @@ field_value :: proc(v: ^Verifier, value: Value, struct_type, name: string) -> Va
 
 eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (condition: Term, ok: bool) {
 	a := eval_path(v, scope, assertion.values[0]) or_return
+	if assertion.kind == .True || assertion.kind == .False {
+		return make_not(v.solver, a.term) if assertion.kind == .False else a.term, true
+	}
 	b := eval_path(v, scope, assertion.values[1]) or_return
 	for value, i in ([]Value{a, b}) {
 		path := assertion.values[i]
@@ -1679,7 +1682,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			}
 		}
 		return produce(v, scope, assertion.parts[last])
-	case .Equal, .Not_Equal:
+	case .Equal, .Not_Equal, .True, .False:
 		assume(v, eval_comparison(v, scope, assertion) or_return)
 	case .Owns:
 		block, value := eval_memory(v, scope, assertion) or_return
@@ -1763,7 +1766,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			}
 		}
 		return consume(v, scope, assertion.parts[last])
-	case .Equal, .Not_Equal:
+	case .Equal, .Not_Equal, .True, .False:
 		if !proves(v, eval_comparison(v, scope, assertion) or_return) {
 			fail(v, v.pos, "%s, but `%s` isn't proved", scope.purpose, assertion_text(assertion))
 			return
@@ -2425,6 +2428,10 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 		return fmt.aprintf("%s == %s", path_text(values[0]), path_text(values[1]))
 	case .Not_Equal:
 		return fmt.aprintf("%s != %s", path_text(values[0]), path_text(values[1]))
+	case .True:
+		return path_text(values[0])
+	case .False:
+		return fmt.aprintf("!%s", path_text(values[0]))
 	case .Arena:
 		return fmt.aprintf("arena(%s)", list(values))
 	case .Predicate:

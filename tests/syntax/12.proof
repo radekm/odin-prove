@@ -1,0 +1,3 @@
+proc m:
+    requires p and (!p.q or p) and !p
+    ensures !(p or p) // ERROR: expected a value, found `(`

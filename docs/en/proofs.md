@@ -31,9 +31,10 @@ proc list_destroy:
   a structure or an array, then it holds for all pointers in it.
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
-- `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison, see [below](#or).
+- `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison or a boolean, see [below](#or).
 - `==`, `!=`: a pointer, a slice or a string with `nil`, two pointers of the same type, or a string with `""`. An empty slice
   doesn't have to be `nil`.
+- `x`, `!x`: the boolean `x` is `true` or `false`.
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
   precede that use. Allocators in a predicate must be its parameters.
 
@@ -46,7 +47,7 @@ Memory has only one owner, so `owns p from a and owns q from a` also means that 
 it, `free(p, a)` followed by `free(q, a)` could free the same block twice. For the same reason
 `owns n from a and list(n.next, a)` means that `n` isn't in the rest of the list.
 
-This applies only to `owns`, `arena` and predicates which contain them. `in`, `live` and comparisons own nothing:
+This applies only to `owns`, `arena` and predicates which contain them. `in`, `live`, comparisons and booleans own nothing:
 
 - `p in a and q in a`: `p` and `q` can be equal.
 - `owns p from a and p != nil`: both parts are about `p`, only the first one owns it.
@@ -61,12 +62,39 @@ Several `requires` and `borrows` of a procedure mean the same as one with `and`,
 When `A` holds, `A or B` says nothing about `B`. So `n == nil or owns n from a` means that either `n` is `nil` and nothing
 is owned, or `n` isn't `nil` and it's owned.
 
-The verifier continues separately for each possibility, so it must be able to tell them apart. A comparison can be
-decided, ownership can't: nothing in a running program says which part of `owns p from a or owns q from a` holds, so
+The verifier continues separately for each possibility, so it must be able to tell them apart. A comparison or
+a boolean can be decided, ownership can't: nothing in a running program says which part of `owns p from a or owns q from a` holds, so
 neither pointer could be freed. That's why `owns`, `in`, `live`, `arena`, predicates and `and` can't be on the left
 side.
 
-There can be more possibilities, all but the last one must be comparisons: `p == nil or p == q or owns p from a`.
+There can be more possibilities, all but the last one must be comparisons or booleans: `p == nil or p == q or owns p from a`.
+
+A contract can depend on a parameter or on another result:
+
+```
+base :: proc(path: string, new := false, a := context.allocator) -> string {
+	res := path[strings.last_index(path, "/") + 1:]
+	return strings.clone(res, a) if new else res
+}
+
+create :: proc(a: Allocator) -> (n: ^Node, ok: bool) {
+	n = new(Node, a)
+	return n, n != nil
+}
+```
+
+```
+proc base:
+    ensures new or live return from path
+    ensures !new or return == nil or owns return from a
+
+proc create:
+    ensures !ok or owns n from a
+```
+
+`!new or B` is read as "when `new` holds, `B` holds". After `base(path)` the caller knows that the result is a part of `path`,
+after `base(path, true, a)` it can free the result. After `n, ok := create(a)` the caller can free `n` only where `ok` was
+checked. In a loop which frees `n` the invariant can be `is_freed or owns n from a`.
 
 ## Arenas
 
@@ -913,6 +941,7 @@ atom      = "owns" path [ "from" path ]
           | "live" path [ "from" path ]
           | path "in" path
           | value ( "==" | "!=" ) value
+          | [ "!" ] path
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
 value     = path | '""' .

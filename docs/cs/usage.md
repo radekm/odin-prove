@@ -177,7 +177,8 @@ Výpis nemění výsledek ani dotazy.
   (i s `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde i konstanty, typy
   a vnořené procedury.
 - Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, `xs[i]`, `&xs[i]`,
-  `xs[i:j]`, `len(xs)`, aritmetika, porovnání a volání. Literál řezu smí být jen argumentem volání.
+  `xs[i:j]`, `len(xs)`, aritmetika, porovnání a volání. `xs` může být i ukazatel na pole, řez nebo řetězec. Literál řezu
+  smí být jen argumentem volání.
 - Literály struktur a polí pevné délky: `Node{value = 1}`, `Node{first, 1}`, `[2]int{1, 2}`. Typ jde vynechat tam, kde
   ho zná překladač: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Neuvedená pole struktury jsou nulová. Literál se
   nejdřív celý vyhodnotí a až potom uloží, takže `t = {x = t.y, y = t.x}` pole prohodí. `{}` je nulová hodnota všech

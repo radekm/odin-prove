@@ -57,8 +57,8 @@ pointers :: proc(xs: []int, p: rawptr) {
 	q := &pair.empty // ERROR: address of a value with type `Empty` isn't supported yet: `&pair.empty`
 	empty: []Empty
 	r := &empty[0] // ERROR: elements with type `Empty` aren't supported yet: `empty[0]`
-	pointer_to_slice: ^[]int
-	y := pointer_to_slice[0] // ERROR: elements of type `^[]int` aren't supported yet: `pointer_to_slice[0]`
+	pointer_to_dynamic: ^[dynamic]int
+	y := pointer_to_dynamic[0] // ERROR: elements of type `^[dynamic]int` aren't supported yet: `pointer_to_dynamic[0]`
 	n := (^Node)(p) // ERROR: call isn't supported yet: `(^Node)(p)`
 	m := cast(^Node)p // ERROR: conversion from type `rawptr` to `^Node` isn't supported yet
 	_, _, _, _, _ = q, r, y, n, m

@@ -181,7 +181,8 @@ Tracing changes neither the result nor the queries.
   `#unroll`), `break`, `continue`, `fallthrough`, `return`, `defer`, blocks and calls. Constants, types and nested procedures
   can be declared too.
 - Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, `xs[i]`,
-  `&xs[i]`, `xs[i:j]`, `len(xs)`, arithmetic, comparisons and calls. A slice literal can be only an argument of a call.
+  `&xs[i]`, `xs[i:j]`, `len(xs)`, arithmetic, comparisons and calls. `xs` can also be a pointer to an array, a slice or a string.
+  A slice literal can be only an argument of a call.
 - Literals of structures and fixed arrays: `Node{value = 1}`, `Node{first, 1}`, `[2]int{1, 2}`. The type can be left out
   where the compiler knows it: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Fields which aren't mentioned are zero.
   The whole literal is evaluated before it's stored, so `t = {x = t.y, y = t.x}` swaps the fields. `{}` is a zero value of

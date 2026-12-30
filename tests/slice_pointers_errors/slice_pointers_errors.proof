@@ -1,0 +1,47 @@
+proc sum:
+
+proc freed_pointer:
+    requires owns s from a
+
+proc part_of_freed_pointer:
+    requires owns s from a
+
+proc freed_elements:
+    requires owns xs and owns xs^ from a
+
+proc part_after_delete:
+    requires owns xs and owns xs^ from a
+
+proc element_after_delete:
+    requires owns xs and owns xs^ from a
+
+proc delete_part:
+    requires owns xs and owns xs^ from a
+
+proc store_in_live:
+
+proc store_part_in_live:
+
+proc always_nil:
+
+proc part_of_nil:
+
+proc always_outside:
+
+proc variable_ended:
+
+proc replace:
+    borrows owns xs
+
+proc part_replaced_by_index:
+    requires owns other from a
+
+proc element_replaced_by_index:
+
+proc global_replaced_by_index:
+
+proc clear_global:
+
+proc changed_in_loop:
+
+proc iterate:

@@ -245,7 +245,7 @@ freed_element :: proc(a: Allocator) -> int {
 
 appended_from_other :: proc(names: ^[dynamic]string, name, other: string) {
 	append(names, other)
-} // ERROR: but `live names^[_] from name` isn't proved
+} // ERROR: but `names^[_] in name` isn't proved
 
 freed_word :: proc(word: string, a: Allocator) -> int {
 	words := make([dynamic]string, a)

@@ -5,7 +5,7 @@ predicate owner(n: ^Node, a: Allocator):
     owns n from a and next_node(n.next, n.is_owned, a)
 
 proc short_name:
-    ensures new or live return from path
+    ensures new or return in path
     ensures !new or return == nil or owns return from a
 
 proc use_name:
@@ -13,7 +13,7 @@ proc use_name:
 proc pass_on:
 
 proc find:
-    ensures live n from first and (!ok or n != nil)
+    ensures n in first and (!ok or n != nil)
 
 proc create:
     ensures ok or n == nil

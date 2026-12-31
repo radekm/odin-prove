@@ -5,29 +5,29 @@ proc is_separator:
 proc is_abs:
 
 proc base:
-    ensures !new ==> live last_element from path
+    ensures !new ==> last_element in path
     ensures new ==> last_element == nil or owns last_element from allocator
     loop 1:
-        invariant live path from path
+        invariant path in param(path)
 
 proc dir:
     ensures return in allocator
 
 proc split:
-    ensures live dir from path and live file from path
+    ensures dir in path and file in path
 
 proc split_elements:
-    ensures return == nil or (owns return from allocator and each x in return: live x from path)
+    ensures return == nil or (owns return from allocator and each x in return: x in path)
 
 // The result can be just the beginning of an allocated block, so it can't be owned.
 proc clean:
     ensures return in allocator
     loop 1:
-        invariant owns out and live out.s from path and (out.b == nil or owns out.b from context.allocator)
+        invariant owns out and out.s in path and (out.b == nil or owns out.b from context.allocator)
     loop 2:
-        invariant owns out and live out.s from path and (out.b == nil or owns out.b from context.allocator)
+        invariant owns out and out.s in path and (out.b == nil or owns out.b from context.allocator)
     loop 3:
-        invariant owns out and live out.s from path and (out.b == nil or owns out.b from context.allocator)
+        invariant owns out and out.s in path and (out.b == nil or owns out.b from context.allocator)
 
 // `allocator` must not get its memory from the temporary one, because the result would be freed.
 proc join:
@@ -37,14 +37,14 @@ proc join:
         invariant arena(context.temp_allocator)
 
 proc ext:
-    ensures !new ==> live return from path
+    ensures !new ==> return in path
     ensures new ==> return == nil or owns return from allocator
 
 proc name:
-    ensures !new ==> live name from path
+    ensures !new ==> name in path
     ensures new ==> name == nil or owns name from allocator
     loop 1:
-        invariant live name from path
+        invariant name in path
 
 proc lazy_buffer_index:
 

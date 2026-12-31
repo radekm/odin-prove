@@ -14,7 +14,7 @@ proc pick:
 proc use_pick:
 
 proc first_or:
-    ensures live return from name
+    ensures return in name
 
 proc use_first_or:
 

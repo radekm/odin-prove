@@ -17,7 +17,7 @@ proc use_created:
 
 proc choose:
     ensures is_new ==> return == nil or owns return from a
-    ensures !is_new ==> live return from n
+    ensures !is_new ==> return in n
 
 proc use_chosen:
 

@@ -1,0 +1,2 @@
+proc p:
+    ensures p in q(p) // ERROR: expected a value without arguments, found `(`

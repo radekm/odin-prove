@@ -72,7 +72,7 @@ skip :: proc(rest: ^string, count: int) -> string {
 	return next_char(rest)
 }
 
-// The source is the value from the beginning of the call.
+// `old` is the value from the beginning of the call.
 skip_other :: proc(rest, other: ^string) -> string {
 	for len(rest) > 0 {
 		next_char(rest)
@@ -231,4 +231,15 @@ next_other :: proc(rest: ^string, names: []string) -> string {
 use_next_other :: proc(s: string) -> string {
 	rest := s
 	return next_other(&rest, {"a", s})
+}
+
+// `borrows live` only says that new values are from memory which the caller keeps live.
+swap :: proc(left, right: ^string) {
+	left^, right^ = right^, left^
+}
+
+use_swap :: proc(left: string) -> string {
+	rest, name := left, left
+	swap(&rest, &name)
+	return name
 }

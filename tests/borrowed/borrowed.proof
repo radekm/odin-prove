@@ -2,22 +2,22 @@ predicate list(n: ^Node, a: Allocator):
     n == nil or (owns n from a and n.name in a and n.names in a and list(n.next, a))
 
 proc find:
-    ensures live return from first
+    ensures return in first
     loop 1:
-        invariant live n from first
+        invariant n in first
 
 proc find_recursive:
     ensures live return
 
 proc find_hidden:
-    ensures live return from first
+    ensures return in first
     loop 1:
-        invariant live first from first
+        invariant first in param(first)
 
 proc find_hidden_field:
-    ensures live return from view.node
+    ensures return in view.node
     loop 1:
-        invariant live view.node from view.node
+        invariant view.node in param(view).node
 
 proc longer:
     ensures live result and live name
@@ -25,10 +25,10 @@ proc longer:
         invariant live n and live m
 
 proc name_of:
-    ensures live return from n
+    ensures return in n
 
 proc names_of:
-    ensures live return from view.node
+    ensures return in view.node
 
 proc look:
 
@@ -45,7 +45,7 @@ proc use_shared:
     ensures return in a
 
 proc use_live:
-    ensures live return from first
+    ensures return in first
 
 proc use_static:
     requires owns n from a
@@ -72,10 +72,10 @@ proc forward:
     ensures return in a
 
 proc keyword:
-    ensures live return from from
+    ensures return in from
 
 proc use_trusted:
     requires list(first, a)
 
 trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
-    ensures live return from first
+    ensures return in first

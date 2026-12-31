@@ -199,11 +199,11 @@ bad_return_borrowed :: proc(first: ^Node, a: Allocator) -> ^Node {
 }
 
 bad_return_from_other :: proc(first, second: ^Node) -> ^Node {
-	return second // ERROR: but `live second from first` isn't proved
+	return second // ERROR: but `second in first` isn't proved
 }
 
 bad_return_from_any :: proc(first, second: ^Node) -> ^Node {
-	return pick(first, second) // ERROR: ensures `live return from first`, but
+	return pick(first, second) // ERROR: ensures `return in first`, but
 }
 
 bad_lost_source :: proc(first, second: ^Node) -> ^Node {
@@ -211,19 +211,19 @@ bad_lost_source :: proc(first, second: ^Node) -> ^Node {
 	for i := 0; i < 3; i += 1 {
 		n = n.next
 	}
-	return n // ERROR: ensures `live return from first`, but `live n from first` isn't proved
+	return n // ERROR: ensures `return in first`, but `n in first` isn't proved
 }
 
 bad_source_in_loop :: proc(first, second: ^Node) {
 	n := first
-	for n != nil { // ERROR: invariant `live n from first` must hold after each iteration
+	for n != nil { // ERROR: invariant `n in first` must hold after each iteration
 		n = second
 	}
 }
 
 bad_hidden_source :: proc(first, second: ^Node) -> ^Node {
 	first := first
-	for first != nil { // ERROR: `live first from first` must hold after each iteration, but `live first from first` isn't
+	for first != nil { // ERROR: `first in param(first)` must hold after each iteration, but `first in param(first)` isn't
 		first = second
 	}
 	return first
@@ -232,7 +232,7 @@ bad_hidden_source :: proc(first, second: ^Node) -> ^Node {
 // Only the parameter is used after `from`, not the variable which hides it.
 bad_hidden_before_loop :: proc(first, second: ^Node) {
 	first := second
-	for first != nil { // ERROR: `live first from first` must hold before the loop, but `live first from first` isn't
+	for first != nil { // ERROR: `first in param(first)` must hold before the loop, but `first in param(first)` isn't
 		first = first.next
 	}
 }

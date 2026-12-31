@@ -65,9 +65,9 @@ proc join:
         invariant owns b from a
 
 proc words:
-    ensures owns return from a and each x in return: live x from s
+    ensures owns return from a and each x in return: x in s
     loop 1:
-        invariant owns res from a and each x in res: live x from s
+        invariant owns res from a and each x in res: x in s
 
 proc copy_words:
 
@@ -83,10 +83,10 @@ proc rename_tree:
     requires tree in a
 
 proc last:
-    ensures live return from xs
+    ensures return in xs
 
 proc last_of_pointer:
-    ensures live return from xs
+    ensures return in xs
 
 proc new_state:
     ensures state(return, a)

@@ -1,0 +1,1 @@
+predicate old(p: ^int): p == nil // ERROR: `old` can't be a name of a predicate

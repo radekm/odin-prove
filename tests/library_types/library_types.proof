@@ -1,6 +1,6 @@
 proc count_words:
     loop 1:
-        invariant live matcher from matcher
+        invariant matcher in s
 
 proc first_capture:
 

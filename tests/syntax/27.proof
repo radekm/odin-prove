@@ -1,0 +1,2 @@
+proc p:
+    ensures p in return() // ERROR: expected a name or a number of a result, found `)`

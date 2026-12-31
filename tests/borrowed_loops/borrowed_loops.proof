@@ -17,121 +17,121 @@ proc destroy:
 proc look:
 
 proc find:
-    ensures live return from first
+    ensures return in first
 
 proc sum_and_destroy:
     requires list(first, a)
     loop 1:
-        invariant live n from first
+        invariant n in first
 
 proc sum_borrowed:
     borrows list(first, a)
     loop 1:
-        invariant live n from first
+        invariant n in first
 
 proc find_and_use:
     requires list(first, a)
     loop 1:
-        invariant live n from first and live found from first
+        invariant n in first and found in first
 
 proc local_source:
     loop 1:
-        invariant live n from list
+        invariant n in list
 
 proc changed_source:
     loop 1:
-        invariant live n from n
+        invariant n in first
 
 proc hidden_source:
     requires list(first, a)
     loop 1:
-        invariant live first from first
+        invariant first in param(first)
 
 proc owned_list:
     requires owns list from a and list(list.first, a)
     loop 1:
-        invariant live n from list
+        invariant n in list
 
 proc unfolded:
     requires list(first, a) and list(other, a)
     loop 1:
-        invariant live n from first and list(m, a)
+        invariant n in first and list(m, a)
 
 proc change_after_loop:
     requires list(first, a)
     loop 1:
-        invariant live n from first
+        invariant n in first
 
 proc copy_list:
     borrows arena(scratch) and list(first, a)
     ensures list(return, a)
     loop 1:
-        invariant arena(scratch) and live n from first and list(copied, a)
+        invariant arena(scratch) and n in first and list(copied, a)
 
 proc nested:
     borrows tree(first, a)
     loop 1:
-        invariant live n from first
+        invariant n in first
     loop 2:
-        invariant live child from n
+        invariant child in n
     loop 4:
-        invariant live other from first
+        invariant other in first
     loop 5:
-        invariant live m from first
+        invariant m in first
 
 proc repeated:
     requires list(first, a)
     loop 1:
-        invariant live first from first
+        invariant first in first
     loop 2:
-        invariant live n from first
+        invariant n in first
 
 proc two_sources:
     requires list(first, a) and list(second, a)
     loop 1:
-        invariant live n from first and live m from second
+        invariant n in first and m in second
 
 proc joined_sources:
     requires list(first, a) and list(second, a)
     loop 1:
-        invariant live n from view and live m from view
+        invariant n in view and m in view
 
 proc partly_live:
     requires list(view.node, a)
     loop 1:
-        invariant live n from view
+        invariant n in view
 
 proc in_arena:
     requires first in a
     ensures return in a
     loop 1:
-        invariant live n from first and live last from first
+        invariant n in first and last in first
 
 proc reset_other_arena:
     requires arena(scratch) and list(first, a)
     loop 1:
-        invariant arena(scratch) and live n from first
+        invariant arena(scratch) and n in first
 
 proc last_name:
     requires list(first, a)
     loop 1:
-        invariant live n from first and live name from first
+        invariant n in first and name in first
 
 proc borrowed_source:
     requires list(first, a)
     loop 1:
-        invariant live n from found
+        invariant n in found
 
 proc guarded:
     requires list(first, a)
     loop 1:
-        invariant n == nil or live n from first
+        invariant n == nil or n in first
 
 proc empty:
     loop 1:
-        invariant live n from first
+        invariant n in first
 
 proc restart:
     requires list(first, a)
     loop 1:
-        invariant live n from first
+        invariant n in first

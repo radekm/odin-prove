@@ -26,7 +26,7 @@ proc push:
     borrows owns list and nodes(list.first, a)
 
 proc find:
-    ensures live return from list
+    ensures return in list
 
 proc returned:
     ensures owns return

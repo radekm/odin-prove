@@ -3,57 +3,58 @@ predicate list(n: ^Node, a: Allocator):
 
 proc next_char:
     borrows owns rest and live rest^
-    ensures live return from rest^
+    ensures return in old(rest^)
 
 proc count_chars:
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc count_owned:
     requires owns s from a
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc first_char:
-    ensures live return from s
+    ensures return in s
 
 proc second_char:
     borrows owns rest and live rest^
-    ensures live return from rest^
+    ensures return in old(rest^)
 
 proc skip:
     borrows owns rest and live rest^
-    ensures live return from rest^
+    ensures return in old(rest^)
     loop 1:
         invariant owns rest and live rest^
 
 proc skip_other:
     borrows owns rest and live rest^
     borrows owns other and live other^
-    ensures live return from rest^
+    ensures return in old(rest^)
     loop 1:
-        invariant owns rest and live rest^ from rest^
-        invariant owns other and live other^ from other^
+        invariant owns rest and rest^ in old(rest^)
+        invariant owns other and other^ in old(other^)
 
 proc next_match:
     borrows owns matcher and live matcher^
-    ensures live res from matcher^
+    ensures res in old(matcher^)
 
 proc use_matcher:
     loop 1:
-        invariant live matcher from matcher
+        invariant live matcher
 
 proc split:
     borrows owns left and owns right
     borrows live left^ and live right^
-    ensures live a from left^ and live b from right^
+    ensures a in old(left^) and b in old(right^)
+    ensures left^ in old(left^) and right^ in old(right^)
 
 proc use_split:
     requires owns left from a
 
 proc swap_fields:
     borrows owns matcher and live matcher.pattern
-    ensures live return from matcher^.pattern and live matcher.haystack from matcher.pattern
+    ensures return in old(matcher^.pattern) and matcher.haystack in old(matcher.pattern)
 
 proc use_fields:
     requires owns left from a
@@ -65,12 +66,12 @@ proc use_length:
 
 proc advance:
     borrows owns cursor and live cursor^
-    ensures live return from cursor^
+    ensures return in old(cursor^)
 
 proc sum:
     requires list(first, a)
     loop 1:
-        invariant live cursor from cursor
+        invariant cursor in first
 
 proc extend:
     requires first in a
@@ -89,10 +90,10 @@ proc use_take:
 
 proc first_of:
     borrows owns p and live p^
-    ensures live return from p^
+    ensures return in old(p^)
 
 proc use_first_of:
-    ensures live return from s
+    ensures return in s
 
 trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
     borrows owns rest and live rest^
@@ -101,9 +102,18 @@ trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
 proc use_trusted:
     ensures live return
 
+// `rest^` can't be from `names`, which is a slice literal in `use_next_other`.
 proc next_other:
-    borrows owns rest and live rest^
-    ensures live return from rest^
+    borrows owns rest
+    requires live rest^
+    ensures return in old(rest^) and rest^ in old(rest^)
+
+proc swap:
+    borrows owns left and owns right
+    borrows live left^ and live right^
+
+proc use_swap:
+    ensures return in left
 
 proc use_next_other:
-    ensures live return from s
+    ensures return in s

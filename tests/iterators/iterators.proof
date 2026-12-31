@@ -3,36 +3,36 @@ predicate nodes(n: ^Node, a: Allocator):
 
 proc next_char:
     borrows owns rest and live rest^
-    ensures live res from rest^
+    ensures res in old(rest^)
 
 proc count_chars:
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc count_owned:
     requires owns s from a
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc nested:
     loop outer:
-        invariant live left_rest from left
+        invariant left_rest in left
     loop 2:
-        invariant live right_rest from right
+        invariant right_rest in right
 
 proc find_char:
-    ensures live return from s
+    ensures return in s
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc next_node:
     borrows owns cursor and live cursor^
-    ensures live n from cursor^
+    ensures n in old(cursor^)
 
 proc sum_and_destroy:
     requires nodes(first, a)
     loop 1:
-        invariant live cursor from first
+        invariant cursor in first
 
 proc destroy:
     requires nodes(first, a)
@@ -53,37 +53,37 @@ proc destroy_some:
 
 proc next_chunk:
     borrows owns rest and live rest^
-    ensures live chunk from rest^
+    ensures chunk in old(rest^)
 
 proc next_optional:
     borrows owns rest and live rest^
-    ensures live chunk from rest^
+    ensures chunk in old(rest^)
 
 proc sum_chunks:
     loop 1:
-        invariant live rest from xs
+        invariant rest in xs
     loop 2:
-        invariant live rest from xs
+        invariant rest in xs
 
 proc without_first:
-    ensures live rest from xs
+    ensures rest in xs
 
 proc sum_rest:
 
 proc next_pair:
     borrows owns rest and live rest^
-    ensures live res from rest^
+    ensures res in old(rest^)
 
 proc count_same:
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc next_number:
     borrows owns rest and live rest^
 
 proc sum_numbers:
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc next_name:
     borrows arena(scratch)
@@ -96,4 +96,4 @@ proc count_letters:
 
 proc count_words:
     loop 1:
-        invariant live rest from s
+        invariant rest in s

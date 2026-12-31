@@ -14,7 +14,7 @@ choose :: proc(n: ^Node, is_new: bool, a: Allocator) -> ^Node {
 }
 
 wrong_choice :: proc(n: ^Node, is_new: bool, a: Allocator) -> ^Node {
-	return n if is_new else new(Node, a) // ERROR: `wrong_choice` ensures `is_new or live return from n`
+	return n if is_new else new(Node, a) // ERROR: `wrong_choice` ensures `is_new or return in n`
 }
 
 free_chosen :: proc(n: ^Node, is_new: bool, a: Allocator) {

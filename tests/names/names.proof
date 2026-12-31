@@ -1,0 +1,90 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc last:
+    ensures return in param(n)
+    loop 1:
+        invariant n in param(n)
+
+proc last_of_local:
+    ensures return in first
+    loop 1:
+        invariant res in first and first in param(first)
+
+proc last_of_view:
+    ensures return in view.node
+    loop 1:
+        invariant view.node in param(view).node
+
+proc unnamed:
+    ensures return == nil or owns return(0) from a
+    ensures return(1) in s
+    ensures return(2) ==> return(0) != nil
+    ensures !return(2) ==> return(0) == nil
+
+proc use_unnamed:
+    ensures return in s
+
+proc named:
+    ensures return(res) in n
+    loop 1:
+        invariant return(res) in n and res in other
+
+proc use_named:
+    ensures return in n
+
+proc skip_spaces:
+    borrows owns rest and live rest^
+    ensures return in old(rest^)
+    loop 1:
+        invariant owns rest and rest^ in old(rest^)
+
+proc hidden_pointer:
+    borrows owns rest and live rest^
+    ensures return in old(rest^)
+    loop 1:
+        invariant rest == param(rest) and owns rest
+        invariant old in old(param(rest)^) and rest^ in old(param(rest)^)
+
+proc keywords:
+    ensures return in old
+    loop 1:
+        invariant old in param(old)
+
+proc destroy:
+    requires list(n, a)
+    loop 1:
+        invariant list(n, a)
+
+proc consume:
+    requires list(param(first), a)
+
+proc wrapper:
+    requires list(n, a)
+    loop 1:
+        invariant list(param(n), a)
+
+proc next_word:
+    borrows owns rest and live rest^
+    ensures return in old(rest^)
+
+proc skip_prefix:
+    borrows owns rest and live rest^
+    ensures rest^ in old(rest^)
+
+proc skip_any:
+    borrows owns rest
+    requires live rest^
+    ensures rest^ in old(rest^)
+    loop 1:
+        invariant owns rest and rest^ in old(rest^)
+
+proc second_word:
+    ensures return in s
+
+proc advance:
+    borrows owns rest and live rest^
+    ensures rest^ in old(rest^)
+
+proc read_before_free:
+    ensures return in n

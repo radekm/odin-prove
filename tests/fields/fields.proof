@@ -17,7 +17,7 @@ proc destroy:
         invariant nodes(n, a) and owns list
 
 proc find:
-    ensures live return from list
+    ensures return in list
     loop 1:
         invariant live n
 
@@ -82,7 +82,7 @@ proc field_of_shared:
     ensures return in a
 
 proc value_of:
-    ensures live return from n
+    ensures return in n
 
 proc borrowed_field:
 

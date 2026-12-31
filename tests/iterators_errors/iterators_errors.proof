@@ -3,19 +3,19 @@ predicate nodes(n: ^Node, a: Allocator):
 
 proc next_char:
     borrows owns rest and live rest^
-    ensures live res from rest^
+    ensures res in old(rest^)
 
 proc no_invariant:
 
 proc freed_source:
     requires owns s from a
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc freed_after_loop:
     requires owns s from a
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc pop:
     borrows owns list and nodes(list.first, a)
@@ -66,11 +66,11 @@ proc used_after_loop:
 proc used_after_last:
     requires owns s from a
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc rows:
     borrows owns count
-    ensures live res from xs
+    ensures res in xs
 
 proc freed_rows:
 

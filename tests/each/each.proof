@@ -1,0 +1,97 @@
+proc look:
+
+proc look_at_all:
+
+proc first:
+    ensures live return from xs
+
+proc split_lines:
+    ensures return == nil or (owns return from a and each x in return: live x from s)
+
+proc use_split:
+    loop 1:
+        invariant live lines from lines
+
+proc first_line:
+    ensures live return from s
+
+proc prefixes:
+    ensures return == nil or (owns return from a and each x in return: live x from s)
+    loop 1:
+        invariant parts == nil or (owns parts from a and each x in parts: live x from s)
+
+proc empty:
+    ensures return == nil or (owns return from a and each x in return: live x from s)
+
+proc owned_text:
+    requires owns s from a
+    loop 1:
+        invariant live parts from parts
+
+proc copies:
+    ensures return == nil or (owns return from a and each x in return: x in b)
+    loop 1:
+        invariant res == nil or (owns res from a and each x in res: x in b)
+
+proc use_copies:
+
+proc add_to:
+    borrows owns xs
+
+proc swap:
+    borrows owns xs and each x in xs: live x
+
+proc reverse:
+    borrows owns xs and each x in xs: live x
+    loop 1:
+        invariant owns xs and each x in xs: live x
+
+proc last:
+    borrows owns xs and each x in xs: live x
+    ensures live return
+
+proc use_last:
+    ensures live return from s
+
+proc named_nodes:
+    ensures return == nil or (owns return from a and each n in return: (live n.name from s and live n.names from s))
+    loop 1:
+        invariant nodes == nil or (owns nodes from a and each n in nodes: (live n.name from s and live n.names from s))
+
+proc use_named_nodes:
+    ensures live return from s
+    loop 1:
+        invariant nodes == nil or (owns nodes from a and each n in nodes: (live n.name from s and live n.names from s))
+
+proc in_arena:
+    borrows owns names and each x in names^: x in a
+
+proc use_in_arena:
+    borrows arena(a)
+    loop 1:
+        invariant arena(a) and each x in names: x in a
+
+proc nodes_in_arena:
+    ensures return == nil or (owns return from b and each n in return: n in a)
+
+proc table_names:
+    requires owns t and owns t.extra from a and each x in t.names: live x and each each in t.extra: live each
+    ensures owns t and owns t.extra from a and each x in t.names: live x and each each in t.extra: live each
+
+proc use_table:
+
+proc by_value:
+    requires each x in names: x in a
+    ensures return in a
+
+proc use_by_value:
+    ensures return in a
+
+// `s` after `from` is the parameter.
+proc hidden:
+    ensures return == nil or (owns return from a and each s in return: live s from s)
+
+trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
+    borrows owns xs and each x in xs: live x
+
+proc use_trusted:

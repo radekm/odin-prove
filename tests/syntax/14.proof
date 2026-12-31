@@ -1,0 +1,2 @@
+proc n:
+    requires each x in xs: x == nil or x in a // ERROR: only `live` and `in` can be used inside `each`

@@ -1,6 +1,7 @@
 package odin_prove
 
 import "core:odin/tokenizer"
+import "core:slice"
 import "core:strings"
 
 Proofs :: struct {
@@ -53,6 +54,7 @@ Assertion_Kind :: enum {
 	False, // likewise
 	Arena,
 	Predicate,
+	Each, // the only one of `parts` holds for all elements of `values[0]`
 	And, // memory owned by different `parts` is different
 	Or, // all `parts` but the last one are comparisons or booleans, the last one holds when none of them does
 }
@@ -64,6 +66,7 @@ Assertion :: struct {
 	parts:          []^Assertion,
 	predicate_name: string,
 	predicate:      ^Predicate, // set by `bind_assertion`
+	element_name:   string, // for `Each`
 }
 
 Path_Root :: enum {
@@ -73,6 +76,7 @@ Path_Root :: enum {
 	Param, // `index` is the order in the procedure or the predicate
 	Result, // likewise
 	Local, // `index` is the entity
+	Element, // of `array`
 }
 
 Path :: struct {
@@ -83,6 +87,7 @@ Path :: struct {
 	// set by `bind_assertion`
 	root:  Path_Root,
 	index: int,
+	array: ^Path, // a slice too, nil for other roots than `Element`
 	types: []string, // of the root and after each step
 }
 
@@ -223,6 +228,22 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			if peek(q) == "from" {
 				next(q)
 				append(&values, parse_path(q) or_return)
+			}
+
+		case peek(q) == "each" && is_name(peek(q, 1)) && peek(q, 2) == "in":
+			next(q)
+			assertion.kind = .Each
+			assertion.element_name = next(q).text
+			next(q)
+			append(&values, parse_path(q) or_return)
+			expect(q, ":") or_return
+			body := parse_atom(q) or_return
+			assertion.parts = slice.clone([]^Assertion{body})
+			for part in body.parts if body.kind == .And else assertion.parts {
+				if part.kind != .Live && part.kind != .In {
+					report(q.program, .Error, part.pos, "only `live` and `in` can be used inside `each`")
+					return
+				}
 			}
 
 		case peek(q) == "!":

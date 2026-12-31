@@ -953,6 +953,17 @@ read_fields :: proc(v: ^Verifier, value: Value, fields: []Place_Field, type: str
 		}
 		if region, is_known := shared_region(v, values, type); is_known {
 			add_shared(v, result, type, region, pos)
+			return
+		}
+		for value in values { // for messages
+			#reverse for lost in v.lost {
+				if lost.kind == .Shared && lost.pointer == data_pointer(value) {
+					copy := lost
+					copy.pointer = data_pointer(result)
+					append(&v.lost, copy)
+					return
+				}
+			}
 		}
 	}
 	if is_element {

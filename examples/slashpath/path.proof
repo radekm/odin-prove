@@ -17,7 +17,7 @@ proc split:
     ensures live dir from path and live file from path
 
 proc split_elements:
-    ensures return == nil or owns return from allocator
+    ensures return == nil or (owns return from allocator and each x in return: live x from path)
 
 // The result can be just the beginning of an allocated block, so it can't be owned.
 proc clean:

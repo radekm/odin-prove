@@ -13,7 +13,8 @@ OPAQUE :: Term(-1)
 ARRAY :: Term(-2) // `term` of arrays
 
 // `term` is used for booleans, numbers, enumerations, allocators and pointers. Structures have `fields` instead,
-// strings and slices have two: a pointer and a length. Nothing is known about other values and their `term` is `OPAQUE`.
+// strings and slices have two: a pointer and a length, dynamic arrays have `DYNAMIC_FIELDS`. Nothing is known about
+// other values and their `term` is `OPAQUE`.
 //
 // Values of elements of arrays aren't tracked. Each pointer in an element of an array is `nil`, refers to static data, or
 // it's the same as in one of `fields`. When these can be any pointers, `fields` have a value made of new symbols.
@@ -23,6 +24,11 @@ Value :: struct {
 	term:   Term,
 	fields: []Value, // never changed in place
 }
+
+// A pointer, a length, a capacity and an allocator. Values with the same pointer have the same capacity and allocator too,
+// but their lengths can differ. Before the first allocation the pointer is `nil` and the allocator can be missing, which is
+// written as zero. It's set to `context.allocator` when the array grows.
+DYNAMIC_FIELDS :: 4
 
 Chunk_Kind :: enum {
 	Block,
@@ -38,7 +44,7 @@ Chunk :: struct {
 	pointer:   Term, // of a block or shared memory
 	allocator: Term, // not for predicates, for shared memory it can be a region, see `is_region`
 
-	// block
+	// block, memory of a dynamic array can be `nil`
 	is_field:   bool, // it was taken out of a larger block, which has the same allocator, so it can't be freed
 	is_unnamed: bool, // `owns` had no `from`, so the block could be from any allocator
 	type:      string, // of `value`, see `memory_type`
@@ -48,6 +54,8 @@ Chunk :: struct {
 	// predicate
 	predicate: ^Predicate,
 	args:      []Value,
+
+	context_allocator: Term, // the current one when the predicate was created, see `contains_owns`
 }
 
 // `&base.field` was used. Blocks are split only on fields from here. It's also used for `&base[i]` and `base[i:j]`, where
@@ -169,6 +177,8 @@ Scope :: struct {
 	live:    [dynamic]Live_Argument, // for requirements of `callee`
 	sources: []Loop_Source, // for invariants
 	purpose: string, // for messages, it says what the assertion is for
+
+	context_allocator: Maybe(Term), // of a predicate, contracts have it in `params`
 }
 
 // `callee` needs live memory in the value, which was behind an owned pointer when the assertion was consumed.
@@ -394,6 +404,12 @@ make_value :: proc(v: ^Verifier, type: string, is_zero := false) -> Value {
 			field.term = make_integer(v.solver, 0) if is_zero else make_symbol(v.solver, .Int)
 		}
 		return value
+	case .Dynamic:
+		value := Value{OPAQUE, make([]Value, DYNAMIC_FIELDS)}
+		for &field in value.fields {
+			field.term = make_integer(v.solver, 0) if is_zero else make_symbol(v.solver, .Int)
+		}
+		return value
 	case .Unknown:
 	}
 	return {term = OPAQUE}
@@ -420,12 +436,17 @@ inner_values :: proc(value: Value, fields: []Place_Field) -> (values: []Value, i
 	return
 }
 
-// The pointer in a pointer, a string or a slice.
+// The pointer in a pointer, a string, a slice or a dynamic array.
 data_pointer :: proc(value: Value) -> Term {
 	return value.fields[0].term if len(value.fields) > 0 else value.term
 }
 
-// Whether a string or a slice has no elements, or a pointer is `nil`.
+// The allocator stored in a dynamic array, zero when it's missing.
+array_allocator :: proc(v: ^Verifier, array: Value) -> Term {
+	return array.fields[3].term if len(array.fields) == DYNAMIC_FIELDS else make_integer(v.solver, 0) // `nil` in assertions
+}
+
+// Whether a string, a slice or a dynamic array has no elements, or a pointer is `nil`.
 is_empty :: proc(v: ^Verifier, value: Value) -> Term {
 	size := value.fields[1].term if len(value.fields) > 0 else value.term
 	return make_equal(v.solver, size, make_integer(v.solver, 0))
@@ -434,17 +455,18 @@ is_empty :: proc(v: ^Verifier, value: Value) -> Term {
 // Nothing is assumed for elements without a size, `make` returns `nil` with the wanted length for them.
 assume_nil_is_empty :: proc(v: ^Verifier, value: Value, type: string) {
 	memory := memory_type(v.p, type)
-	if len(value.fields) == 2 && is_elements(memory) && has_size(v.p, memory) {
+	if len(value.fields) > 0 && is_elements(memory) && has_size(v.p, memory) {
 		assume(v, make_or(v.solver, make_not(v.solver, is_null(v, data_pointer(value))), is_empty(v, value)))
 	}
 }
 
-// Whether the value refers to no memory.
+// Whether the value refers to no memory. An empty dynamic array still has some, which its longer copies use too.
 proves_no_memory :: proc(v: ^Verifier, value: Value) -> bool {
-	return proves(v, is_empty(v, value)) || proves(v, is_null(v, data_pointer(value)))
+	return len(value.fields) != DYNAMIC_FIELDS && proves(v, is_empty(v, value)) ||
+	       proves(v, is_null(v, data_pointer(value)))
 }
 
-// The type of memory to which a pointer, a string or a slice refers.
+// The type of memory to which a pointer, a string, a slice or a dynamic array refers.
 memory_type :: proc(p: ^Program, type: string) -> string {
 	definition, kind := resolve_type(p, type)
 	#partial switch kind {
@@ -452,6 +474,8 @@ memory_type :: proc(p: ^Program, type: string) -> string {
 		return definition[1:]
 	case .String, .Slice:
 		return strings.concatenate({ELEMENTS, element_type(p, type)})
+	case .Dynamic:
+		return strings.concatenate({DYNAMIC_ELEMENTS, element_type(p, type)})
 	}
 	return ""
 }
@@ -461,12 +485,13 @@ pointed_type :: proc(p: ^Program, type: string) -> string {
 	return definition[1:] if kind == .Pointer else ""
 }
 
-// A pointer to the block, or a slice of it with an unknown length.
+// A pointer to the block, or a slice or a dynamic array with an unknown length.
 pointer_to_block :: proc(v: ^Verifier, block: Chunk) -> (value: Value, type: string) {
 	if !is_elements(block.type) {
 		return {term = block.pointer}, strings.concatenate({"^", block.type})
 	}
-	type = strings.concatenate({"[]", block.type[len(ELEMENTS):]})
+	kind := "[dynamic]" if strings.has_prefix(block.type, DYNAMIC_ELEMENTS) else "[]"
+	type = strings.concatenate({kind, element_type(v.p, block.type)})
 	value = make_value(v, type)
 	value.fields[0].term = block.pointer
 	return
@@ -517,10 +542,16 @@ proves_same_pointers :: proc(v: ^Verifier, a, b: Value, type: string, split: []i
 }
 
 add_block :: proc(v: ^Verifier, block: Chunk) {
-	assume(v, make_not(v.solver, is_null(v, block.pointer)))
+	no_memory := FALSE
+	if strings.has_prefix(block.type, DYNAMIC_ELEMENTS) {
+		no_memory = is_null(v, block.pointer)
+	} else {
+		assume(v, make_not(v.solver, is_null(v, block.pointer)))
+	}
 	for chunk in v.chunks {
 		if chunk.kind == .Block && is_same_type(v.p, chunk.type, block.type) {
-			assume(v, make_not(v.solver, make_equal(v.solver, chunk.pointer, block.pointer)))
+			is_other := make_not(v.solver, make_equal(v.solver, chunk.pointer, block.pointer))
+			assume(v, make_or(v.solver, no_memory, is_other))
 		}
 	}
 	add_chunk(v, block)
@@ -764,22 +795,30 @@ return_arena :: proc(v: ^Verifier, allocator: Term) {
 	}
 }
 
-// Whether the predicate, or another one which it uses, contains `owns` without `from`.
-owns_unnamed :: proc(predicate: ^Predicate) -> bool {
-	search :: proc(visited: ^[dynamic]^Predicate, assertion: ^Assertion) -> bool {
+// Whether the predicate, or another one which it uses, contains `owns` without `from`. With `is_dynamic` it looks for
+// `owns xs from a` with a dynamic array instead. Such a predicate depends on `context.allocator`, see `uses_allocator`.
+contains_owns :: proc(predicate: ^Predicate, is_dynamic := false) -> bool {
+	search :: proc(visited: ^[dynamic]^Predicate, assertion: ^Assertion, is_dynamic: bool) -> bool {
 		for part in assertion.parts {
-			if search(visited, part) {
+			if search(visited, part, is_dynamic) {
 				return true
 			}
 		}
 		if assertion.kind == .Predicate && !slice.contains(visited[:], assertion.predicate) {
 			append(visited, assertion.predicate)
-			return search(visited, assertion.predicate.body)
+			return search(visited, assertion.predicate.body, is_dynamic)
 		}
-		return assertion.kind == .Owns && len(assertion.values) == 1
+		if assertion.kind != .Owns {
+			return false
+		}
+		is_unnamed, path := len(assertion.values) == 1, assertion.values[0]
+		if is_dynamic {
+			return !is_unnamed && strings.has_prefix(path.types[len(path.steps)], "[dynamic]")
+		}
+		return is_unnamed
 	}
 	visited: [dynamic]^Predicate
-	return search(&visited, predicate.body)
+	return search(&visited, predicate.body, is_dynamic)
 }
 
 // Allocators which can be used. An owned arena is different from arenas of all the others.
@@ -849,7 +888,7 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 					ok, full_reason = is_live(v, chunk.allocator, reason)
 				}
 			case .Predicate:
-				if owns_unnamed(chunk.predicate) { // the blocks must be checked one by one
+				if contains_owns(chunk.predicate) { // the blocks must be checked one by one
 					if unfold(v, i) || len(chunks) == i || chunks[i].id != chunk.id {
 						continue
 					}
@@ -913,7 +952,7 @@ find_shared :: proc(v: ^Verifier, pointer: Term, allocator := OPAQUE) -> int {
 		if !proves(v, make_equal(v.solver, address.pointer, pointer)) {
 			continue
 		}
-		if proves(v, FALSE) { // all pointers are the same, so it could go on forever
+		if proves(v, is_null(v, pointer)) { // the base can be the same, so it could go on forever
 			break
 		}
 		if base := find_shared(v, address.base, allocator); base >= 0 {
@@ -931,7 +970,7 @@ find_shared :: proc(v: ^Verifier, pointer: Term, allocator := OPAQUE) -> int {
 add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, pos: tokenizer.Pos) {
 	allocator := allocator
 	#partial switch _, kind := resolve_type(v.p, type); kind {
-	case .Pointer, .String, .Slice:
+	case .Pointer, .String, .Slice, .Dynamic:
 		pointer := data_pointer(value)
 		if pointer == OPAQUE || pointer == make_integer(v.solver, 0) {
 			return
@@ -981,7 +1020,7 @@ check_shared :: proc(
 			check_shared(v, element, element_type(v.p, type), allocator, pos, purpose) or_return
 		}
 		return true
-	case .Pointer, .String, .Slice:
+	case .Pointer, .String, .Slice, .Dynamic:
 		pointer := data_pointer(value)
 		if pointer == OPAQUE {
 			break
@@ -1032,9 +1071,9 @@ check_shared :: proc(
 	return
 }
 
-// A pointer, a string or a slice in a parameter which contracts give no memory to, so the memory must only be live
-// during the call, including everything reachable from it. The callee can't store pointers there. Contracts can say the same
-// about a value behind an owned pointer, which itself can be changed by the callee.
+// A pointer, a string, a slice or a dynamic array in a parameter which contracts give no memory to, so the memory must only
+// be live during the call, including everything reachable from it. The callee can't store pointers there. Contracts can say
+// the same about a value behind an owned pointer, which itself can be changed by the callee.
 Live_Place :: struct {
 	param:     int,
 	steps:     []string, // see `full_steps`
@@ -1071,7 +1110,7 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 		_, kind := resolve_type(p, candidate.type)
 		switch kind {
 		case .Nil, .Boolean, .Number, .Enum, .Allocator:
-		case .Pointer, .String, .Slice, .Unknown:
+		case .Pointer, .String, .Slice, .Dynamic, .Unknown:
 			append(live, candidate)
 		case .Array:
 			if !is_plain(p, candidate.type) {
@@ -1127,7 +1166,7 @@ full_steps :: proc(p: ^Program, path: Path) -> []string {
 	steps: [dynamic]string
 	if path.root == .Element {
 		append(&steps, ..full_steps(p, path.array^))
-		if _, kind := resolve_type(p, path.array.types[len(path.array.steps)]); kind == .Slice {
+		if _, kind := resolve_type(p, path.array.types[len(path.array.steps)]); kind == .Slice || kind == .Dynamic {
 			append(&steps, "^")
 		}
 		append(&steps, "[_]")
@@ -1205,7 +1244,7 @@ check_live :: proc(
 			check_live(v, visited, element, element_type(v.p, type), pos, purpose) or_return
 		}
 		return true
-	case .Pointer, .String, .Slice:
+	case .Pointer, .String, .Slice, .Dynamic:
 		pointer := data_pointer(value)
 		if pointer == OPAQUE {
 			break
@@ -1370,7 +1409,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 			return false
 		case .Array:
 			return is_plain(p, type)
-		case .Pointer, .String, .Slice, .Struct:
+		case .Pointer, .String, .Slice, .Dynamic, .Struct:
 		}
 		for assertion, i in known {
 			switch assertion.kind {
@@ -1393,7 +1432,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 					continue
 				}
 				if kind != .Pointer {
-					return kind == .String || is_plain(p, definition[2:])
+					return is_plain(p, element_type(p, type))
 				}
 				if _, pointed_kind := resolve_type(p, definition[1:]); pointed_kind == .Struct {
 					return search_fields(p, visited, known, param, steps, definition[1:])
@@ -1545,7 +1584,7 @@ eval_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (el
 	path := assertion.values[0]
 	array := eval_path(v, scope, path) or_return
 	type := path.types[len(path.steps)]
-	if _, kind := resolve_type(v.p, type); kind == .Slice {
+	if _, kind := resolve_type(v.p, type); kind == .Slice || kind == .Dynamic {
 		pointer, is_found := data_pointer(array), false
 		for owned in scope.owned {
 			is_candidate := is_same_type(v.p, owned.type, memory_type(v.p, type))
@@ -1644,7 +1683,7 @@ check_region :: proc(
 			check_region(v, element, element_type(v.p, type), region, assertion, purpose) or_return
 		}
 		return true
-	case .Pointer, .String, .Slice:
+	case .Pointer, .String, .Slice, .Dynamic:
 		pointer := data_pointer(value)
 		if pointer != OPAQUE && (proves_no_memory(v, value) || find_shared(v, pointer, region) >= 0) {
 			return true
@@ -1668,8 +1707,10 @@ eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chun
 	path := assertion.values[0]
 	value = eval_path(v, scope, path) or_return
 	allocator: Term
+	type := path.types[len(path.steps)]
 	if len(assertion.values) == 1 {
-		allocator = make_symbol(v.solver, .Int)
+		_, kind := resolve_type(v.p, type)
+		allocator = array_allocator(v, value) if kind == .Dynamic else make_symbol(v.solver, .Int)
 	} else {
 		allocator = (eval_path(v, scope, assertion.values[1]) or_return).term
 	}
@@ -1678,7 +1719,7 @@ eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chun
 		pos       = v.pos,
 		pointer   = data_pointer(value),
 		allocator = allocator,
-		type      = memory_type(v.p, path.types[len(path.steps)]),
+		type      = memory_type(v.p, type),
 	}
 	chunk.is_unnamed = assertion.kind == .Owns && len(assertion.values) == 1
 	if chunk.pointer == OPAQUE || chunk.allocator == OPAQUE {
@@ -1698,7 +1739,7 @@ eval_arena :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (arena
 }
 
 eval_predicate :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chunk: Chunk, ok: bool) {
-	chunk = {kind = .Predicate, pos = v.pos, predicate = assertion.predicate}
+	chunk = {kind = .Predicate, pos = v.pos, predicate = assertion.predicate, context_allocator = scope_context(v, scope)}
 	chunk.args = make([]Value, len(assertion.values))
 	for value, i in assertion.values {
 		chunk.args[i] = eval_path(v, scope, value) or_return
@@ -1708,6 +1749,43 @@ eval_predicate :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (c
 		}
 	}
 	return chunk, true
+}
+
+// `context.allocator` for which the assertion holds. In invariants it's the current one.
+scope_context :: proc(v: ^Verifier, scope: ^Scope) -> Term {
+	if allocator, is_known := scope.context_allocator.?; is_known {
+		return allocator
+	}
+	procedure := scope.callee if scope.callee != nil else v.procedure
+	for param, i in procedure.params {
+		if param.name == "context.allocator" {
+			return scope.params[i].term
+		}
+	}
+	return make_symbol(v.solver, .Int)
+}
+
+// Whether the dynamic array has no allocator yet.
+misses_allocator :: proc(v: ^Verifier, array: Value) -> Term {
+	zero := make_integer(v.solver, 0)
+	for param, i in v.procedure.params { // these are never empty, see `docs/en/usage.md`
+		if _, kind := resolve_type(v.p, param.type); kind == .Allocator && i < len(v.params) {
+			fact := make_not(v.solver, make_equal(v.solver, v.params[i].term, zero))
+			if !slice.contains(v.facts[:], fact) {
+				assume(v, fact)
+			}
+		}
+	}
+	return make_equal(v.solver, array_allocator(v, array), zero)
+}
+
+// Whether the dynamic array uses `allocator`. One without any uses `context.allocator`, so then these must be the same.
+uses_allocator :: proc(v: ^Verifier, array: Value, allocator, context_allocator: Term) -> Term {
+	s := v.solver
+	is_missing := misses_allocator(v, array)
+	is_same := make_equal(s, array_allocator(v, array), allocator)
+	is_context := make_equal(s, allocator, context_allocator)
+	return make_or(s, make_and(s, make_not(s, is_missing), is_same), make_and(s, is_missing, is_context))
 }
 
 // Adds what the assertion says to the state.
@@ -1734,7 +1812,21 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		assume(v, eval_comparison(v, scope, assertion) or_return)
 	case .Owns:
 		block, value := eval_memory(v, scope, assertion) or_return
-		assume(v, make_not(v.solver, is_empty(v, value)))
+		if strings.has_prefix(block.type, DYNAMIC_ELEMENTS) {
+			path := assertion.values[0]
+			assume_nil_is_empty(v, value, path.types[len(path.steps)])
+			assume(v, make_or(v.solver, make_not(v.solver, misses_allocator(v, value)), is_null(v, block.pointer)))
+			if !block.is_unnamed {
+				assume(v, uses_allocator(v, value, block.allocator, scope_context(v, scope)))
+			}
+			if proves(v, is_null(v, block.pointer)) {
+				block.value = make_value(v, block.type, is_zero = true)
+				append(&scope.owned, block) // `each` can mention its elements
+				return true
+			}
+		} else {
+			assume(v, make_not(v.solver, is_empty(v, value)))
+		}
 		block.value = make_value(v, block.type)
 		if block.is_unnamed {
 			for local in v.locals {
@@ -1825,7 +1917,31 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			return
 		}
 	case .Owns:
-		wanted, _ := eval_memory(v, scope, assertion) or_return
+		wanted, value := eval_memory(v, scope, assertion) or_return
+		if strings.has_prefix(wanted.type, DYNAMIC_ELEMENTS) {
+			if !wanted.is_unnamed && !proves(v, uses_allocator(v, value, wanted.allocator, scope_context(v, scope))) {
+				reason := ""
+				if name := describe_term(v, array_allocator(v, value)); proves(v, misses_allocator(v, value)) {
+					reason = "\n\tit has no allocator yet, so it would use `context.allocator`, `make` can set another one"
+				} else if name != "?" {
+					reason = fmt.aprintf("\n\tit uses `%s`", name)
+				}
+				for chunk in v.chunks {
+					if reason == "" && chunk.kind == .Block && chunk.pointer == wanted.pointer {
+						reason = fmt.aprintf("\n\towned here: `%s` (from %d:%d)", describe_chunk(v, chunk), chunk.pos.line,
+						                     chunk.pos.column)
+					}
+				}
+				fail(v, v.pos, "%s, but it isn't proved that `%s` uses allocator `%s`%s", scope.purpose,
+				     path_text(assertion.values[0]), path_text(assertion.values[1]), reason)
+				return
+			}
+			if proves(v, is_null(v, wanted.pointer)) {
+				wanted.value = make_value(v, wanted.type, is_zero = true)
+				append(&scope.owned, wanted)
+				return true
+			}
+		}
 		index := find_block(v, wanted.pointer, wanted.type)
 		if index < 0 {
 			fail(v, v.pos, "%s, but `%s` isn't proved%s", scope.purpose, describe_chunk(v, wanted),
@@ -1837,6 +1953,8 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			if !block.is_unnamed && !block.is_field && block.allocator != v.stack {
 				append(&v.origins, Origin{block.pointer, block.allocator})
 			}
+		} else if strings.has_prefix(wanted.type, DYNAMIC_ELEMENTS) { // already checked
+			block.allocator = wanted.allocator
 		} else if block.is_field || !proves(v, make_equal(v.solver, block.allocator, wanted.allocator)) {
 			fail(v, v.pos, "%s, but `%s` isn't proved, only `%s` is", scope.purpose, describe_chunk(v, wanted),
 			     describe_chunk(v, block))
@@ -1855,6 +1973,10 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 					continue candidates
 				}
 			}
+			is_same_context := chunk.context_allocator == wanted.context_allocator || !contains_owns(chunk.predicate, is_dynamic = true)
+			if !is_same_context && !proves(v, make_equal(v.solver, chunk.context_allocator, wanted.context_allocator)) {
+				continue
+			}
 			for arg, j in chunk.args {
 				if owns_arena(chunk.predicate.body, j, always = false) {
 					append(&v.given, arg.term)
@@ -1864,7 +1986,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			lose_chunk(v, i, scope.purpose)
 			return true
 		}
-		inner := Scope{params = wanted.args, purpose = scope.purpose}
+		inner := Scope{params = wanted.args, purpose = scope.purpose, context_allocator = wanted.context_allocator}
 		return consume(v, &inner, wanted.predicate.body)
 	case .In:
 		wanted, value := eval_memory(v, scope, assertion) or_return
@@ -1959,7 +2081,7 @@ unfold :: proc(v: ^Verifier, index: int) -> (ok: bool) {
 	v.nesting += 1
 	defer v.nesting -= 1
 	ordered_remove(&v.chunks, index)
-	scope := Scope{params = chunk.args}
+	scope := Scope{params = chunk.args, context_allocator = chunk.context_allocator}
 	first, first_shared := len(v.chunks), len(v.shared)
 	produce(v, &scope, chunk.predicate.body) or_return
 	unfolded: Reach
@@ -2106,7 +2228,7 @@ find_owned_array :: proc(v: ^Verifier, pointer: Term, type: string) -> (index: i
 			if !is_same_type(v.p, address.type, type) || !proves(v, make_equal(v.solver, address.pointer, pointer)) {
 				continue
 			}
-			if proves(v, FALSE) { // all pointers are the same, so it could go on forever
+			if proves(v, is_null(v, pointer)) { // the base can be the same, so it could go on forever
 				return -1, nil
 			}
 			if !is_elements(address.type) { // a part has the same elements
@@ -2137,7 +2259,7 @@ shared_region :: proc(v: ^Verifier, values: []Value, type: string) -> (region: T
 				add_pointers(v, reach, element, element_type(v.p, type)) or_return
 			}
 			return value.term == ARRAY
-		case .Pointer, .String, .Slice:
+		case .Pointer, .String, .Slice, .Dynamic:
 			pointer := data_pointer(value)
 			if pointer == OPAQUE {
 				return false
@@ -2264,7 +2386,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 			}
 		}
 		for address in v.addresses {
-			if kind != .Arena && proves(v, make_equal(v.solver, address.pointer, term)) && !proves(v, FALSE) {
+			if kind != .Arena && proves(v, make_equal(v.solver, address.pointer, term)) && !proves(v, is_null(v, term)) {
 				term = address.base // the field could have been lost with the whole structure
 				continue explain
 			}

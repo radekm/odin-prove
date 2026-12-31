@@ -156,6 +156,13 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 				add_name(v, names, value.fields[0].term, {text, true}, values)
 				add_name(v, names, value.fields[1].term, {fmt.aprintf("len(%s)", text), false}, values)
 			}
+		case .Dynamic:
+			if len(value.fields) == DYNAMIC_FIELDS {
+				add_name(v, names, value.fields[0].term, {text, true}, values)
+				add_name(v, names, value.fields[1].term, {fmt.aprintf("len(%s)", text), false}, values)
+				add_name(v, names, value.fields[2].term, {fmt.aprintf("cap(%s)", text), false}, values)
+				add_name(v, names, value.fields[3].term, {fmt.aprintf("%s.allocator", text), true}, values)
+			}
 		case:
 			is_number := kind == .Boolean || kind == .Number || kind == .Enum
 			add_name(v, names, value.term, {text, !is_number}, values)

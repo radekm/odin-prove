@@ -16,6 +16,7 @@ proc list_destroy:
 
 - `owns p from a`: `p` není `nil`, vznikl v `a` a nikdo jiný ho nevlastní. Jde uvolnit pomocí `free(p, a)`, řetězec
   nebo řez pomocí `delete(p, a)`. Řetězec ani řez není prázdný a je to celý blok, ne jeho [část](#řezy-a-řetězce).
+  Pro [dynamická pole](#dynamická-pole) to znamená něco trochu jiného.
 - `owns p`: totéž, ale není znám alokátor, takže `p` nejde uvolnit. Může to být i adresa
   [lokální proměnné](#adresy-proměnných) nebo [pole struktury](#adresy-polí).
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
@@ -29,11 +30,11 @@ proc list_destroy:
   například `live p^`, viz [níže](#živé-hodnoty-za-vlastněným-ukazatelem). `p` smí být i struktura nebo pole, pak to platí
   pro všechny ukazatele v nich.
 - `each x in xs: A`: `A` platí pro každý prvek `x` řezu nebo pole `xs`. `A` smí být jen `live`, `in`, nebo několik takových
-  tvrzení spojených `and` v závorce, viz [níže](#tvrzení-o-prvcích).
+  tvrzení spojených `and` v závorce. `xs` smí být i dynamické pole, viz [níže](#tvrzení-o-prvcích).
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání nebo `bool`, viz [níže](#or).
-- `==`, `!=`: ukazatel, řez nebo řetězec s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`. Prázdný řez nebo
+- `==`, `!=`: ukazatel, řez, dynamické pole nebo řetězec s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`. Prázdný řez nebo
   řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
 - `x`, `!x`: `x` typu `bool` je `true`, nebo `false`.
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
@@ -290,8 +291,8 @@ volání:
 - Neresetuje žádnou arénu, ani `context.temp_allocator`.
 
 `owns res from allocator` slibuje, že `res` je celý blok. Pro `strings.split_n` to neplatí, protože může vrátit jen část
-alokovaného řezu. Procedury s `^strings.Builder` zatím popsat nejde: po `b := a` používají oba buildery stejnou paměť, a když
-se jeden zvětší, druhý ukazuje na uvolněnou.
+alokovaného řezu. Procedury, které zapisují do `^strings.Builder`, potřebují `borrows owns b and owns b.buf`, protože builder
+obsahuje [dynamické pole](#dynamická-pole).
 
 ### Živé parametry
 
@@ -779,6 +780,114 @@ Pole `[4]T` je součástí proměnné, struktury nebo bloku, ve kterém leží, 
 Pole v parametru smí obsahovat jen ukazatele, které volající drží [živé](#živé-parametry), nebo ty, o kterých kontrakt říká
 `each x in xs: x in a`.
 
+## Dynamická pole
+
+```
+push :: proc(xs: ^[dynamic]int, x: int, a: Allocator) {
+	append(xs, x)
+}
+
+numbers :: proc(count: int, a: Allocator) -> [dynamic]int {
+	xs := make([dynamic]int, a)
+	for i in 0 ..< count {
+		push(&xs, i, a)
+	}
+	return xs
+}
+
+total :: proc(a: Allocator) -> int {
+	xs := numbers(5, a)
+	defer delete(xs)
+	append(&xs, 5, 6)
+	sum := 0
+	for x in xs {
+		sum += x
+	}
+	return sum
+}
+```
+
+```
+proc push:
+    borrows owns xs and owns xs^ from a
+
+proc numbers:
+    ensures owns return from a
+    loop 1:
+        invariant owns xs from a
+
+proc total:
+    loop 1:
+        invariant owns xs from a
+```
+
+`owns xs from a` znamená, že `xs` používá alokátor `a` a celý jeho blok nevlastní nikdo jiný. Dovoluje pole zvětšit i uvolnit
+pomocí `delete(xs)`. Na rozdíl od řezu smí být pole prázdné, i bez jakéhokoliv bloku, takže `xs == nil or` není potřeba. Pro
+`xs: ^[dynamic]int` je `owns xs` vlastnictví proměnné a `owns xs^` vlastnictví prvků, `append` potřebuje obojí.
+
+`owns xs` bez `from` říká totéž, jen není znám alokátor. Protože si ho pole pamatuje samo, jde zvětšit i uvolnit, ale po
+`free_all` kterékoliv arény se ztratí a volající po `borrows owns xs^` neví, že pole je z `a`.
+
+Pole si při zvětšení může pořídit nový blok a starý uvolnit. Jestli se to stane, záleží na volné kapacitě, a tu ověřovač
+nesleduje. Po každém `append`, `reserve` a `resize` proto nejde použít nic, co ukazovalo do starého bloku: `&xs[i]`, `xs[i:j]`
+ani kopie `xs`.
+
+```
+bad_append :: proc(a: Allocator) {
+	xs := make([dynamic]int, 3, a)
+	first, old := &xs[0], xs
+	append(&xs, 1)
+	first^ = 1 // chyba
+	old[0] = 1 // chyba
+}
+```
+
+- `pop` a `clear` mění jen délku, takže ukazatele i kopie po nich zůstanou živé. Stačí jim, že je pole živé.
+- `xs[:]` je jen část jako u řezů: uvolnit ani zvětšit ji nejde a samostatně se nevlastní.
+- Pole, které je `in a`, jde číst, přepisovat mu prvky a zkracovat ho, ale ne zvětšit. Jiné ukazatele do starého bloku by
+  ověřovač nenašel, a když `a` není aréna, `append` starý blok uvolní. Pole pro strukturu v aréně je proto potřeba nejdřív celé
+  vytvořit v proměnné s `owns xs from a` a pak ho do struktury uložit, tím se převede na `in a`.
+- Pro [ukazatele v prvcích](#ukazatele-v-prvcích) a [`each`](#tvrzení-o-prvcích) platí totéž co u řezů. Zvětšení zachová, co se
+  o prvcích ví, a `append` k tomu přidá uložené hodnoty.
+- Cyklus, který pole zvětšuje, potřebuje invariant jako `owns xs from a`. `for x in xs` čte pole před každou iterací znovu, takže
+  v něm `append(&xs, x)` být smí. `for x in xs[:]` prochází původní prvky.
+- `append(xs, x)` pro `xs == nil` neudělá nic, `pop(&xs)` na prázdném poli program ukončí.
+
+### Pole bez alokátoru
+
+```
+Lines :: struct {
+	starts: [dynamic]int,
+}
+
+add_line :: proc(lines: ^Lines, start: int) {
+	append(&lines.starts, start)
+}
+
+two_lines :: proc() -> int {
+	lines: Lines
+	defer delete(lines.starts)
+	add_line(&lines, 0)
+	add_line(&lines, 10)
+	return len(lines.starts)
+}
+```
+
+```
+proc add_line:
+    borrows owns lines and owns lines.starts from context.allocator
+
+proc two_lines:
+```
+
+Pole deklarované bez hodnoty alokátor nemá. Vezme si `context.allocator`, až když se poprvé zvětší. `owns xs from a` pro něj
+proto platí, jen když je `a` ten samý alokátor jako `context.allocator`. Pro jiný alokátor je potřeba `make([dynamic]int, a)`,
+které nic nealokuje, jen ho nastaví.
+
+Když procedura dostane `owns xs from context.allocator`, neví, jestli pole alokátor už má. Pokud mezitím `context.allocator`
+změní, je `append` chyba, protože by mohl alokovat z nového. V predikátu znamená `context.allocator` ten, který platil, když
+predikát vznikl.
+
 ## Globální proměnné
 
 Globální proměnnou může změnit kterákoliv procedura, takže si ověřovač její hodnotu nepamatuje. Kontrolovat je potřeba
@@ -811,7 +920,8 @@ ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
 nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když se používá adresa `xs` nebo když je to
 globální proměnná, kterou něco v balíčku mění. Jinak je potřeba procházet kopii: `xs := p.xs`. Část jako
-v `for x in p.xs[1:]` kopie je, `p.xs[:]` ani `p.xs[0:]` ne.
+v `for x in p.xs[1:]` kopie je, `p.xs[:]` ani `p.xs[0:]` ne. [Dynamických polí](#dynamická-pole) se to netýká, jejich délku
+čte Odin před každou iterací také znovu.
 
 [Proměnné, jejichž adresa se používá](#adresy-proměnných), jde v cyklu používat i bez invariantu, pokud je invarianty
 nevlastní. Každá iterace musí jejich vlastnictví zachovat. Když cyklus mění ukazatele v takové proměnné, musí invarianty

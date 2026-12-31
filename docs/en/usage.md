@@ -189,7 +189,7 @@ Tracing changes neither the result nor the queries.
 - `matcher_find`, `matcher_match`, `matcher_capture` and `matcher_capture_raw` have `#no_bounds_check`.
 
 The last group shows why `trusted` contracts need care. It seems that `matcher_capture` returns a part of the text, which
-would be `ensures live return from matcher`. That doesn't hold: the pattern `hello()` captures the position after `hello`, and
+would be `ensures return in matcher`. That doesn't hold: the pattern `hello()` captures the position after `hello`, and
 when the text ends there, `matcher_capture` returns the byte after its end. Its contract therefore promises nothing about the
 result and the verifier doesn't allow reading it.
 
@@ -273,10 +273,11 @@ and only contracts of called library procedures are trusted. Some contracts say 
 - Ownership of single elements: a pointer to an owned block which was read from an array can't be used or freed.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
-- Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)` or `borrows owns b.buf`, `live` in
-  `ensures` works only for live parameters and values from `borrows live p^`.
+- `old` anywhere else than on the right side of `in`.
+- Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)` or `borrows owns b.buf`,
+  `return in x` in `ensures` works only for live parameters and for `old(p^)` with `borrows live p^`.
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
-- Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and live n from first`.
+- Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and n in first`.
   A loop therefore can't go through a list and store pointers to it or remove its nodes.
 - Calls `f(g())` where `g` returns several values and each of them is one argument. The values must be stored to variables
   first.

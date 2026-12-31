@@ -23,12 +23,14 @@ proc list_destroy:
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`. Adresa globální
   proměnné `in a` není.
-- `live p from x`: `p` je `nil`, prázdný řetězec, neměnná statická data, nebo ukazuje do paměti dosažitelné
-  z [živého parametru](#živé-parametry) `x`, kterou volající drží živou po celé volání. Bez `from` je z kteréhokoliv
-  živého parametru, viz [níže](#vrácení-ukazatele-ze-živého-parametru). V invariantu smí být `x` i vlastněné, viz
-  [níže](#vlastněná-paměť-v-cyklu). V `requires` a `borrows` se píše bez `from` a jen o hodnotě za vlastněným ukazatelem,
-  například `live p^`, viz [níže](#živé-hodnoty-za-vlastněným-ukazatelem). `p` smí být i struktura nebo pole, pak to platí
-  pro všechny ukazatele v nich.
+- `p in x`, kde `x` není alokátor: totéž pro paměť dosažitelnou z `x`, `p` jde tedy používat, dokud tato paměť platí. Je to
+  `nil`, prázdný řetězec, neměnná statická data, nebo ukazuje do této paměti. V `ensures` musí být `x`
+  [živý parametr](#vrácení-ukazatele-ze-živého-parametru), v invariantu smí být i [vlastněné](#vlastněná-paměť-v-cyklu).
+  V `requires`, `borrows` a predikátech musí být za `in` alokátor. `p` smí být i struktura nebo pole, pak to platí pro všechny
+  ukazatele v nich.
+- `live p`: paměť, na kterou `p` ukazuje, drží volající živou po celé volání, stejně jako u [živých parametrů](#živé-parametry).
+  V `requires` a `borrows` se píše jen o hodnotě za vlastněným ukazatelem, například `live p^`, viz
+  [níže](#živé-hodnoty-za-vlastněným-ukazatelem). `p` smí být i struktura nebo pole.
 - `each x in xs: A`: `A` platí pro každý prvek `x` řezu nebo pole `xs`. `A` smí být jen `live`, `in`, nebo několik takových
   tvrzení spojených `and` v závorce. `xs` smí být i dynamické pole, viz [níže](#tvrzení-o-prvcích).
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
@@ -44,6 +46,44 @@ proc list_destroy:
 
 Tvrzení smí číst jen paměť, kterou samo vlastní díky předchozímu `owns`. `owns n from a and list(n.next, a)` je tedy
 v pořádku, ale v `list(n.next, a) and owns n from a` se `n.next` přečíst nedá.
+
+### Jména
+
+Jméno znamená totéž co v Odinu na tom samém místě a má hodnotu, která platí právě tehdy, kdy tvrzení: v `requires` při volání,
+v `ensures` při návratu a v invariantu na začátku iterace. Když to nestačí, jde říct přesně, co se myslí:
+
+- `param(x)` je parametr `x`, i když ho v těle zakrývá lokální proměnná. Po běžném `n := n` se invariant píše
+  `n in param(n)`, kde jen první `n` je lokální proměnná.
+- `return(x)` je pojmenovaný výsledek, `return(0)` první výsledek a `return(1)` druhý. Samotné `return` je zkratka za
+  `return(0)`. Výsledky beze jména se v invariantech použít nedají.
+- `old(p^)` je hodnota, která za ukazatelem byla při zavolání procedury. Znamená to totéž v `ensures` i v invariantech, nikdy to
+  není hodnota před cyklem ani z předchozí iterace. Zatím smí být jen vpravo od `in`.
+
+```
+next_word :: proc(rest: ^string) -> string {
+	s := rest^
+	i := strings.index_byte(s, ' ')
+	if i < 0 {
+		rest^ = ""
+		return s
+	}
+	rest^ = s[i + 1:]
+	return s[:i]
+}
+```
+
+```
+proc next_word:
+    borrows owns rest and live rest^
+    ensures return in old(rest^)
+```
+
+Když `rest^` je při volání `"one two"`, vrátí procedura `"one"` a v `rest^` nechá `"two"`. Výsledek tedy není v `rest^`, ale
+v `old(rest^)`. Pro samotný parametr `old` potřeba není, protože parametry se v Odinu měnit nedají. Uvnitř `old` smí být jen
+parametry a hodnoty za nimi, zakrytý parametr se píše `old(param(rest)^)`.
+
+Přesnější název by byl `at_proc_start`. `old` se používá proto, že se tak jmenuje i v jiných ověřovačích a jazycích, například
+v Dafny, Viperu a Eiffelu.
 
 ### `and`
 
@@ -91,7 +131,7 @@ create :: proc(a: Allocator) -> (n: ^Node, ok: bool) {
 
 ```
 proc base:
-    ensures !new ==> live return from path
+    ensures !new ==> return in path
     ensures new ==> return == nil or owns return from a
 
 proc create:
@@ -289,7 +329,7 @@ V takovém případě se proto nesmí použít `-disable-assert`.
 - `requires` musí platit při volání procedury, `ensures` při návratu a `borrows` v obou případech. Příkazy
   odložené pomocí `defer` se provedou ještě před návratem.
 - Kontrakty platí i pro výchozí hodnoty parametrů. Tělo na ně spoléhat nemůže, volající smí předat cokoliv jiného.
-- `return` je jediný výsledek, pojmenované výsledky mají svá jména. Výsledky jde použít v `ensures` a v invariantech.
+- Výsledky jde použít v `ensures` a v invariantech, viz [jména](#jména).
 - Ukazatele, řetězce a řezy v parametrech, které nejsou v `owns`, `in` ani v predikátu v `requires` nebo `borrows`, musí
   být živé po celé volání, viz [níže](#živé-parametry).
 - Vnořené procedury se píšou jako `outer.inner`.
@@ -303,7 +343,7 @@ Balíček určuje cesta: `core/strings.proof` patří ke `core:strings`, `core/u
 
 ```
 trusted proc trim_space:
-    ensures live res from s
+    ensures res in s
 
 trusted proc has_prefix:
 ```
@@ -364,16 +404,14 @@ find :: proc(first: ^Node, name: string) -> ^Node {
 
 ```
 proc find:
-    ensures live return from first
+    ensures return in first
     loop 1:
-        invariant live n from first
+        invariant n in first
 ```
 
-V `ensures` musí být za `from` živý parametr nebo jeho pole, například `view.node`. Bez `from first` by výsledek mohl být
-i z `name`, takže by ho volající nemohl použít po ztrátě paměti, ve které je `name`.
-
-Jméno parametru za `from` znamená vždy parametr, i když ho zakrývá lokální proměnná. Po `first := first` se invariant píše
-`live first from first`, kde jen první `first` je lokální proměnná.
+V `ensures` musí být za `in` alokátor, živý parametr, jeho pole, například `view.node`, nebo
+[`old`](#živé-hodnoty-za-vlastněným-ukazatelem). S pouhým `ensures live return` by výsledek mohl být i z `name`, takže by ho
+volající nemohl použít po ztrátě paměti, ve které je `name`.
 
 Co ví volající o výsledku, záleží na tom, kde je argument `first`:
 
@@ -436,11 +474,11 @@ count_chars :: proc(s: string) -> int {
 ```
 proc next_char:
     borrows owns rest and live rest^
-    ensures live return from rest^
+    ensures return in old(rest^)
 
 proc count_chars:
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 ```
 
 `live rest^` v `borrows` říká, že text, na který `rest^` ukazuje, drží volající živý po celé volání. `next_char` tedy
@@ -457,13 +495,13 @@ v `list.first` ukazatel na uvolněnou paměť.
 
 - `requires live p^`: paměť, na kterou ukazují ukazatele v `p^`, a vše, co je z ní dosažitelné, je živé po celé volání.
   Platí pro ni totéž co pro živý parametr, procedura ji nesmí uvolnit ani do ní uložit ukazatel.
-- `borrows live p^`: navíc při návratu ukazují ukazatele v `p^` do stejné paměti jako při volání, nebo jsou `nil` či
-  statické. Po pouhém `requires` volající o nových ukazatelích neví nic.
-- `from rest^` v `ensures` a invariantech znamená vždy hodnotu při volání, i když ji procedura mezitím přepsala.
+- `borrows live p^`: navíc při návratu ukazují ukazatele v `p^` do některé paměti, kterou volající drží živou po celé volání,
+  nebo jsou `nil` či statické. Po pouhém `requires` volající o nových ukazatelích neví nic.
+- `p^ in old(p^)` v `ensures`: ukazatele v `p^` při návratu ukazují do stejné paměti jako při volání.
 - `owns p` musí předcházet, protože tvrzení čte `p^`. Do predikátu `live` napsat nejde.
 
 Volající o výsledku i o novém `rest^` ví totéž, jako kdyby je procedura vrátila ze živého parametru: jsou vypůjčené
-z paměti, na kterou `rest^` ukazoval při volání. Pojistí to i proti tomuto:
+z paměti, na kterou `rest^` ukazoval při volání, protože jinou živou paměť `next_char` nedostala. Pojistí to i proti tomuto:
 
 ```
 bad_count :: proc(s: string, a: Allocator) {
@@ -488,11 +526,24 @@ píše se každé zvlášť:
 ```
 proc next_match:
     borrows owns matcher and live matcher.text and live matcher.pattern
-    ensures live return from matcher.text
+    ensures return in old(matcher.text) and matcher.text in old(matcher.text)
+    ensures matcher.pattern in old(matcher.pattern)
 ```
 
+Totéž je potřeba, když má procedura i další živý parametr. S pouhým `borrows live rest^` by nové `rest^` mohlo být i z něj,
+takže by po jeho ztrátě nešlo použít:
+
+```
+proc skip_prefix:
+    borrows owns rest and live rest^
+    ensures rest^ in old(rest^)
+```
+
+Když je tím dalším argumentem literál řezu, například `skip_any(&rest, {"a", "b"})`, musí být místo `borrows live rest^` jen
+`requires live rest^`. Literál leží na zásobníku, takže z něj nic zůstat nesmí.
+
 Cyklus, který `next_char` volá na proměnnou z parametru, potřebuje v invariantu obojí: `owns rest and live rest^`.
-S více živými parametry je přesnější `live rest^ from rest^`.
+S více živými parametry je přesnější `rest^ in old(rest^)`.
 
 ### Rozporné předpoklady
 
@@ -729,13 +780,13 @@ count_empty :: proc(s: string, a: Allocator) -> int {
 
 ```
 proc split_words:
-    ensures return == nil or (owns return from a and each x in return: live x from s)
+    ensures return == nil or (owns return from a and each x in return: x in s)
     loop 1:
-        invariant words == nil or (owns words from a and each x in words: live x from s)
+        invariant words == nil or (owns words from a and each x in words: x in s)
 
 proc count_empty:
     loop 1:
-        invariant live words from words
+        invariant words in words
 ```
 
 Volající vlastní řez, ale ne řetězce v něm: to jsou části `s`. Smí je proto používat, dokud je živý `s`, a to i po
@@ -743,13 +794,13 @@ Volající vlastní řez, ale ne řetězce v něm: to jsou části `s`. Smí je 
 
 - Do `each` patří jen jedno tvrzení. V `each x in xs: live x and owns p` je `owns p` už mimo, víc tvrzení o prvku musí být
   v závorce.
-- U struktur jde mluvit o jejich polích: `each n in nodes: (live n.name from s and n.next in a)`. O polích, která tvrzení
+- U struktur jde mluvit o jejich polích: `each n in nodes: (n.name in s and n.next in a)`. O polích, která tvrzení
   nezmiňuje, se neví nic. Paměť, na kterou prvek ukazuje, číst nejde, takže `live n.next.name` je chyba.
 - Řez musí to samé tvrzení předtím vlastnit přes `owns xs`. U živého řezu nebo řezu, který je `in a`, totéž platí pro prvky
   samo. Pole pevné délky stačí, aby šlo přečíst: `each x in names: x in a`. `each x in names: live x` je totéž co `live names`.
 - Každá část uvnitř musí mluvit o prvku. `each x in xs: live s` je chyba, protože by to u pole bez prvků platilo vždy.
-- V `requires` a `borrows` se `live x` píše bez `from`, stejně jako [`live p^`](#živé-hodnoty-za-vlastněným-ukazatelem). Volaný
-  smí prvky přesouvat, ale ne uvolnit paměť, na kterou ukazují:
+- V `requires` a `borrows` se místo `x in s` píše `live x`, stejně jako [`live p^`](#živé-hodnoty-za-vlastněným-ukazatelem).
+  Volaný smí prvky přesouvat, ale ne uvolnit paměť, na kterou ukazují:
 
 ```
 swap :: proc(xs: []string, i, j: int) {
@@ -805,7 +856,7 @@ Pole `[4]T` je součástí proměnné, struktury nebo bloku, ve kterém leží, 
 - Ověřovač si pamatuje jen to, které ukazatele se do pole uložily, ne na který index. Pole deklarované bez hodnoty nebo
   vytvořené přes `new` obsahuje `nil`. Po `owns` se o [ukazatelích v prvcích](#ukazatele-v-prvcích) neví nic.
 - Statická data, například řetězcové literály, jde ukládat i v cyklu. Když cyklus ukládá jiné ukazatele, ví se za ním
-  o prvcích jen to, co říkají invarianty, například `live names from s` nebo `each x in names: x in a`.
+  o prvcích jen to, co říkají invarianty, například `names in s` nebo `each x in names: x in a`.
 - `for x in xs` pole nekopíruje. Každá iterace čte prvek z původní paměti, takže musí zůstat živá a změny z předchozích
   iterací jsou vidět.
 
@@ -1027,8 +1078,8 @@ paměti, kterou volající drží živou po celé volání. Pro proměnné, kter
 `live n` je vlastně `n in x`, kde `x` je aréna volajícího, která nemá jméno a během volání se neresetuje. Ukazatele
 přečtené z této paměti jsou také `live`. Na rozdíl od `in a` tam nejde uložit žádný ukazatel, ani když je `live`.
 
-O vlastněném bloku ani o paměti, která je `in a`, `live n` bez `from` neplatí. Procedura je totiž může uvolnit pomocí
-`free` nebo `free_all`. Pro ně slouží invarianty s `owns`, predikátem, `in`, nebo `live … from`.
+O vlastněném bloku ani o paměti, která je `in a`, `live n` neplatí. Procedura je totiž může uvolnit pomocí
+`free` nebo `free_all`. Pro ně slouží invarianty s `owns`, predikátem nebo `in`.
 
 ### Vlastněná paměť v cyklu
 
@@ -1047,29 +1098,31 @@ sum_and_destroy :: proc(first: ^Node, a: Allocator) -> int {
 proc sum_and_destroy:
     requires list(first, a)
     loop 1:
-        invariant live n from first
+        invariant n in first
 ```
 
-S invariantem `list(n, a)` by cyklus uzly, které už prošel, ztratil, a `list_destroy` by nešlo zavolat. `live n from first`
+S invariantem `list(n, a)` by cyklus uzly, které už prošel, ztratil, a `list_destroy` by nešlo zavolat. `n in first`
 nic nevlastní, jen si paměť dosažitelnou z `first` po dobu cyklu vypůjčí. Za cyklem je `list(first, a)` stále vlastněný.
 
 `n` se chová jako [vypůjčený ukazatel](#vrácení-ukazatele-ze-živého-parametru), který vrátila procedura: jde přes něj číst
 a ukládat čísla, ale ne ukazatele, a nejde ho uvolnit. Použít ho jde i za cyklem, dokud se s vypůjčenou pamětí nic
 nestane. V cyklu jde stejně používat i samotný `first`.
 
-- Za `from` může být parametr, výsledek, lokální proměnná, nebo jejich pole. Nesmí se číst přes ukazatel: pro
-  `list: ^List` se místo `live n from list.first` píše `live n from list`. Výjimkou jsou hodnoty, které jsou
+- Vpravo od `in` může být alokátor, parametr, výsledek, lokální proměnná, nebo jejich pole. Nesmí se číst přes ukazatel: pro
+  `list: ^List` se místo `n in list.first` píše `n in list`. Výjimkou je `old` s hodnotami, které jsou
   [živé podle kontraktu](#živé-hodnoty-za-vlastněným-ukazatelem).
-- Myslí se hodnota, kterou měla proměnná před cyklem, i když ji cyklus změní. Parametr má vždy svou původní hodnotu.
+- Cyklus proměnnou vpravo od `in` nesmí měnit, u `n in n` s `n = n.next` by se nevědělo, kam `n` ukazovalo na začátku.
+  Slouží k tomu jiná proměnná, nebo `param(n)`, když je `n` i parametr.
+- `first in first` neříká o hodnotě `first` nic nového, ale dovolí cyklu paměť dosažitelnou z `first` používat.
 - Vše, co je z `first` dosažitelné, musí být před cyklem živé. Predikát proto musí mluvit o všech ukazatelích ve své
   paměti, stejně jako když se `first` předává jako [živý parametr](#živé-parametry).
-- Invarianty nesmí tutéž paměť zároveň vlastnit, takže `list(first, a) and live n from first` je chyba. Totéž platí pro
+- Invarianty nesmí tutéž paměť zároveň vlastnit, takže `list(first, a) and n in first` je chyba. Totéž platí pro
   `arena(a)`, když je z `a` něco, co je z `first` dosažitelné.
 - Když platí `first in a`, je i `n` v cyklu `in a`, takže přes něj jde ukládat ukazatele `in a`.
 
 Vnořený cyklus si může vypůjčit jen to, co smí používat tělo vnějšího cyklu. Když vnější cyklus prochází seznam pomocí
-`live n from first`, stačí ve vnitřním `live m from first` nebo `live m from n`. Když vnější cyklus seznam neprochází,
-potřebuje invariant `live first from first`.
+`n in first`, stačí ve vnitřním `m in first` nebo `m in n`. Když vnější cyklus seznam neprochází,
+potřebuje invariant `first in first`.
 
 ### Iterátory
 
@@ -1101,11 +1154,11 @@ count_chars :: proc(s: string) -> int {
 ```
 proc next_char:
     borrows owns rest and live rest^
-    ensures live res from rest^
+    ensures res in old(rest^)
 
 proc count_chars:
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 ```
 
 Je to totéž co `for` bez podmínky, který začíná `c, ok := next_char(&rest)` a `if !ok { break }`:
@@ -1153,7 +1206,7 @@ poslední výsledek chyba a `f` má `#optional_allocator_error`, zavolá se `f` 
 ## Gramatika
 
 Odsazení a konce řádků nemají význam, `//` začíná komentář. Klíčová slova se poznají podle pozice, takže proměnná se smí
-jmenovat `from` nebo `arena`.
+jmenovat `from`, `arena` nebo `old`. Predikát se nesmí jmenovat `arena`, `param`, `return` ani `old`.
 
 ```
 file      = { predicate | proc } .
@@ -1165,14 +1218,15 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 assertion = conjunct { "or" conjunct } [ "==>" assertion ] .
 conjunct  = atom { "and" atom } .
 atom      = "owns" path [ "from" path ]
-          | "live" path [ "from" path ]
-          | path "in" path
+          | "live" path
+          | path "in" ( path | "old" "(" path ")" )
           | value ( "==" | "!=" ) value
           | [ "!" ] path
           | "each" NAME "in" path ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
 value     = path | '""' .
-path      = ( NAME | "return" | "nil" ) { "." NAME | "^" } .
+path      = root { "." NAME | "^" } .
+root      = NAME | "nil" | "param" "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
 type      = { "^" } NAME [ "." NAME ] .
 ```

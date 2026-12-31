@@ -23,12 +23,14 @@ proc list_destroy:
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there. The address of a global variable isn't
   `in a`.
-- `live p from x`: `p` is `nil`, an empty string, immutable static data, or it points to memory reachable from the
-  [live parameter](#live-parameters) `x`, which the caller keeps live during the whole call. Without `from` it's from any
-  live parameter, see [below](#returning-a-pointer-from-a-live-parameter). In an invariant `x` can also be owned, see
-  [below](#owned-memory-in-a-loop). In `requires` and `borrows` there is no `from` and it can be used only for a value
-  behind an owned pointer, such as `live p^`, see [below](#live-values-behind-an-owned-pointer). `p` can also be
-  a structure or an array, then it holds for all pointers in it.
+- `p in x` where `x` isn't an allocator: the same for memory reachable from `x`, so `p` can be used as long as this memory is
+  valid. It's `nil`, an empty string, immutable static data, or it points to this memory. In `ensures` `x` must be
+  a [live parameter](#returning-a-pointer-from-a-live-parameter), in an invariant it can also be
+  [owned](#owned-memory-in-a-loop). In `requires`, `borrows` and predicates `in` must be followed by an allocator. `p` can also
+  be a structure or an array, then it holds for all pointers in it.
+- `live p`: the caller keeps memory to which `p` points live during the whole call, like for
+  [live parameters](#live-parameters). In `requires` and `borrows` it can be used only for a value behind an owned pointer,
+  such as `live p^`, see [below](#live-values-behind-an-owned-pointer). `p` can also be a structure or an array.
 - `each x in xs: A`: `A` holds for every element `x` of the slice or the array `xs`. `A` can be only `live`, `in`, or several of
   them connected by `and` in parentheses. `xs` can also be a dynamic array, see [below](#assertions-about-elements).
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
@@ -44,6 +46,46 @@ proc list_destroy:
 
 An assertion can read only memory which it owns thanks to a preceding `owns`. So `owns n from a and list(n.next, a)` is
 fine, but `list(n.next, a) and owns n from a` can't read `n.next`.
+
+### Names
+
+A name means the same as in Odin at the same place, and its value is the one from the moment when the assertion holds: from the
+call in `requires`, from the return in `ensures` and from the beginning of an iteration in an invariant. When that isn't enough,
+it's possible to say exactly what is meant:
+
+- `param(x)` is the parameter `x`, even when a local variable hides it in the body. After the usual `n := n` the invariant is
+  `n in param(n)`, where only the first `n` is the local variable.
+- `return(x)` is a named result, `return(0)` is the first result and `return(1)` the second one. `return` alone is short for
+  `return(0)`. Results without names can't be used in invariants.
+- `old(p^)` is the value which was behind the pointer when the procedure was called. It means the same in `ensures` and in
+  invariants, it's never the value from before the loop or from the previous iteration. For now it can be only on the right side
+  of `in`.
+
+```
+next_word :: proc(rest: ^string) -> string {
+	s := rest^
+	i := strings.index_byte(s, ' ')
+	if i < 0 {
+		rest^ = ""
+		return s
+	}
+	rest^ = s[i + 1:]
+	return s[:i]
+}
+```
+
+```
+proc next_word:
+    borrows owns rest and live rest^
+    ensures return in old(rest^)
+```
+
+When `rest^` is `"one two"` at the time of the call, the procedure returns `"one"` and leaves `"two"` in `rest^`. So the result
+isn't in `rest^`, but in `old(rest^)`. `old` isn't needed for a parameter itself, because parameters can't be changed in Odin.
+It can contain only parameters and values behind them, a hidden parameter is written as `old(param(rest)^)`.
+
+A more precise name would be `at_proc_start`. `old` is used because other verifiers and languages, such as Dafny, Viper and
+Eiffel, call it so too.
 
 ### `and`
 
@@ -92,7 +134,7 @@ create :: proc(a: Allocator) -> (n: ^Node, ok: bool) {
 
 ```
 proc base:
-    ensures !new ==> live return from path
+    ensures !new ==> return in path
     ensures new ==> return == nil or owns return from a
 
 proc create:
@@ -292,7 +334,7 @@ from `base:runtime`. So `-disable-assert` can't be used in that case.
 - `requires` must hold when the procedure is called, `ensures` when it returns and `borrows` in both cases. Statements
   deferred by `defer` are executed before the return.
 - Contracts apply to default values of parameters too. The body can't rely on them, the caller can pass anything else.
-- `return` is the only result, named results have their names. Results can be used in `ensures` and invariants.
+- Results can be used in `ensures` and invariants, see [names](#names).
 - Pointers, strings and slices in parameters which aren't mentioned by `owns`, `in` or a predicate in `requires` or
   `borrows` must be live during the whole call, see [below](#live-parameters).
 - Nested procedures are written as `outer.inner`.
@@ -307,7 +349,7 @@ Contracts of procedures from `base`, `core` and `vendor` are written to a separa
 
 ```
 trusted proc trim_space:
-    ensures live res from s
+    ensures res in s
 
 trusted proc has_prefix:
 ```
@@ -369,16 +411,14 @@ find :: proc(first: ^Node, name: string) -> ^Node {
 
 ```
 proc find:
-    ensures live return from first
+    ensures return in first
     loop 1:
-        invariant live n from first
+        invariant n in first
 ```
 
-In `ensures` `from` must be followed by a live parameter or its field, such as `view.node`. Without `from first` the
-result could be from `name` too, so the caller couldn't use it after memory of `name` is lost.
-
-The name of a parameter after `from` always means the parameter, even when a local variable hides it. After
-`first := first` the invariant is `live first from first`, where only the first `first` is the local variable.
+In `ensures` `in` must be followed by an allocator, a live parameter, its field, such as `view.node`, or
+[`old`](#live-values-behind-an-owned-pointer). With just `ensures live return` the result could be from `name` too, so the caller
+couldn't use it after memory of `name` is lost.
 
 What the caller knows about the result depends on where the argument `first` is:
 
@@ -443,11 +483,11 @@ count_chars :: proc(s: string) -> int {
 ```
 proc next_char:
     borrows owns rest and live rest^
-    ensures live return from rest^
+    ensures return in old(rest^)
 
 proc count_chars:
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 ```
 
 `live rest^` in `borrows` says that the caller keeps the text to which `rest^` points live during the whole call. So
@@ -464,14 +504,14 @@ a pointer to freed memory in `list.first`.
 
 - `requires live p^`: memory to which pointers in `p^` point, and everything reachable from it, is live during the whole
   call. The same rules as for a live parameter apply, the procedure can't free it or store pointers there.
-- `borrows live p^`: also, when the procedure returns, pointers in `p^` point to the same memory as at the time of the call,
-  or they are `nil` or static. With just `requires` the caller knows nothing about the new pointers.
-- `from rest^` in `ensures` and invariants always means the value at the time of the call, even when the procedure has
-  changed it since then.
+- `borrows live p^`: also, when the procedure returns, pointers in `p^` point to some memory which the caller keeps live during
+  the whole call, or they are `nil` or static. With just `requires` the caller knows nothing about the new pointers.
+- `p^ in old(p^)` in `ensures`: when the procedure returns, pointers in `p^` point to the same memory as at the time of the call.
 - `owns p` must precede, because the assertion reads `p^`. `live` can't be used in predicates.
 
 The caller knows the same about the result and about the new `rest^` as if the procedure returned them from a live
-parameter: they are borrowed from the memory to which `rest^` pointed at the time of the call. This is therefore an error:
+parameter: they are borrowed from the memory to which `rest^` pointed at the time of the call, because `next_char` got no other
+live memory. This is therefore an error:
 
 ```
 bad_count :: proc(s: string, a: Allocator) {
@@ -496,11 +536,24 @@ the fields. When fields must be told apart, each one is written separately:
 ```
 proc next_match:
     borrows owns matcher and live matcher.text and live matcher.pattern
-    ensures live return from matcher.text
+    ensures return in old(matcher.text) and matcher.text in old(matcher.text)
+    ensures matcher.pattern in old(matcher.pattern)
 ```
 
+The same is needed when the procedure has another live parameter. With just `borrows live rest^` the new `rest^` could be from
+it too, so it couldn't be used after that memory is lost:
+
+```
+proc skip_prefix:
+    borrows owns rest and live rest^
+    ensures rest^ in old(rest^)
+```
+
+When the other argument is a slice literal, for example `skip_any(&rest, {"a", "b"})`, there must be only `requires live rest^`
+instead of `borrows live rest^`. The literal is on the stack, so nothing from it can be left.
+
 A loop which calls `next_char` on a variable from a parameter needs both in its invariant: `owns rest and live rest^`. With
-more live parameters `live rest^ from rest^` is more precise.
+more live parameters `rest^ in old(rest^)` is more precise.
 
 ### Contradictory assumptions
 
@@ -741,13 +794,13 @@ count_empty :: proc(s: string, a: Allocator) -> int {
 
 ```
 proc split_words:
-    ensures return == nil or (owns return from a and each x in return: live x from s)
+    ensures return == nil or (owns return from a and each x in return: x in s)
     loop 1:
-        invariant words == nil or (owns words from a and each x in words: live x from s)
+        invariant words == nil or (owns words from a and each x in words: x in s)
 
 proc count_empty:
     loop 1:
-        invariant live words from words
+        invariant words in words
 ```
 
 The caller owns the slice, but not the strings in it: they are parts of `s`. So it can use them as long as `s` is live, even
@@ -755,14 +808,14 @@ after `delete(words, a)`. Without `each` it would know nothing about them and co
 
 - Only one assertion belongs to `each`. In `each x in xs: live x and owns p` the part `owns p` is already outside, several
   assertions about an element must be in parentheses.
-- Fields of structures can be used: `each n in nodes: (live n.name from s and n.next in a)`. Nothing is known about fields which
+- Fields of structures can be used: `each n in nodes: (n.name in s and n.next in a)`. Nothing is known about fields which
   aren't mentioned. Memory to which an element points can't be read, so `live n.next.name` is an error.
 - The same assertion must own the slice by a preceding `owns xs`. When a slice is live or `in a`, the same holds for its
   elements anyway. For a fixed array it's enough that it can be read: `each x in names: x in a`. `each x in names: live x` is the
   same as `live names`.
 - Each part inside must be about the element. `each x in xs: live s` is an error, because it would always hold for an array
   without elements.
-- In `requires` and `borrows`, `live x` is written without `from`, like [`live p^`](#live-values-behind-an-owned-pointer). The
+- In `requires` and `borrows`, `live x` is written instead of `x in s`, like [`live p^`](#live-values-behind-an-owned-pointer). The
   callee can move the elements, but it can't free the memory to which they point:
 
 ```
@@ -821,7 +874,7 @@ and parts of slices holds for it too:
 - The verifier remembers only which pointers were stored to the array, not to which index. An array declared without a value
   or made by `new` contains `nil`. After `owns` nothing is known about [pointers in elements](#pointers-in-elements).
 - Static data, such as string literals, can be stored even in a loop. When a loop stores other pointers, only
-  what invariants say is known about elements after it, such as `live names from s` or `each x in names: x in a`.
+  what invariants say is known about elements after it, such as `names in s` or `each x in names: x in a`.
 - `for x in xs` doesn't copy the array. Each iteration reads the element from the original memory, so it must stay live and
   changes made by previous iterations are visible.
 
@@ -1050,8 +1103,8 @@ memory which the caller keeps live during the whole call. Variables which don't 
 Pointers read from this memory are `live` too. Unlike with `in a`, no pointers can be stored there, not even `live`
 ones.
 
-`live n` without `from` doesn't hold for an owned block or memory which is `in a`, because the procedure can free it with
-`free` or `free_all`. Use invariants with `owns`, a predicate, `in` or `live … from` for them.
+`live n` doesn't hold for an owned block or memory which is `in a`, because the procedure can free it with
+`free` or `free_all`. Use invariants with `owns`, a predicate or `in` for them.
 
 ### Owned memory in a loop
 
@@ -1070,31 +1123,32 @@ sum_and_destroy :: proc(first: ^Node, a: Allocator) -> int {
 proc sum_and_destroy:
     requires list(first, a)
     loop 1:
-        invariant live n from first
+        invariant n in first
 ```
 
 With the invariant `list(n, a)` the loop would lose the nodes which it has already passed, and `list_destroy` couldn't be
-called. `live n from first` owns nothing, it only borrows memory reachable from `first` for the loop. After the loop
+called. `n in first` owns nothing, it only borrows memory reachable from `first` for the loop. After the loop
 `list(first, a)` is still owned.
 
 `n` behaves like a [borrowed pointer](#returning-a-pointer-from-a-live-parameter) returned by a procedure: it can be read
 and numbers can be stored through it, but not pointers, and it can't be freed. It can be used even after the loop, until
 something happens to the borrowed memory. In the loop `first` itself can be used the same way.
 
-- `from` can be followed by a parameter, a result, a local variable, or their field. It can't be read through a pointer:
-  for `list: ^List` write `live n from list` instead of `live n from list.first`. Values which are
-  [live according to the contract](#live-values-behind-an-owned-pointer) are an exception.
-- It means the value which the variable had before the loop, even when the loop changes it. A parameter always has its
-  original value.
+- `in` can be followed by an allocator, a parameter, a result, a local variable, or their field. It can't be read through
+  a pointer: for `list: ^List` write `n in list` instead of `n in list.first`. The exception is `old` with values which are
+  [live according to the contract](#live-values-behind-an-owned-pointer).
+- The loop can't change the variable on the right side of `in`. With `n in n` and `n = n.next` it wouldn't be known where `n`
+  pointed at the beginning. Use another variable, or `param(n)` when `n` is also a parameter.
+- `first in first` says nothing new about the value of `first`, but it allows the loop to use memory reachable from `first`.
 - Everything reachable from `first` must be live before the loop. A predicate must therefore talk about all pointers in
   its memory, as when `first` is passed as a [live parameter](#live-parameters).
-- The invariants can't own the same memory at the same time, so `list(first, a) and live n from first` is an error. So
+- The invariants can't own the same memory at the same time, so `list(first, a) and n in first` is an error. So
   is `arena(a)`, when something reachable from `first` is from `a`.
 - With `first in a`, `n` is also `in a` in the loop, so pointers which are `in a` can be stored through it.
 
 A nested loop can borrow only what the body of the outer loop can use. When the outer loop goes through the list with
-`live n from first`, `live m from first` or `live m from n` is enough in the inner one. When the outer loop doesn't go
-through the list, it needs the invariant `live first from first`.
+`n in first`, `m in first` or `m in n` is enough in the inner one. When the outer loop doesn't go
+through the list, it needs the invariant `first in first`.
 
 ### Iterators
 
@@ -1126,11 +1180,11 @@ count_chars :: proc(s: string) -> int {
 ```
 proc next_char:
     borrows owns rest and live rest^
-    ensures live res from rest^
+    ensures res in old(rest^)
 
 proc count_chars:
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 ```
 
 It's the same as `for` without a condition which starts with `c, ok := next_char(&rest)` and `if !ok { break }`:
@@ -1179,7 +1233,7 @@ once and the loop goes through the elements.
 ## Grammar
 
 Indentation and line breaks have no meaning and `//` starts a comment. Keywords are recognized by their position, so
-variables can be called `from` or `arena`.
+variables can be called `from`, `arena` or `old`. Predicates can't be called `arena`, `param`, `return` or `old`.
 
 ```
 file      = { predicate | proc } .
@@ -1191,14 +1245,15 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 assertion = conjunct { "or" conjunct } [ "==>" assertion ] .
 conjunct  = atom { "and" atom } .
 atom      = "owns" path [ "from" path ]
-          | "live" path [ "from" path ]
-          | path "in" path
+          | "live" path
+          | path "in" ( path | "old" "(" path ")" )
           | value ( "==" | "!=" ) value
           | [ "!" ] path
           | "each" NAME "in" path ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
 value     = path | '""' .
-path      = ( NAME | "return" | "nil" ) { "." NAME | "^" } .
+path      = root { "." NAME | "^" } .
+root      = NAME | "nil" | "param" "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
 type      = { "^" } NAME [ "." NAME ] .
 ```

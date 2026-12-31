@@ -61,8 +61,8 @@ it's possible to say exactly what is meant:
 - `return(x)` is a named result, `return(0)` is the first result and `return(1)` the second one. `return` alone is short for
   `return(0)`. Results without names can't be used in invariants.
 - `old(p^)` is the value which was behind the pointer when the procedure was called. It means the same in `ensures` and in
-  invariants, it's never the value from before the loop or from the previous iteration. For now it can be only on the right side
-  of `via`.
+  invariants, it's never the value from before the loop or from the previous iteration. See [below](#values-from-before-the-call)
+  where it can be used.
 
 ```
 next_word :: proc(rest: ^string) -> string {
@@ -626,6 +626,57 @@ The caller has the result borrowed from `x` and the same rules hold for it as wh
 - When `x` is a structure of which one part is owned and another one only live, the result can be from both. The caller can't use
   it after it loses any of them.
 - When `x` is only live by `borrows live rest^`, it must still be `old(rest^)`, see [above](#live-values-behind-an-owned-pointer).
+
+### Values from before the call
+
+```
+push :: proc(list: ^List, n: ^Node) {
+	n.next = list.first
+	list.first = n
+}
+
+two_variables :: proc() -> int {
+	list: List
+	a, b: Node
+	push(&list, &a)
+	push(&list, &b)
+	return a.value + b.value
+}
+
+clear_list :: proc(list: ^List) {
+	list.first = nil
+}
+```
+
+```
+proc push:
+    requires owns list and owns n and (list.first == nil or owns list.first)
+    ensures owns list and owns n and list.first == n and n.next == old(list.first)
+    ensures n.next != nil ==> owns n.next and n.next.next == old(list.first.next)
+
+proc two_variables:
+
+proc clear_list:
+    requires owns list and owns list.first
+    ensures owns list and owns old(list.first)
+```
+
+`n.next == old(list.first)` says that `n.next` is the node which `list.first` pointed to when `push` was called. Without it
+`two_variables` would be rejected: after the second call it would own `b.next`, but it wouldn't know that it's `&a`, so the
+ownership of `a` would be missing at its end.
+
+- `old` can be in comparisons, as a boolean (`old(list.is_shared) ==> ...`), after `owns`, in arguments of predicates and on the
+  right side of `via`, but only in `ensures` and invariants.
+- `owns old(list.first)` returns memory which nothing else names after the call, like in `clear_list`.
+- It can read only memory which `requires` or `borrows` own directly by `owns`. After `requires nodes(list.first, a)` there can be
+  `old(list.first)`, but not `old(list.first.next)`.
+- When the memory is owned only sometimes, `ensures` need the condition too. That's why `n.next != nil` precedes
+  `old(list.first.next)`.
+- It's only a value. `return == old(list.first)` doesn't say that the memory is still live, that needs `owns` as well.
+- `borrows owns n` says nothing about fields of `n` after the call, even when the procedure doesn't change them. When callers
+  need them, the contract must say `n.next == old(n.next)`.
+- `old(x)` can't be followed by a field: `old(list.first.next)` is a value from before the call, the current value of a field of the
+  old node can't be written yet. Allocators can't be in `old` either.
 
 ### Contradictory assumptions
 
@@ -1316,16 +1367,17 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 
 assertion = conjunct { "or" conjunct } [ "==>" assertion ] .
 conjunct  = atom { "and" atom } .
-atom      = "owns" path [ "from" path ]
+atom      = "owns" operand [ "from" path ]
           | "live" path
           | path "in" path
-          | path "via" ( path | "old" "(" path ")" )
+          | path "via" operand
           | value ( "==" | "!=" ) value
-          | [ "!" ] path
+          | [ "!" ] operand
           | "each" NAME "in" path ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
-value     = path | '""' .
+value     = operand | '""' .
+operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
 root      = NAME | "nil" | "param" "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
 type      = { "^" } NAME [ "." NAME ] .

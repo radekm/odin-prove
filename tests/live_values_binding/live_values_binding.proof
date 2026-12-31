@@ -1,6 +1,6 @@
 proc bad_not_borrowed:
     borrows owns rest
-    ensures return in rest // ERROR: `rest` isn't a live parameter of `bad_not_borrowed`, its field, or a value from `live`
+    ensures return in old(rest^) // ERROR: `old(rest^)` isn't a live parameter of `bad_not_borrowed`, its field, or a value from `live`
 
 proc live_parameter:
     requires live rest // ERROR: `live` is needed here only for values behind pointers from `owns`
@@ -10,7 +10,7 @@ proc plain:
 
 proc from_owned:
     borrows owns rest and live rest^
-    ensures return in rest // ERROR: `rest` isn't a live parameter of `from_owned`, its field, or a value from `live`
+    ensures return in old(rest) // ERROR: `old(rest)` isn't a live parameter of `from_owned`, its field, or a value from `live`
 
 proc with_source:
     borrows owns rest and rest^ in s // ERROR: expected an allocator, other values can be here only in `ensures` and invariants

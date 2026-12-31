@@ -87,6 +87,8 @@ Procedure :: struct {
 	proof:   ^Proc_Proof, // nil when there is none
 	failed:  bool, // something was reported, so it isn't proved
 
+	returns_memory: bool, // some assertion in `ensures` has `returned`
+
 	// Set by `bind_proc`, only for the checked package.
 	loops:      [dynamic]Loop, // in the order of the source code
 	types:      map[^ast.Expr]string, // of all expressions which are values
@@ -498,6 +500,94 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 	return
 }
 
+// Returns nil when nothing about memory of `x` is returned to the caller by other assertions than `live x`.
+find_returned :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion) -> ^Returned_Memory {
+	// Whether the assertion is about `x` or about something in it.
+	is_about :: proc(p: ^Program, assertion: ^Assertion, x: Path) -> bool {
+		x_steps := full_steps(p, x)
+		for path in assertion.values if assertion.kind == .Predicate else assertion.values[:1] {
+			root, type := path.array^ if path.root == .Element else path, path.types[len(path.steps)]
+			_, kind := resolve_type(p, type)
+			if root.root != x.root || root.index != x.index || kind == .Allocator || is_plain(p, type) {
+				continue
+			}
+			steps := full_steps(p, path)
+			if slice.has_prefix(steps, x_steps) {
+				return true
+			}
+			// `x` can also be a field of a structure in the assertion.
+			if slice.has_prefix(x_steps, steps) && !slice.contains(x_steps[len(steps):], "^") {
+				return true
+			}
+		}
+		return false
+	}
+	collect :: proc(p: ^Program, found: ^[dynamic]^Assertion, assertion: ^Assertion, x: Path) {
+		for part in assertion.parts {
+			collect(p, found, part, x)
+		}
+		#partial switch assertion.kind {
+		case .Owns, .In, .Live, .Predicate:
+			if !slice.contains(found[:], assertion) && is_about(p, assertion, x) {
+				append(found, assertion)
+			}
+		}
+	}
+	collect_required :: proc(p: ^Program, allocators: ^[dynamic]Path, assertion: ^Assertion, x: Path) {
+		if assertion.kind == .And {
+			for part in assertion.parts {
+				collect_required(p, allocators, part, x)
+			}
+		}
+		if assertion.kind == .In && is_about(p, assertion, x) {
+			for path in assertion.values {
+				if path.root != .Param || slice.contains(full_steps(p, path), "^") {
+					return // it can have another value when the procedure returns
+				}
+			}
+			append(allocators, assertion.values[1])
+		}
+	}
+
+	found: [dynamic]^Assertion
+	append(&found, assertion)
+	allocators: [dynamic]Path
+	places: [dynamic]int
+	is_returned := false
+	for i := 0; i < len(found); i += 1 {
+		other := found[i]
+		if other.kind != .Live {
+			is_returned = true
+			continue
+		}
+		if len(other.values) < 2 {
+			continue
+		}
+		x := other.values[1]
+		if x.is_old {
+			is_returned ||= i > 0
+			continue
+		}
+		for contract in procedure.proof.contracts {
+			if contract.kind == .Requires {
+				collect_required(p, &allocators, contract.assertion, x)
+			} else {
+				collect(p, &found, contract.assertion, x)
+			}
+		}
+		for place, j in live_places(p, procedure) {
+			if place.assertion == nil && is_place_in(p, place, x) && !slice.contains(places[:], j) {
+				append(&places, j)
+				is_returned ||= i > 0
+			}
+		}
+	}
+	if !is_returned && len(allocators) == 0 {
+		return nil
+	}
+	return new_clone(Returned_Memory{found[1:], allocators[:], places[:]})
+}
+
 // Checks `x` in all `p in x` where it isn't an allocator. It must be called after all contracts are bound.
 check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion, in_loop := false) -> (ok: bool) {
 	ok = true
@@ -507,22 +597,31 @@ check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Asser
 	if assertion.kind == .Live && len(assertion.values) > 1 {
 		source := assertion.values[1]
 		reads_memory := slice.contains(full_steps(p, source), "^")
-		if reads_memory && !source.is_old {
-			report(p, .Error, source.pos, "`%s` is the current value, which isn't supported here yet, `old(%s)` is the one from the " +
-			       "beginning of the procedure", path_text(source), path_text(source))
-			return false
-		}
-		for place in live_places(p, procedure) {
-			if is_place_in(p, place, source) {
+		if !in_loop && !source.is_old {
+			assertion.returned = find_returned(p, procedure, assertion)
+			if assertion.returned != nil {
+				procedure.returns_memory = true
 				return
 			}
+		}
+		for place in live_places(p, procedure) {
+			if !is_place_in(p, place, source) {
+				continue
+			}
+			if reads_memory && !source.is_old {
+				report(p, .Error, source.pos, "`%s` is the current value, which isn't supported here yet, `old(%s)` is the one from " +
+				       "the beginning of the procedure", path_text(source), path_text(source))
+				return false
+			}
+			return
 		}
 		if in_loop && !reads_memory {
 			return // the loop can borrow from any variable
 		}
 		report(p, .Error, source.pos,
-		       "`%s` isn't a live parameter of `%s`, its field, or a value from `live` in `requires` or `borrows`",
-		       path_text(source), procedure.name)
+		       "`%s` isn't a live parameter of `%s`, its field, or a value from `live` in `requires` or `borrows`%s",
+		       path_text(source), procedure.name,
+		       "" if in_loop || source.is_old else ", and nothing in `ensures` or `borrows` returns its memory")
 		return false
 	}
 	return

@@ -287,6 +287,8 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	}
 	end_locals(v, 0) or_return
 	scope = {params = v.params, results = flow.results, kept = scope.kept, keeps_kept = true}
+	scope.has_returned, v.is_ending = procedure.returns_memory, procedure.returns_memory
+	first_lost := len(v.lost)
 	for contract in contracts {
 		if contract.kind != .Requires {
 			v.unfoldings = 0
@@ -294,6 +296,48 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 			trace(v, "check: %s", scope.purpose)
 			consume(v, &scope, contract.assertion) or_return
 		}
+	}
+	if len(scope.returned) == 0 {
+		return true
+	}
+
+	// The memory is whole again, but divided in the same way as `ensures` describe it.
+	for lost in v.lost[first_lost:] {
+		if lost.kind != .Shared {
+			append(&v.chunks, lost.chunk)
+		}
+	}
+	regions := make([]Term, len(scope.returned)) // all of them first, because looking for memory can unfold predicates
+	for returned, i in scope.returned {
+		regions[i] = region_of(v, returned_reach(v, &scope, returned.assertion) or_return)
+	}
+	for returned, i in scope.returned {
+		v.unfoldings = 0
+		path := returned.assertion.values[0]
+		text := assertion_text(returned.assertion)
+		purpose := fmt.aprintf("`%s` ensures `%s`", procedure.name, text)
+		trace(v, "check: `%s` in the returned memory", text)
+		reach := value_reach(v, returned.value, path.types[len(path.steps)], v.pos, purpose) or_return
+		if is_part_of(v, region_of(v, reach), regions[i]) {
+			continue
+		}
+		allowed := reach_of(v, regions[i])
+		others := strings.builder_make()
+		for chunk in v.chunks {
+			if slice.contains(reach.chunks, chunk.id) && !slice.contains(allowed.chunks, chunk.id) {
+				fmt.sbprintf(&others, "%s`%s`", ", " if len(others.buf) > 0 else "", describe_chunk(v, chunk))
+			}
+		}
+		for allocator in reach.allocators {
+			if !is_part_of(v, allocator, regions[i]) {
+				name := describe_term(v, allocator)
+				fmt.sbprintf(&others, "%s%s", ", " if len(others.buf) > 0 else "", "other shared memory" if name == "?" else
+				             fmt.aprintf("memory from `%s`", name))
+			}
+		}
+		fail(v, v.pos, "%s, but it isn't proved\n\tit can be in memory which no `ensures` returns in `%s`: %s", purpose,
+		     path_text(returned.assertion.values[1]), strings.to_string(others))
+		return
 	}
 	return true
 }
@@ -1592,11 +1636,17 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			check_live(v, &visited, value, place.type, arg.pos, purpose) or_return
 		}
 		scope = {params = args, results = results, callee = callee, loan = first_loan, kept = scope.kept, keeps_kept = true}
+		scope.has_returned = callee.returns_memory
 		for contract in callee.proof.contracts {
 			if contract.kind != .Requires {
 				trace(v, "assume: `%s` ensures `%s`", callee.name, assertion_text(contract.assertion))
 				produce(v, &scope, contract.assertion) or_return
 			}
+		}
+		for returned in scope.returned {
+			path := returned.assertion.values[0]
+			region := region_of(v, returned_reach(v, &scope, returned.assertion) or_return)
+			add_shared(v, returned.value, path.types[len(path.steps)], region, v.pos)
 		}
 		remove_range(&v.loans, first_loan, first_loan + len(places))
 		// If the procedure was verified, a contradiction would mean that it really doesn't return.

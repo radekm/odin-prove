@@ -1962,14 +1962,19 @@ def render(s,run):
     s=re.sub(r'<!(\w+): (\S+?)>',r'\1_^ = {}' if run else r'\1: \2',s)
     s=re.sub(r'<&(\w+)>',r'\1_' if run else r'&\1',s)
     return re.sub(r'<(\w+)>',r'\1_^' if run else r'\1',s)
+def implication(x):  # half of the disjunctions are written in the other way, programs stay the same
+    m=re.match(r'(!?[\w.^]+|\S+ [!=]= (?:nil|""))( or )(?!.* ==> )',x)
+    if not m or random.Random(f'{seed} {x}').random()<.5: return x
+    c=m[1]; c=c.replace('==','!=') if '==' in c else c.replace('!=','==') if '!=' in c else c[1:] if c[0]=='!' else '!'+c
+    return f'{c} ==> {x[m.end():]}'
 def proof(p):
     s=f'proc f{p.i}:\n'
     for k,al in getattr(p,'arena_list',[(k,al) for al,k in p.arena.items()]): s+=f'    {k} arena({al})\n'
-    for r in getattr(p,'bor',[]): s+=f'    borrows {r}\n' # first, `requires live p^` needs `owns p`
-    for r in p.req: s+=f'    requires {r}\n'
-    for r in p.ens: s+=f'    ensures {r}\n'
+    for r in getattr(p,'bor',[]): s+=f'    borrows {implication(r)}\n' # first, `requires live p^` needs `owns p`
+    for r in p.req: s+=f'    requires {implication(r)}\n'
+    for r in p.ens: s+=f'    ensures {implication(r)}\n'
     for i,inv in enumerate(p.loops):
-        if inv: s+=f'    loop {i+1}:\n'+''.join(f'        invariant {x}\n' for x in inv)
+        if inv: s+=f'    loop {i+1}:\n'+''.join(f'        invariant {implication(x)}\n' for x in inv)
     return s
 nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):

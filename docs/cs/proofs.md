@@ -43,6 +43,7 @@ proc list_destroy:
 - `==`, `!=`: ukazatel, řez, dynamické pole, řetězec nebo výčet s `nil`, dva ukazatele stejného typu, nebo řetězec s
   `""`. Prázdný řez nebo řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
 - `x`, `!x`: `x` typu `bool` je `true`, nebo `false`.
+- `unchanged x`: paměť `x` obsahuje totéž co při zavolání procedury, viz [níže](#nezměněná-paměť).
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
   tomu použití předcházet `owns`. Alokátory v predikátu musí být jeho parametry.
 
@@ -663,9 +664,32 @@ vlastnictví `a`.
 - Když se paměť vlastní jen někdy, potřebuje podmínku i `ensures`. Proto je před `old(list.first.next)` podmínka `n.next != nil`.
 - Je to jen hodnota. `return == old(list.first)` neříká, že je ta paměť ještě živá, k tomu je potřeba i `owns`.
 - `borrows owns n` o polích `n` po volání neříká nic, ani když je procedura nemění. Když je volající potřebují, musí být
-  v kontraktu `n.next == old(n.next)`.
+  v kontraktu `unchanged n.next`, viz [níže](#nezměněná-paměť).
 - Za `old(x)` nesmí být pole: `old(list.first.next)` je hodnota před voláním, současnou hodnotu pole původního uzlu zatím napsat
   nejde. V `old` nesmí být ani alokátory.
+
+### Nezměněná paměť
+
+Kontrakt `push` z předchozí části jde napsat kratší:
+
+```
+proc push:
+    requires owns list and owns n and (list.first == nil or owns list.first)
+    ensures owns list and owns n and list.first == n and n.next == old(list.first)
+    ensures n.next != nil ==> owns n.next and unchanged n.next.next
+```
+
+`unchanged n.next.next` říká, že pole `next` uzlu `n.next` má stejnou hodnotu jako při zavolání `push`. Rozhoduje paměť, ne cesta
+k ní: uzel `n.next` se před voláním jmenoval `list.first`, takže je to totéž jako `n.next.next == old(list.first.next)`.
+
+- Smí být jen v `ensures` a v invariantech, kde také znamená začátek procedury, ne cyklu.
+- `x` musí být za ukazatelem. `unchanged n^` jsou všechna pole `n` najednou.
+- Na rozdíl od `==` funguje i pro struktury, čísla, řetězce, řezy a dynamická pole. Je to pak tentýž řetězec se stejnou délkou, ne
+  jen řetězec se stejným obsahem.
+- Týká se jen samotné hodnoty. `unchanged n.next` neříká, jestli je uzel `n.next` ještě živý, ani co je v něm.
+- Paměť `x` musí tvrzení předtím vlastnit přes `owns` a stejně tak ji musí přes `owns` přímo vlastnit `requires` nebo `borrows`.
+  Už předtím musí být známo, která paměť to byla, proto `n.next == old(list.first)` předchází.
+- Pole pevné délky, mapy a další nepodporované typy zatím být v `x` nesmí, ani jako pole struktury.
 
 ### Rozporné předpoklady
 
@@ -1345,6 +1369,7 @@ atom      = "owns" operand [ "from" path ]
           | path "via" operand
           | value ( "==" | "!=" ) value
           | [ "!" ] operand
+          | "unchanged" path
           | "each" NAME "in" path ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .

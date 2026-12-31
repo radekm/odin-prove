@@ -52,6 +52,7 @@ Assertion_Kind :: enum {
 	Not_Equal,
 	True, // `values[0]` is a boolean
 	False, // likewise
+	Unchanged, // memory of `values[0]` has the same value as at the beginning of the procedure
 	Arena,
 	Predicate,
 	Each, // the only one of `parts` holds for all elements of `values[0]`
@@ -317,6 +318,11 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 				report(q.program, .Error, q.tokens[q.index].pos, "`from` can be used only with `owns`, write `p via x` here")
 				return
 			}
+
+		case peek(q) == "unchanged" && is_name(peek(q, 1)):
+			next(q)
+			assertion.kind = .Unchanged
+			append(&values, parse_path(q) or_return)
 
 		case peek(q) == "each" && is_name(peek(q, 1)) && peek(q, 2) == "in":
 			next(q)

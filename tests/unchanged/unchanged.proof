@@ -1,0 +1,51 @@
+proc push:
+    requires owns list and owns n and (list.last == nil or owns list.last)
+    ensures owns list and owns n and list.last == n and n.next == nil and n.prev == old(list.last)
+    ensures n.prev == nil ==> list.first == n
+    ensures n.prev != nil ==> unchanged list.first and owns n.prev and n.prev.next == n and unchanged n.prev.prev
+
+proc pop:
+    requires owns list and (list.first == nil or (owns list.first and (list.first.next == nil or owns list.first.next)))
+    ensures owns list and return == old(list.first)
+    ensures return == nil ==> unchanged list^
+    ensures return != nil ==> owns return and list.first == old(list.first.next)
+    ensures return != nil and list.first == nil ==> list.last == nil
+    ensures return != nil and list.first != nil ==> owns list.first and unchanged list.last and unchanged list.first.next
+
+proc three_variables:
+
+proc free_all_nodes:
+
+proc open:
+    borrows owns t
+    ensures unchanged t.name and unchanged t.bytes and unchanged t.lines and unchanged t.position and unchanged t.next
+
+proc look:
+    borrows owns t
+    ensures unchanged t^
+
+proc use_text:
+    requires owns t and t.name != nil and owns t.name from a and t.bytes != nil and owns t.bytes from a and owns t.lines from a
+    ensures owns t
+
+proc restore:
+    borrows owns t
+    ensures unchanged t.name and unchanged t.next
+    loop 1:
+        invariant owns t and unchanged t.name
+
+proc keep_in_loop:
+    borrows owns t
+    ensures unchanged t.next and unchanged t.lines
+    loop 1:
+        invariant owns t and unchanged t.next and unchanged t.lines
+
+proc move:
+    borrows owns from and owns to
+    requires owns from.first
+    ensures owns to.first and to.first == old(from.first) and unchanged to.first^
+
+proc use_moved:
+
+proc variable:
+    requires (unchanged) or owns p from a

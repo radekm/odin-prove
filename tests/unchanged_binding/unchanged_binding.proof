@@ -1,0 +1,17 @@
+predicate wrong(n: ^Node):
+    owns n and unchanged n.next // ERROR: `unchanged` can be used only in `ensures` and invariants
+
+proc contracts:
+    requires owns n and unchanged n.next // ERROR: `unchanged` can be used only in `ensures` and invariants
+    borrows unchanged n.next // ERROR: `unchanged` can be used only in `ensures` and invariants
+    ensures unchanged n // ERROR: `unchanged` can be used only for memory behind pointers
+    ensures unchanged return // ERROR: `unchanged` can be used only for memory behind pointers
+    ensures unchanged nil // ERROR: `unchanged` can be used only for memory behind pointers
+    ensures unchanged old(n.next) // ERROR: `old` can be used only in comparisons
+    ensures unchanged n.values // ERROR: `unchanged` can't be used with type `[4]int` yet
+    ensures unchanged n^ // ERROR: `unchanged` can't be used with type `[4]int` yet
+    ensures unchanged n.table // ERROR: `unchanged` can't be used with type `map[int]int` yet
+
+proc local:
+    loop 1:
+        invariant unchanged copy.value // ERROR: `unchanged` can be used only for memory behind pointers

@@ -1,0 +1,55 @@
+predicate node(n: ^Node, a: Allocator):
+    owns n from a
+
+proc bad_field:
+    borrows owns n
+    ensures unchanged n.next
+
+proc bad_structure:
+    borrows owns n
+    ensures unchanged n^
+
+proc bad_length:
+    borrows owns n
+    ensures unchanged n.name
+
+proc bad_node:
+    requires owns n and owns n.next and n.next.next != nil and owns n.next.next and owns n.next.next.next
+    ensures owns n and unchanged n.next
+
+proc bad_new:
+    requires owns n and owns n.next from a
+    ensures owns n and (n.next == nil or (owns n.next and unchanged n.next.value)) // ERROR: `unchanged n.next.value` can't be used here, it isn't proved that `requires` or `borrows` own memory of `n.next` by `owns`
+
+proc bad_hidden:
+    borrows node(n, a)
+    ensures unchanged n.next // ERROR: `n.next` can't be read here, `owns` for its memory must precede in the same assertion
+
+proc bad_loop:
+    borrows owns n
+    loop 1:
+        invariant owns n and unchanged n.next
+
+proc bad_before_loop:
+    borrows owns n
+    loop 1:
+        invariant owns n and unchanged n.next
+
+proc keep_name:
+    borrows owns n
+    ensures unchanged n.name
+
+proc bad_other:
+    requires owns n and owns n.next from a
+
+proc free_next:
+    requires owns n and owns n.next from a
+    ensures owns n and unchanged n^
+
+proc bad_dead:
+    requires owns n and owns n.next from a
+
+trusted proc bad_contradiction: // UNPROVED: is trusted
+    borrows owns n // ERROR: `ensures` of `bad_contradiction` can never hold
+    requires n.next == nil
+    ensures unchanged n^ and n.next != nil

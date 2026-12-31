@@ -272,6 +272,7 @@ proměnných.
 - Vlastnictví jednotlivých prvků: ukazatel na vlastněný blok přečtený z pole nejde použít ani uvolnit.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
+- Pole pevné délky a nepodporované typy v [`unchanged`](proofs.md#nezměněná-paměť).
 - Pole za `old(...)` a alokátory v něm, viz [důkazy](proofs.md#hodnoty-před-voláním).
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam
   vlastněný.

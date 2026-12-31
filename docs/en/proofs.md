@@ -44,6 +44,7 @@ proc list_destroy:
 - `==`, `!=`: a pointer, a slice, a dynamic array, a string or an enumeration with `nil`, two pointers of the same type,
   or a string with `""`. An empty slice doesn't have to be `nil`.
 - `x`, `!x`: the boolean `x` is `true` or `false`.
+- `unchanged x`: memory of `x` contains the same value as when the procedure was called, see [below](#unchanged-memory).
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
   precede that use. Allocators in a predicate must be its parameters.
 
@@ -674,9 +675,33 @@ ownership of `a` would be missing at its end.
   `old(list.first.next)`.
 - It's only a value. `return == old(list.first)` doesn't say that the memory is still live, that needs `owns` as well.
 - `borrows owns n` says nothing about fields of `n` after the call, even when the procedure doesn't change them. When callers
-  need them, the contract must say `n.next == old(n.next)`.
+  need them, the contract must say `unchanged n.next`, see [below](#unchanged-memory).
 - `old(x)` can't be followed by a field: `old(list.first.next)` is a value from before the call, the current value of a field of the
   old node can't be written yet. Allocators can't be in `old` either.
+
+### Unchanged memory
+
+The contract of `push` from the previous part can be shorter:
+
+```
+proc push:
+    requires owns list and owns n and (list.first == nil or owns list.first)
+    ensures owns list and owns n and list.first == n and n.next == old(list.first)
+    ensures n.next != nil ==> owns n.next and unchanged n.next.next
+```
+
+`unchanged n.next.next` says that the field `next` of the node `n.next` has the same value as when `push` was called. What matters
+is the memory, not the path to it: the node `n.next` was called `list.first` before the call, so it's the same as
+`n.next.next == old(list.first.next)`.
+
+- It can be only in `ensures` and in invariants, where it also means the beginning of the procedure, not of the loop.
+- `x` must be behind a pointer. `unchanged n^` means all fields of `n` at once.
+- Unlike `==` it works for structures, numbers, strings, slices and dynamic arrays too. It's then the very same string with the same
+  length, not only a string with the same contents.
+- It's only about the value itself. `unchanged n.next` doesn't say whether the node `n.next` is still live or what is in it.
+- The assertion must own memory of `x` by a preceding `owns`, and `requires` or `borrows` must own it directly by `owns` as well.
+  It must already be known which memory it was, that's why `n.next == old(list.first)` precedes.
+- Fixed arrays, maps and other unsupported types can't be in `x` yet, not even as fields of a structure.
 
 ### Contradictory assumptions
 
@@ -1373,6 +1398,7 @@ atom      = "owns" operand [ "from" path ]
           | path "via" operand
           | value ( "==" | "!=" ) value
           | [ "!" ] operand
+          | "unchanged" path
           | "each" NAME "in" path ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .

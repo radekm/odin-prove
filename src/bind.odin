@@ -269,7 +269,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				can_be_old = i == 0
 			case .Live:
 				can_be_old = i == 1
-			case .And, .Or, .Each, .In, .Arena:
+			case .And, .Or, .Each, .In, .Arena, .Unchanged:
 			}
 			if !can_be_old {
 				report(p, .Error, value.pos, "`old` can be used only in comparisons, after `owns`, in arguments of predicates and on " +
@@ -391,6 +391,37 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 	case .True, .False:
 		if path_kind(p, values[0]) != .Boolean {
 			report(p, .Error, values[0].pos, "expected a boolean, found type `%s`", path_type(values[0]))
+			return
+		}
+
+	case .Unchanged:
+		// Values of elements and of unknown types aren't tracked.
+		find_untracked :: proc(p: ^Program, type: string) -> string {
+			_, kind := resolve_type(p, type)
+			#partial switch kind {
+			case .Unknown, .Array, .Nil:
+				return type if type != "" else "?"
+			case .Struct:
+				for field in struct_fields(p, type) {
+					if untracked := find_untracked(p, field.type); untracked != "" {
+						return untracked
+					}
+				}
+			}
+			return ""
+		}
+
+		if !names.has_results || names.predicate != nil {
+			report(p, .Error, assertion.pos, "`unchanged` can be used only in `ensures` and invariants")
+			return
+		}
+		if !slice.contains(full_steps(p, values[0]), "^") {
+			report(p, .Error, values[0].pos, "`unchanged` can be used only for memory behind pointers, like `unchanged p.x` or " +
+			       "`unchanged p^`")
+			return
+		}
+		if untracked := find_untracked(p, path_type(values[0])); untracked != "" {
+			report(p, .Error, values[0].pos, "`unchanged` can't be used with type `%s` yet", untracked)
 			return
 		}
 

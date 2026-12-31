@@ -282,6 +282,7 @@ the list with nodes in local variables too.
 - Ownership of single elements: a pointer to an owned block which was read from an array can't be used or freed.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
+- Fixed arrays and unsupported types in [`unchanged`](proofs.md#unchanged-memory).
 - A field after `old(...)` and allocators in it, see [proofs](proofs.md#values-from-before-the-call).
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
 - Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and n via first`.

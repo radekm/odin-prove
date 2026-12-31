@@ -1527,7 +1527,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 		}
 		for assertion, i in known {
 			switch assertion.kind {
-			case .Not_Equal, .True, .False, .Arena, .Live, .Each:
+			case .Not_Equal, .True, .False, .Unchanged, .Arena, .Live, .Each:
 			case .Equal:
 				if says_empty(assertion, param, steps) {
 					return true
@@ -1748,6 +1748,61 @@ eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (
 		condition = make_equal(v.solver, data_pointer(a), data_pointer(b)) // empty slices don't have to be `nil`
 	}
 	return make_not(v.solver, condition) if assertion.kind == .Not_Equal else condition, true
+}
+
+Unchanged_Part :: struct {
+	name:    string, // starts with a dot, empty when the whole value isn't a structure
+	is_same: Term,
+}
+
+// Finds what the memory contained at the beginning by its address, the path to it could have been different then.
+eval_unchanged :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (parts: []Unchanged_Part, ok: bool) {
+	add_parts :: proc(v: ^Verifier, parts: ^[dynamic]Unchanged_Part, a, b: Value, type, name: string) {
+		if len(a.fields) == 0 {
+			append(parts, Unchanged_Part{name, make_equal(v.solver, a.term, b.term)})
+			return
+		}
+		fields: []Variable
+		if _, kind := resolve_type(v.p, type); kind == .Struct {
+			fields = struct_fields(v.p, type)
+		}
+		for field, i in a.fields { // strings and slices have fields too
+			field_type, field_name := "", name
+			if len(fields) > 0 {
+				field_type, field_name = fields[i].type, strings.concatenate({name, ".", fields[i].name})
+			}
+			add_parts(v, parts, field, b.fields[i], field_type, field_name)
+		}
+	}
+
+	path := assertion.values[0]
+	value := eval_path(v, scope, path) or_return
+	last := len(path.steps) - 1 // the step which reads the memory
+	for pointed_type(v.p, path.types[last]) == "" {
+		last -= 1
+	}
+	pointer := path
+	pointer.steps, pointer.types = path.steps[:last], path.types[:last + 1]
+	address := eval_path(v, scope, pointer) or_return
+	type := pointed_type(v.p, path.types[last])
+	for owned in scope.old.owned {
+		if !is_same_type(v.p, owned.type, type) || !proves(v, make_equal(v.solver, owned.pointer, address.term)) {
+			continue
+		}
+		old_value := owned.value
+		for step in path.steps[last:] {
+			if step != "^" {
+				old_value = field_value(v, old_value, type, step)
+				type, _ = field_type(v.p, type, step)
+			}
+		}
+		result: [dynamic]Unchanged_Part
+		add_parts(v, &result, value, old_value, type, "")
+		return result[:], true
+	}
+	fail(v, path.pos, "`%s` can't be used here, it isn't proved that `requires` or `borrows` own memory of `%s` by `owns`",
+	     assertion_text(assertion), path_text(pointer))
+	return
 }
 
 // Where the memory can be, if `live p` or `p via x` holds.
@@ -2021,6 +2076,10 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		return produce(v, scope, assertion.parts[last])
 	case .Equal, .Not_Equal, .True, .False:
 		assume(v, eval_comparison(v, scope, assertion) or_return)
+	case .Unchanged:
+		for part in eval_unchanged(v, scope, assertion) or_return {
+			assume(v, part.is_same)
+		}
 	case .Owns:
 		block, value := eval_memory(v, scope, assertion) or_return
 		if strings.has_prefix(block.type, DYNAMIC_ELEMENTS) {
@@ -2123,6 +2182,14 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		if !proves(v, eval_comparison(v, scope, assertion) or_return) {
 			fail(v, v.pos, "%s, but `%s` isn't proved", scope.purpose, assertion_text(assertion))
 			return
+		}
+	case .Unchanged:
+		for part in eval_unchanged(v, scope, assertion) or_return {
+			if !proves(v, part.is_same) {
+				reason := fmt.aprintf(", `%s` could have changed", part.name) if part.name != "" else ""
+				fail(v, v.pos, "%s, but `%s` isn't proved%s", scope.purpose, assertion_text(assertion), reason)
+				return
+			}
 		}
 	case .Owns:
 		wanted, value := eval_memory(v, scope, assertion) or_return
@@ -2864,6 +2931,8 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 		return path_text(values[0])
 	case .False:
 		return fmt.aprintf("!%s", path_text(values[0]))
+	case .Unchanged:
+		return fmt.aprintf("unchanged %s", path_text(values[0]))
 	case .Arena:
 		return fmt.aprintf("arena(%s)", list(values))
 	case .Predicate:

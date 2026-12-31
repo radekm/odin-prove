@@ -43,7 +43,7 @@ proc use_results:
     requires owns p from a
 
 proc greet:
-    ensures return == nil or owns return from a
+    ensures owns return from a
 
 proc arguments:
 

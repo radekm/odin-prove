@@ -68,12 +68,12 @@ proc use_replaced:
     requires owns n from a and owns m from a
 
 proc take_name:
-    requires owns t and (t.name == nil or owns t.name) and (t.bytes == nil or owns t.bytes) and owns t.lines
+    requires owns t and owns t.name and owns t.bytes and owns t.lines
     ensures owns t and t.name == nil
-    ensures old(t.name) == nil or owns old(t.name)
-    ensures old(t.bytes) == nil or owns old(t.bytes)
+    ensures owns old(t.name)
+    ensures owns old(t.bytes)
     ensures owns old(t.lines)
 
 proc use_names:
-    requires owns t and (t.name == nil or owns t.name from a) and (t.bytes == nil or owns t.bytes from a) and owns t.lines from a
+    requires owns t and owns t.name from a and owns t.bytes from a and owns t.lines from a
     ensures owns t

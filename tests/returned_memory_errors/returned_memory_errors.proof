@@ -68,7 +68,7 @@ proc create:
 proc bad_created:
 
 proc pick:
-    borrows view.bytes == nil or owns view.bytes
+    borrows owns view.bytes
     ensures return via view
 
 proc bad_pick:
@@ -77,7 +77,7 @@ proc bad_pick_name:
     requires owns name from a and owns bytes
 
 proc first_word:
-    ensures words == nil or (owns words from a and each x in words: x via s)
+    ensures owns words from a and each x in words: x via s
     ensures first via words
 
 proc bad_word:

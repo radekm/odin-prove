@@ -42,9 +42,9 @@ proc get_names:
     ensures return in a
 
 proc owned_sizes:
-    requires sizes == nil or owns sizes from a
+    requires owns sizes from a
     loop 1:
-        invariant sizes == nil or owns sizes from a
+        invariant owns sizes from a
 
 proc sum:
 
@@ -56,4 +56,4 @@ proc free_original:
 proc use_free_original:
 
 proc nil_slice:
-    requires sizes == nil or owns sizes from a
+    requires owns sizes from a

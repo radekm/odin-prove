@@ -64,13 +64,13 @@ proc create:
 proc use_created:
 
 proc pick:
-    borrows view.bytes == nil or owns view.bytes
+    borrows owns view.bytes
     ensures return via view
 
 proc use_pick:
 
 proc find_words:
-    ensures words == nil or (owns words from a and each x in words: x via s)
+    ensures owns words from a and each x in words: x via s
     ensures first via words
 
 proc use_words:

@@ -48,17 +48,17 @@ trusted proc builder_reset:
 trusted proc builder_space:
 
 trusted proc clone:
-    ensures res == nil or owns res from allocator
+    ensures owns res from allocator
 
 trusted proc concatenate:
-    ensures res == nil or owns res from allocator
+    ensures owns res from allocator
 
 trusted proc contains:
 
 trusted proc index_byte:
 
 trusted proc join:
-    ensures res == nil or owns res from allocator
+    ensures owns res from allocator
 
 trusted proc last_index:
 
@@ -69,7 +69,7 @@ trusted proc pop_rune:
     borrows owns b and owns b.buf
 
 trusted proc split:
-    ensures res == nil or (owns res from allocator and each x in res: x via s)
+    ensures owns res from allocator and each x in res: x via s
 
 trusted proc to_string:
     ensures res via b

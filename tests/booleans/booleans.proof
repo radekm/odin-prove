@@ -6,7 +6,7 @@ predicate owner(n: ^Node, a: Allocator):
 
 proc short_name:
     ensures new or return via path
-    ensures !new or return == nil or owns return from a
+    ensures !new or owns return from a
 
 proc use_name:
 

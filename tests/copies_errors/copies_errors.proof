@@ -34,15 +34,15 @@ proc first:
     ensures return via xs
 
 proc lose:
-    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+    borrows owns buffer and owns buffer.bytes from a
 
 proc read_again:
-    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+    borrows owns buffer and owns buffer.bytes from a
 
 proc cast_again:
-    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+    borrows owns buffer and owns buffer.bytes from a
 
 proc transmuted_again:
-    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+    borrows owns buffer and owns buffer.bytes from a
 
 proc conversions:

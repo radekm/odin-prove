@@ -1,5 +1,5 @@
 predicate table(t: ^Table, a: Allocator):
-    owns t and (t.sizes == nil or owns t.sizes from a)
+    owns t and owns t.sizes from a
 
 proc sum:
 
@@ -12,7 +12,7 @@ proc create_and_delete:
         invariant xs via xs
 
 proc create:
-    ensures return == nil or owns return from a
+    ensures owns return from a
 
 proc pass_created:
 

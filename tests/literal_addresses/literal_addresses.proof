@@ -14,11 +14,11 @@ proc assigned:
 proc in_header:
 
 proc fill:
-    borrows owns buffer and live buffer.text and (buffer.bytes == nil or owns buffer.bytes from a)
+    borrows owns buffer and live buffer.text and owns buffer.bytes from a
 
 proc in_loop:
     loop 1:
-        invariant owns buffer and buffer.text via text and (buffer.bytes == nil or owns buffer.bytes from a)
+        invariant owns buffer and buffer.text via text and owns buffer.bytes from a
 
 proc contents_first:
     requires owns n from a

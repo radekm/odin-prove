@@ -867,8 +867,8 @@ bad_append :: proc(a: Allocator) {
   `in a`.
 - [Pointers in elements](#pointers-in-elements) and [`each`](#assertions-about-elements) work as for slices. Growing keeps what is
   known about the elements and `append` adds the stored values.
-- A loop which makes the array grow needs an invariant like `owns xs from a`. `for x in xs` reads the array again before each
-  iteration, so it can contain `append(&xs, x)`. `for x in xs[:]` goes through the original elements.
+- A loop which makes the array grow needs an invariant like `owns xs from a`. `for x in xs` can contain `append`, but it
+  goes through the added elements too, see [Odin edge cases](odin.md#changing-the-array-in-a-loop).
 - `append(xs, x)` does nothing when `xs == nil`, `pop(&xs)` ends the program when the array is empty.
 
 ### Arrays without an allocator
@@ -940,8 +940,8 @@ slice up to the old length, possibly behind its end. That's why it's an error to
 loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
 through pointers. The same is true when the address of `xs` is used or when `xs` is a global variable which something in
 the package changes. Otherwise iterate over a copy: `xs := p.xs`. A part as in
-`for x in p.xs[1:]` is a copy, `p.xs[:]` and `p.xs[0:]` aren't. It isn't true for [dynamic arrays](#dynamic-arrays), Odin
-reads their length again before each iteration too.
+`for x in p.xs[1:]` is a copy, `p.xs[:]` and `p.xs[0:]` aren't. It isn't true for [dynamic arrays](#dynamic-arrays).
+[Odin edge cases](odin.md#changing-the-array-in-a-loop) say what is read when.
 
 In `for i in low ..< high` `low` is evaluated once and `high` before each iteration, after the invariants. So `high` can
 use only the same memory as the body. With `..=` it isn't evaluated again after the last iteration.

@@ -44,7 +44,8 @@ fuzz/mutate.py                 # postupně rozbije pravidla ověřovače a zkont
 
 ## První důkaz
 
-Kontrakty a invarianty jsou v souborech s příponou `.proof` v adresáři balíčku, viz [důkazy](proofs.md). V `list.odin` je
+Kontrakty a invarianty jsou v souborech s příponou `.proof` v adresáři balíčku, viz [důkazy](proofs.md).
+Chování jazyka, které může překvapit, popisují [zvláštnosti Odinu](odin.md). V `list.odin` je
 
 ```
 package list

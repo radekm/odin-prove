@@ -1,0 +1,100 @@
+# Zvláštnosti jazyka Odin
+
+Chování Odinu, které může překvapit a které má vliv na to, co ověřovač přijme. Všechno je ověřené spuštěním ve verzi
+dev-2026-12a, bez optimalizací i s `-o:speed`. Některé z toho může být jen vlastnost překladače, která se může změnit.
+
+## Změna procházeného pole
+
+| `for x in …` | Délka se čte | Ukazatel na prvky se čte |
+|---|---|---|
+| řez `xs`, `xs[:]` nebo `xs[0:]` | jednou na začátku | před každou iterací |
+| dynamické pole `xs` | před každou iterací | před každou iterací |
+| část `xs[1:]`, `xs[:n]`, u dynamického pole i `xs[:]` | jednou na začátku | jednou na začátku |
+| pole pevné délky `xs` | je daná typem | pole se nekopíruje, prvky se čtou z původní paměti |
+
+- **Řez** se v cyklu nesmí změnit. Program by četl nový řez až do staré délky, třeba i za jeho koncem, a kontrola mezí to
+  nezachytí. Ověřovač to odmítne:
+
+```
+xs := []int{1, 2, 3}
+for x in xs {
+	xs = other // když je `other` kratší, čte se za jeho koncem
+}
+```
+
+- **Dynamické pole** se v cyklu zvětšit smí, ale cyklus projde i přidané prvky. Tento proto skončí, až když dojde paměť.
+  Ověřovač na to neupozorní, protože konec cyklů nekontroluje:
+
+```
+for x in xs {
+	append(&xs, x) // `for x in xs[:]` projde jen původní prvky
+}
+```
+
+- Do **dynamického pole** jde v cyklu i přiřadit jiné, třeba kratší, nebo ho zkrátit pomocí `pop` a `clear`. Cyklus zná vždy
+  aktuální délku, takže za konec nesáhne, jen dřív skončí. Pokračuje ale dalším indexem, nezačíná znovu:
+
+```
+xs := make([dynamic]int)
+append(&xs, 1, 2, 3)
+ys := make([dynamic]int)
+append(&ys, 10, 20)
+for x, i in xs { // projde 1 a 20
+	if i == 0 {
+		xs = ys
+	}
+}
+```
+
+- V `for &x in xs` ukazuje `x` přímo do pole. Po `append(&xs, …)` může ukazovat do uvolněného bloku, takže ho ověřovač až do
+  konce iterace nedovolí použít. Po `xs = ys` platí dál, ale ukazuje do původního pole, ne do nového.
+- V `for x in xs` je `x` kopie. U pole pevné délky jsou změny dalších prvků vidět, i když samotné `xs` vypadá jako hodnota.
+- V `for x in p.xs` se `p` přečte jen jednou. Když se `p` v cyklu změní, prochází se dál původní `p.xs`.
+
+Co z toho plyne pro důkazy, je v částech [Cykly](proofs.md#cykly) a [Dynamická pole](proofs.md#dynamická-pole).
+
+## Ostatní cykly
+
+- V `for i in low ..< high` se `low` vyhodnotí jednou, `high` před každou iterací. U `..=` se po poslední iteraci už
+  nevyhodnotí.
+- `for x in f()`, kde `f` vrací řez a `bool`, neprochází prvky řezu. Volá `f` před každou iterací, dokud nevrátí `false`, a `x`
+  je celý řez.
+
+## Dynamická pole
+
+- Pole deklarované bez hodnoty nemá alokátor. Vezme si `context.allocator`, který platí při prvním zvětšení, ne při deklaraci.
+  `xs = nil` alokátor zase smaže.
+- `clear(&xs)` nechá blok i kapacitu, takže `xs == nil` pak neplatí. `make([dynamic]int, a)` naopak nic nealokuje a `nil` je.
+- Kopie `ys := xs` používá stejný blok. Když se jedna z nich zvětší, druhá může ukazovat na uvolněnou paměť. Když je v bloku
+  místo, uloží `append` do obou kopií prvek na stejné místo a druhý přepíše první. Ověřovač použití staré kopie
+  po `append` odmítne vždy.
+- `append(&xs, x)` může starý blok uvolnit, takže ukazatele do něj a kopie `xs` pak nejde použít. `xs = ys` neuvolní nic: ukazatele
+  do starého bloku platí dál a uvolnit ho musí program sám přes jinou kopii. `xs` a `ys` potom sdílejí jeden blok.
+- `append(p, x)` pro `p == nil` neudělá nic a program pokračuje.
+- `pop` na prázdném poli hlídá jen `assert`, takže s `-disable-assert` čte mimo pole.
+
+## Řezy a řetězce
+
+- Prázdná část nemusí být `nil`: `xs[:0]` ukazuje na začátek bloku a `delete(xs[:0], a)` by ho celý uvolnil.
+- `make([]int, 0, a)`, `strings.clone("", a)` i literál `""` ale `nil` jsou.
+- `string(bytes)` není kopie. Když se `bytes` změní, změní se i řetězec.
+- Když index volá proceduru, která řez změní, `xs[f(&xs)]` použije starý ukazatel, ale novou délku, takže může číst za koncem.
+  `xs[f(&xs):]` použije nový řez.
+
+## Pořadí vyhodnocení
+
+- V přiřazení se nejdřív vyhodnotí adresy vlevo, potom hodnoty vpravo a nakonec se ukládá. `xs[0] = append(&xs, 1)` proto může
+  zapsat do starého, už uvolněného bloku.
+- Pojmenované argumenty se vyhodnocují v pořadí, v jakém jsou zapsané, ne v pořadí parametrů.
+- `p = {p.b, p.a}` hodnoty prohodí, literál se celý vyhodnotí před uložením.
+- `len(f())` u pole pevné délky `f` nezavolá, délka je známá z typu.
+- `case` se vyhodnocují postupně do první shody. `case:` se použije až nakonec, i když je zapsané jako první.
+
+## `defer`, `context` a literály
+
+- `defer` nezmění vrácenou hodnotu, ale vidí ji v pojmenovaném výsledku.
+- Změna `context.allocator` platí jen do konce bloku. `defer` používá `context` z místa, kde je zapsaný. Kvůli chybám překladače to
+  neplatí vždy, viz [#8218](https://github.com/odin-lang/Odin/issues/8218) a
+  [#9021](https://github.com/odin-lang/Odin/issues/9021).
+- `&Node{...}` leží na zásobníku. V cyklu má v každé iteraci stejnou adresu, takže si ji nejde schovat.
+- Přístup přes `nil` program nemusí ukončit. S `-o:speed` může pokračovat s nesmyslnou hodnotou.

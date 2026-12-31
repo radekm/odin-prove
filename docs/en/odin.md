@@ -1,0 +1,104 @@
+# Odin edge cases
+
+Behavior of Odin which can be surprising and which affects what the verifier accepts. Everything was checked by running it with
+dev-2026-12a, both without optimizations and with `-o:speed`. Some of it can be just a property of the compiler which may change.
+
+## Changing the array in a loop
+
+| `for x in …` | The length is read | The pointer to elements is read |
+|---|---|---|
+| slice `xs`, `xs[:]` or `xs[0:]` | once at the beginning | before each iteration |
+| dynamic array `xs` | before each iteration | before each iteration |
+| part `xs[1:]`, `xs[:n]`, for a dynamic array also `xs[:]` | once at the beginning | once at the beginning |
+| fixed array `xs` | it's given by the type | the array isn't copied, elements are read from the original memory |
+
+- **A slice** can't change in the loop. The program would read the new slice up to the old length, possibly behind its end, and
+  no bounds check would notice it. The verifier refuses it:
+
+```
+xs := []int{1, 2, 3}
+for x in xs {
+	xs = other // when `other` is shorter, this reads behind its end
+}
+```
+
+- **A dynamic array** can grow in the loop, but the loop goes through the added elements too. So this one ends only when there is
+  no memory left. The verifier doesn't warn about it, because it doesn't check that loops end:
+
+```
+for x in xs {
+	append(&xs, x) // `for x in xs[:]` goes only through the original elements
+}
+```
+
+- Another **dynamic array**, even a shorter one, can be assigned in the loop, or it can be shortened by `pop` and `clear`. The
+  loop always knows the current length, so it doesn't read behind the end, it only ends sooner. But it continues with the next
+  index, it doesn't start again:
+
+```
+xs := make([dynamic]int)
+append(&xs, 1, 2, 3)
+ys := make([dynamic]int)
+append(&ys, 10, 20)
+for x, i in xs { // goes through 1 and 20
+	if i == 0 {
+		xs = ys
+	}
+}
+```
+
+- In `for &x in xs`, `x` points directly to the array. After `append(&xs, …)` it can point to a freed block, so the verifier
+  doesn't allow using it until the end of the iteration. After `xs = ys` it's still valid, but it points to the original array,
+  not to the new one.
+- In `for x in xs`, `x` is a copy. Changes of later elements of a fixed array are visible, even though `xs` looks like a value.
+- In `for x in p.xs`, `p` is read only once. When `p` changes in the loop, the loop still goes through the original `p.xs`.
+
+What it means for proofs is described in [Loops](proofs.md#loops) and [Dynamic arrays](proofs.md#dynamic-arrays).
+
+## Other loops
+
+- In `for i in low ..< high`, `low` is evaluated once and `high` before each iteration. With `..=` it isn't evaluated again after
+  the last iteration.
+- `for x in f()` where `f` returns a slice and a boolean doesn't go through elements of the slice. It calls `f` before each
+  iteration until it returns `false`, and `x` is the whole slice.
+
+## Dynamic arrays
+
+- An array declared without a value has no allocator. It takes the `context.allocator` from the time when it first grows, not
+  from its declaration. `xs = nil` removes the allocator again.
+- `clear(&xs)` keeps the block and the capacity, so `xs == nil` is false then. `make([dynamic]int, a)`, on the other hand,
+  allocates nothing and is `nil`.
+- A copy `ys := xs` uses the same block. When one of them grows, the other one can refer to freed memory. When there is space in
+  the block, `append` to both copies stores the elements to the same place and the second one overwrites the first one. The
+  verifier always refuses using the old copy after `append`.
+- `append(&xs, x)` can free the old block, so pointers to it and copies of `xs` can't be used then. `xs = ys` frees nothing:
+  pointers to the old block stay valid and the program must free it itself through another copy. `xs` and `ys` then share one
+  block.
+- `append(p, x)` does nothing when `p == nil` and the program continues.
+- `pop` of an empty array is checked only by `assert`, so with `-disable-assert` it reads outside of the array.
+
+## Slices and strings
+
+- An empty part doesn't have to be `nil`: `xs[:0]` points to the start of the block and `delete(xs[:0], a)` would free all of it.
+- `make([]int, 0, a)`, `strings.clone("", a)` and the literal `""` are `nil`, though.
+- `string(bytes)` isn't a copy. When `bytes` change, the string changes too.
+- When the index calls a procedure which changes the slice, `xs[f(&xs)]` uses the old pointer but the new length, so it can read
+  behind the end. `xs[f(&xs):]` uses the new slice.
+
+## Order of evaluation
+
+- An assignment first evaluates addresses on the left, then values on the right, and stores them at the end. So
+  `xs[0] = append(&xs, 1)` can write to the old block, which is already freed.
+- Named arguments are evaluated in the order in which they are written, not in the order of parameters.
+- `p = {p.b, p.a}` swaps the values, the whole literal is evaluated before it's stored.
+- `len(f())` doesn't call `f` when it returns a fixed array, the length is known from the type.
+- `case` values are evaluated one by one until one matches. `case:` is used last, even when it's written first.
+
+## `defer`, `context` and literals
+
+- `defer` can't change the returned value, but it can see it in a named result.
+- A change of `context.allocator` lasts only until the end of the block. `defer` uses `context` from the place where it's written.
+  It isn't always true because of compiler bugs, see [#8218](https://github.com/odin-lang/Odin/issues/8218) and
+  [#9021](https://github.com/odin-lang/Odin/issues/9021).
+- `&Node{...}` is on the stack. In a loop it has the same address in each iteration, so the address can't be kept.
+- An access through `nil` doesn't have to end the program. With `-o:speed` it can continue with a garbage value.

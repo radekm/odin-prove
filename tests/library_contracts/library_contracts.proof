@@ -1,7 +1,7 @@
 proc upper:
 
 proc trim:
-    ensures return in s
+    ensures return via s
 
 proc trim_freed:
 

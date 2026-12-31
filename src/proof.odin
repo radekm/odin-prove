@@ -47,7 +47,7 @@ Loop_Proof :: struct {
 Assertion_Kind :: enum {
 	Owns, // `values` are the memory and its allocator, if any
 	In, // `values` are the memory and its allocator
-	Live, // memory which the caller keeps live during the call, or `p in x` for other values than allocators, then `x` is `values[1]`
+	Live, // memory which the caller keeps live during the call, or `p via x`, then `x` is `values[1]`
 	Equal,
 	Not_Equal,
 	True, // `values[0]` is a boolean
@@ -71,7 +71,7 @@ Assertion :: struct {
 	returned:       ^Returned_Memory, // set by `check_live_sources`
 }
 
-// For `p in x` in `ensures`, where the caller gets some memory of `x` back. It depends only on the contract, so the procedure
+// For `p via x` in `ensures`, where the caller gets some memory of `x` back. It depends only on the contract, so the procedure
 // and its callers use the same one. The procedure proves that `p` is in this memory and the caller borrows all of it. It
 // isn't enough to look for memory reachable from `x` on both sides, because they know different things about `x`.
 Returned_Memory :: struct {
@@ -314,7 +314,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			assertion.kind = .Live
 			append(&values, parse_path(q) or_return)
 			if peek(q) == "from" {
-				report(q.program, .Error, q.tokens[q.index].pos, "`from` can be used only with `owns`, write `p in x` here")
+				report(q.program, .Error, q.tokens[q.index].pos, "`from` can be used only with `owns`, write `p via x` here")
 				return
 			}
 
@@ -329,7 +329,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			assertion.parts = slice.clone([]^Assertion{body})
 			for part in body.parts if body.kind == .And else assertion.parts {
 				if part.kind != .Live && part.kind != .In {
-					report(q.program, .Error, part.pos, "only `live` and `in` can be used inside `each`")
+					report(q.program, .Error, part.pos, "only `in`, `via` and `live` can be used inside `each`")
 					return
 				}
 			}
@@ -356,6 +356,8 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			switch peek(q) {
 			case "in":
 				assertion.kind = .In
+			case "via":
+				assertion.kind = .Live
 			case "==":
 				assertion.kind = .Equal
 			case "!=":
@@ -364,7 +366,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 				assertion.kind, assertion.values = .True, values[:]
 				return assertion, true
 			case:
-				fail(q, "`in`, `==` or `!=`")
+				fail(q, "`in`, `via`, `==` or `!=`")
 				return
 			}
 			next(q)

@@ -17,10 +17,10 @@ proc take:
 proc set:
 
 proc find:
-    ensures return in list
+    ensures return via list
 
 proc count_of:
-    ensures return in state
+    ensures return via state
 
 proc freed_field:
     requires owns state from a

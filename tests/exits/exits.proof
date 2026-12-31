@@ -8,9 +8,9 @@ proc make_two:
     ensures list(result, a)
 
 proc find:
-    ensures n in first
+    ensures n via first
     loop 1:
-        invariant n in first
+        invariant n via first
 
 proc unnamed:
 

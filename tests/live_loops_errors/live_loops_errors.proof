@@ -82,4 +82,4 @@ proc take:
 proc bad_source_with_arena:
     requires arena(a)
     loop 1:
-        invariant names in names and arena(a)
+        invariant names via names and arena(a)

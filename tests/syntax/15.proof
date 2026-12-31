@@ -1,2 +1,2 @@
 proc n:
-    requires each x in xs: each y in x: live y // ERROR: only `live` and `in` can be used inside `each`
+    requires each x in xs: each y in x: live y // ERROR: only `in`, `via` and `live` can be used inside `each`

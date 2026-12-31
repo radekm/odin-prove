@@ -75,22 +75,22 @@ owned_source :: proc(first: ^Node) {
 }
 
 wrong_result :: proc(a, b: ^Node) -> (^Node, ^Node) {
-	return b, a // ERROR: `wrong_result` ensures `return(0) in a and return(1) in b`, but `b in a` isn't proved
+	return b, a // ERROR: `wrong_result` ensures `return(0) via a and return(1) via b`, but `b via a` isn't proved
 }
 
 wrong_plain_return :: proc(a, b: ^Node) -> (^Node, ^Node) {
-	return b, a // ERROR: `wrong_plain_return` ensures `return in a`, but `b in a` isn't proved
+	return b, a // ERROR: `wrong_plain_return` ensures `return via a`, but `b via a` isn't proved
 }
 
 wrong_after_start :: proc(rest: ^string, other: string) {
 	rest^ = other
-	for i in 0 ..< 3 { // ERROR: invariant `owns rest and rest^ in old(rest^)` must hold before the loop
+	for i in 0 ..< 3 { // ERROR: invariant `owns rest and rest^ via old(rest^)` must hold before the loop
 	}
 }
 
 wrong_param :: proc(n, other: ^Node) {
 	n := other
-	for i in 0 ..< 3 { // ERROR: invariant `n in param(n)` must hold before the loop, but `n in param(n)` isn't proved
+	for i in 0 ..< 3 { // ERROR: invariant `n via param(n)` must hold before the loop, but `n via param(n)` isn't proved
 	}
 }
 

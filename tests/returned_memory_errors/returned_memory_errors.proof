@@ -6,7 +6,7 @@ predicate pair(p: ^Node, q: ^Node, a: Allocator):
 
 proc add_name:
     borrows owns b and owns b.bytes
-    ensures return in b.bytes
+    ensures return via b.bytes
 
 proc bad_after_growth:
     borrows owns b and owns b.bytes
@@ -18,39 +18,39 @@ proc bad_result:
 
 proc bad_other_source:
     borrows owns b and owns b.bytes
-    ensures return in b.bytes
+    ensures return via b.bytes
 
 proc bad_before_growth:
     borrows owns b and owns b.bytes
-    ensures return in b.bytes
+    ensures return via b.bytes
 
 proc bad_wrong_list:
     borrows nodes(p, a) and nodes(q, a)
-    ensures return in p
+    ensures return via p
 
 proc bad_split_pair:
     requires pair(p, q, a) and p != nil
     ensures owns p from a and owns q from a
-    ensures return in p
+    ensures return via p
 
 proc pair_part:
     borrows pair(p, q, a)
-    ensures return in p
+    ensures return via p
 
 proc bad_nil_argument:
     requires owns q from a and q.next == nil
 
 proc bad_lost:
     borrows owns list and nodes(list.first, a) and nodes(list.other, a)
-    ensures return in list
+    ensures return via list
 
 proc bad_dangling:
     requires owns list and nodes(list.first, a) and nodes(list.other, a)
-    ensures owns list and nodes(list.other, a) and return in list
+    ensures owns list and nodes(list.other, a) and return via list
 
 proc get:
     borrows owns list and nodes(list.first, a)
-    ensures return in list
+    ensures return via list
 
 proc bad_free:
     requires owns list and nodes(list.first, a)
@@ -63,13 +63,13 @@ proc bad_after_change:
 
 proc create:
     ensures ok ==> owns n from a and n.next == nil
-    ensures value in n
+    ensures value via n
 
 proc bad_created:
 
 proc pick:
     borrows view.bytes == nil or owns view.bytes
-    ensures return in view
+    ensures return via view
 
 proc bad_pick:
 
@@ -77,44 +77,44 @@ proc bad_pick_name:
     requires owns name from a and owns bytes
 
 proc first_word:
-    ensures words == nil or (owns words from a and each x in words: x in s)
-    ensures first in words
+    ensures words == nil or (owns words from a and each x in words: x via s)
+    ensures first via words
 
 proc bad_word:
     requires owns s from b
 
 proc find_shared:
     requires n in a
-    ensures return in n
+    ensures return via n
 
 proc bad_shared:
     borrows arena(a)
 
 proc chain:
-    ensures middle in end and end in nodes
+    ensures middle via end and end via nodes
     ensures nodes == nil or owns nodes from a and nodes.next == nil
 
 proc bad_chain:
 
 proc bad_order:
-    ensures return in list.first // ERROR: `list.first` can't be read here
+    ensures return via list.first // ERROR: `list.first` can't be read here
     borrows owns list and nodes(list.first, a)
 
 proc bad_unknown:
     borrows owns rest
-    ensures return in rest
+    ensures return via rest
 
 proc pick_other:
     requires other in a
     borrows each x in xs: x in a
-    ensures return in xs
+    ensures return via xs
 
 proc bad_zero_array:
     borrows arena(a)
 
 proc get_name:
     borrows owns view and view.name in a and view.bytes == nil
-    ensures return in view
+    ensures return via view
 
 proc bad_reset:
     borrows arena(a)

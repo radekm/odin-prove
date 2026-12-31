@@ -273,7 +273,7 @@ M={
 'buildfailed':('contracts/core/strings.proof','trusted proc builder_make_len:\n    ensures err == nil ==> owns res.buf from allocator\n    ensures err != nil ==> owns res.buf from context.allocator\n','trusted proc builder_make_len:\n    ensures owns res.buf from allocator\n'),
 'buildinit':('contracts/core/strings.proof','trusted proc builder_init_len:\n    requires owns b and owns b.buf\n    ensures owns b\n    ensures err == nil ==> res == b and owns b.buf from allocator\n    ensures err != nil ==> res == nil and owns b.buf\n','trusted proc builder_init_len:\n    borrows owns b\n    ensures owns b.buf from allocator\n'),
 'buildwrite':('contracts/core/strings.proof','trusted proc write_string:\n    borrows owns b and owns b.buf\n','trusted proc write_string:\n'),
-'buildtext':('contracts/core/strings.proof','    ensures res in b\n','    ensures res in context.allocator\n'),
+'buildtext':('contracts/core/strings.proof','    ensures res via b\n','    ensures res in context.allocator\n'),
 'builddestroy':('contracts/core/strings.proof','trusted proc builder_destroy:\n    requires owns b and owns b.buf\n    ensures owns b and owns b.buf from context.allocator\n','trusted proc builder_destroy:\n'),
 'implnegated':('proof','				condition.kind = opposite\n','				_ = opposite\n'),
 'implor':('proof','if len(alternatives) > 1 || !is_condition {','if !is_condition {'),

@@ -1,2 +1,2 @@
 proc p:
-    ensures p in old(p).q // ERROR: `.` must be inside `old`
+    ensures p via old(p).q // ERROR: `.` must be inside `old`

@@ -24,13 +24,13 @@ proc field:
     ensures return in a
 
 proc first_name:
-    ensures return in nodes
+    ensures return via nodes
 
 proc change_nodes:
     borrows owns nodes and nodes^ in a
 
 proc distinct_name:
-    ensures return in name
+    ensures return via name
 
 proc in_global:
 

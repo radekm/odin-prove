@@ -2,54 +2,54 @@ predicate list(n: ^Node, a: Allocator):
     n == nil or (owns n from a and list(n.next, a))
 
 proc last:
-    ensures return in param(n)
+    ensures return via param(n)
     loop 1:
-        invariant n in param(n)
+        invariant n via param(n)
 
 proc last_of_local:
-    ensures return in first
+    ensures return via first
     loop 1:
-        invariant res in first and first in param(first)
+        invariant res via first and first via param(first)
 
 proc last_of_view:
-    ensures return in view.node
+    ensures return via view.node
     loop 1:
-        invariant view.node in param(view).node
+        invariant view.node via param(view).node
 
 proc unnamed:
     ensures return == nil or owns return(0) from a
-    ensures return(1) in s
+    ensures return(1) via s
     ensures return(2) ==> return(0) != nil
     ensures !return(2) ==> return(0) == nil
 
 proc use_unnamed:
-    ensures return in s
+    ensures return via s
 
 proc named:
-    ensures return(res) in n
+    ensures return(res) via n
     loop 1:
-        invariant return(res) in n and res in other
+        invariant return(res) via n and res via other
 
 proc use_named:
-    ensures return in n
+    ensures return via n
 
 proc skip_spaces:
     borrows owns rest and live rest^
-    ensures return in old(rest^)
+    ensures return via old(rest^)
     loop 1:
-        invariant owns rest and rest^ in old(rest^)
+        invariant owns rest and rest^ via old(rest^)
 
 proc hidden_pointer:
     borrows owns rest and live rest^
-    ensures return in old(rest^)
+    ensures return via old(rest^)
     loop 1:
         invariant rest == param(rest) and owns rest
-        invariant old in old(param(rest)^) and rest^ in old(param(rest)^)
+        invariant old via old(param(rest)^) and rest^ via old(param(rest)^)
 
 proc keywords:
-    ensures return in old
+    ensures return via old
     loop 1:
-        invariant old in param(old)
+        invariant old via param(old)
 
 proc destroy:
     requires list(n, a)
@@ -66,25 +66,25 @@ proc wrapper:
 
 proc next_word:
     borrows owns rest and live rest^
-    ensures return in old(rest^)
+    ensures return via old(rest^)
 
 proc skip_prefix:
     borrows owns rest and live rest^
-    ensures rest^ in old(rest^)
+    ensures rest^ via old(rest^)
 
 proc skip_any:
     borrows owns rest
     requires live rest^
-    ensures rest^ in old(rest^)
+    ensures rest^ via old(rest^)
     loop 1:
-        invariant owns rest and rest^ in old(rest^)
+        invariant owns rest and rest^ via old(rest^)
 
 proc second_word:
-    ensures return in s
+    ensures return via s
 
 proc advance:
     borrows owns rest and live rest^
-    ensures rest^ in old(rest^)
+    ensures rest^ via old(rest^)
 
 proc read_before_free:
-    ensures return in n
+    ensures return via n

@@ -1,2 +1,2 @@
 proc p:
-    ensures live p from p // ERROR: `from` can be used only with `owns`, write `p in x` here
+    ensures live p from p // ERROR: `from` can be used only with `owns`, write `p via x` here

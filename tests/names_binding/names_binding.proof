@@ -2,24 +2,27 @@ predicate empty(n: ^Node):
     n == nil
 
 predicate wrong(n: ^Node, m: ^Node):
-    n in m // ERROR: expected an allocator, other values can be here only in `ensures` and invariants
+    n via m // ERROR: `via` can be used only in `ensures` and invariants
 
 proc contracts:
-    requires n in n // ERROR: expected an allocator, other values can be here only in `ensures` and invariants
+    requires n via n // ERROR: `via` can be used only in `ensures` and invariants
     requires param(m) == nil // ERROR: `m` isn't a parameter
     requires param(ok) // ERROR: `ok` isn't a parameter
     requires return(ok) // ERROR: `return` can be used only in `ensures`
-    requires n in old(a) // ERROR: `old` can be used only in `ensures` and invariants
+    requires n via old(a) // ERROR: `old` can be used only in `ensures` and invariants
     borrows old(n) == nil // ERROR: `old` can be used only in `ensures` and invariants
     ensures return(n) == nil // ERROR: `n` isn't a result
     ensures return(2) == nil // ERROR: `return(2)` doesn't exist, the number of results is 2
     ensures return(99999999999999999999) == nil // ERROR: doesn't exist, the number of results is 2
-    ensures res == old(n) // ERROR: `old` can be used only on the right side of `in` yet
-    ensures owns res from old(a) // ERROR: `old` can be used only on the right side of `in` yet
-    ensures res in old(a) // ERROR: expected an allocator or a value with pointers, found type `Allocator`
-    ensures res in old(res) // ERROR: `res` didn't exist at the beginning of the procedure
-    ensures res in count // ERROR: expected an allocator or a value with pointers, found type `int`
-    ensures res in "" // ERROR: expected an allocator or a value with pointers, found type `untyped string`
+    ensures res == old(n) // ERROR: `old` can be used only on the right side of `via` yet
+    ensures owns res from old(a) // ERROR: `old` can be used only on the right side of `via` yet
+    ensures res via old(a) // ERROR: `via` can't be used with allocators, write `p in a` here
+    ensures res via old(res) // ERROR: `res` didn't exist at the beginning of the procedure
+    ensures res in n // ERROR: expected an allocator, found type `^Node`, memory reachable from a value is written as `p via x`
+    ensures res in old(n) // ERROR: `old` can be used only on the right side of `via` yet
+    ensures res via a // ERROR: `via` can't be used with allocators, write `p in a` here
+    ensures res via count // ERROR: expected a value with pointers, found type `int`
+    ensures res via "" // ERROR: expected a value with pointers, found type `untyped string`
 
 proc unnamed:
     loop 1:
@@ -31,9 +34,9 @@ proc nothing:
 proc in_loop:
     borrows owns p and live p^
     loop 1:
-        invariant n in old(n) // ERROR: `n` didn't exist at the beginning of the procedure
-        invariant n in p^ // ERROR: `p^` is the current value, which isn't supported here yet
+        invariant n via old(n) // ERROR: `n` didn't exist at the beginning of the procedure
+        invariant n via p^ // ERROR: `p^` is the current value, which isn't supported here yet
 
 proc current_value:
     borrows owns p and live p^
-    ensures return in p^ // ERROR: `p^` is the current value, which isn't supported here yet
+    ensures return via p^ // ERROR: `p^` is the current value, which isn't supported here yet

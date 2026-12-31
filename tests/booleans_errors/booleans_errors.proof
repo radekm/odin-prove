@@ -5,11 +5,11 @@ proc read_maybe_owned:
     requires maybe_owned(n, is_lost, a)
 
 proc choose:
-    ensures is_new or return in n
+    ensures is_new or return via n
     ensures !is_new or return == nil or owns return from a
 
 proc wrong_choice:
-    ensures is_new or return in n
+    ensures is_new or return via n
 
 proc free_chosen:
 

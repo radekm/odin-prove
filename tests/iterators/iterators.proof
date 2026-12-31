@@ -3,36 +3,36 @@ predicate nodes(n: ^Node, a: Allocator):
 
 proc next_char:
     borrows owns rest and live rest^
-    ensures res in old(rest^)
+    ensures res via old(rest^)
 
 proc count_chars:
     loop 1:
-        invariant rest in s
+        invariant rest via s
 
 proc count_owned:
     requires owns s from a
     loop 1:
-        invariant rest in s
+        invariant rest via s
 
 proc nested:
     loop outer:
-        invariant left_rest in left
+        invariant left_rest via left
     loop 2:
-        invariant right_rest in right
+        invariant right_rest via right
 
 proc find_char:
-    ensures return in s
+    ensures return via s
     loop 1:
-        invariant rest in s
+        invariant rest via s
 
 proc next_node:
     borrows owns cursor and live cursor^
-    ensures n in old(cursor^)
+    ensures n via old(cursor^)
 
 proc sum_and_destroy:
     requires nodes(first, a)
     loop 1:
-        invariant cursor in first
+        invariant cursor via first
 
 proc destroy:
     requires nodes(first, a)
@@ -53,37 +53,37 @@ proc destroy_some:
 
 proc next_chunk:
     borrows owns rest and live rest^
-    ensures chunk in old(rest^)
+    ensures chunk via old(rest^)
 
 proc next_optional:
     borrows owns rest and live rest^
-    ensures chunk in old(rest^)
+    ensures chunk via old(rest^)
 
 proc sum_chunks:
     loop 1:
-        invariant rest in xs
+        invariant rest via xs
     loop 2:
-        invariant rest in xs
+        invariant rest via xs
 
 proc without_first:
-    ensures rest in xs
+    ensures rest via xs
 
 proc sum_rest:
 
 proc next_pair:
     borrows owns rest and live rest^
-    ensures res in old(rest^)
+    ensures res via old(rest^)
 
 proc count_same:
     loop 1:
-        invariant rest in s
+        invariant rest via s
 
 proc next_number:
     borrows owns rest and live rest^
 
 proc sum_numbers:
     loop 1:
-        invariant rest in s
+        invariant rest via s
 
 proc next_name:
     borrows arena(scratch)
@@ -96,4 +96,4 @@ proc count_letters:
 
 proc count_words:
     loop 1:
-        invariant rest in s
+        invariant rest via s

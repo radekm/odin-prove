@@ -20,7 +20,7 @@ proc in_loop:
 
 proc walked:
     loop 1:
-        invariant n in start
+        invariant n via start
 
 proc strings_in_arena:
     requires n in a

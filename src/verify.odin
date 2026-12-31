@@ -2365,7 +2365,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			             slice.contains(v.changed[:], Changed_Variable{stmt, entity})
 		}
 		if is_changed {
-			fail(v, v.pos, "the loop can change `%s`, but `p in x` in invariants needs `x` which stays the same, for example another " +
+			fail(v, v.pos, "the loop can change `%s`, but `p via x` in invariants needs `x` which stays the same, for example another " +
 			     "variable, or `param(x)` for a parameter `x`", local.name)
 			return
 		}

@@ -1,3 +1,3 @@
 proc p:
-    ensures p in old(p.q) and p in old(param(p)^) and old(p) and old and param in return
-    ensures p in old(old(p)) // ERROR: `old` is already used outside
+    ensures p via old(p.q) and p via old(param(p)^) and old(p) and old and param via return and via via via
+    ensures p via old(old(p)) // ERROR: `old` is already used outside

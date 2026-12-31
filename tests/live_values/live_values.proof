@@ -3,41 +3,41 @@ predicate list(n: ^Node, a: Allocator):
 
 proc next_char:
     borrows owns rest and live rest^
-    ensures return in old(rest^)
+    ensures return via old(rest^)
 
 proc count_chars:
     loop 1:
-        invariant rest in s
+        invariant rest via s
 
 proc count_owned:
     requires owns s from a
     loop 1:
-        invariant rest in s
+        invariant rest via s
 
 proc first_char:
-    ensures return in s
+    ensures return via s
 
 proc second_char:
     borrows owns rest and live rest^
-    ensures return in old(rest^)
+    ensures return via old(rest^)
 
 proc skip:
     borrows owns rest and live rest^
-    ensures return in old(rest^)
+    ensures return via old(rest^)
     loop 1:
         invariant owns rest and live rest^
 
 proc skip_other:
     borrows owns rest and live rest^
     borrows owns other and live other^
-    ensures return in old(rest^)
+    ensures return via old(rest^)
     loop 1:
-        invariant owns rest and rest^ in old(rest^)
-        invariant owns other and other^ in old(other^)
+        invariant owns rest and rest^ via old(rest^)
+        invariant owns other and other^ via old(other^)
 
 proc next_match:
     borrows owns matcher and live matcher^
-    ensures res in old(matcher^)
+    ensures res via old(matcher^)
 
 proc use_matcher:
     loop 1:
@@ -46,15 +46,15 @@ proc use_matcher:
 proc split:
     borrows owns left and owns right
     borrows live left^ and live right^
-    ensures a in old(left^) and b in old(right^)
-    ensures left^ in old(left^) and right^ in old(right^)
+    ensures a via old(left^) and b via old(right^)
+    ensures left^ via old(left^) and right^ via old(right^)
 
 proc use_split:
     requires owns left from a
 
 proc swap_fields:
     borrows owns matcher and live matcher.pattern
-    ensures return in old(matcher^.pattern) and matcher.haystack in old(matcher.pattern)
+    ensures return via old(matcher^.pattern) and matcher.haystack via old(matcher.pattern)
 
 proc use_fields:
     requires owns left from a
@@ -66,12 +66,12 @@ proc use_length:
 
 proc advance:
     borrows owns cursor and live cursor^
-    ensures return in old(cursor^)
+    ensures return via old(cursor^)
 
 proc sum:
     requires list(first, a)
     loop 1:
-        invariant cursor in first
+        invariant cursor via first
 
 proc extend:
     requires first in a
@@ -90,10 +90,10 @@ proc use_take:
 
 proc first_of:
     borrows owns p and live p^
-    ensures return in old(p^)
+    ensures return via old(p^)
 
 proc use_first_of:
-    ensures return in s
+    ensures return via s
 
 trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
     borrows owns rest and live rest^
@@ -106,14 +106,14 @@ proc use_trusted:
 proc next_other:
     borrows owns rest
     requires live rest^
-    ensures return in old(rest^) and rest^ in old(rest^)
+    ensures return via old(rest^) and rest^ via old(rest^)
 
 proc swap:
     borrows owns left and owns right
     borrows live left^ and live right^
 
 proc use_swap:
-    ensures return in left
+    ensures return via left
 
 proc use_next_other:
-    ensures return in s
+    ensures return via s

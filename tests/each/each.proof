@@ -3,30 +3,30 @@ proc look:
 proc look_at_all:
 
 proc first:
-    ensures return in xs
+    ensures return via xs
 
 proc split_lines:
-    ensures return == nil or (owns return from a and each x in return: x in s)
+    ensures return == nil or (owns return from a and each x in return: x via s)
 
 proc use_split:
     loop 1:
-        invariant lines in lines
+        invariant lines via lines
 
 proc first_line:
-    ensures return in s
+    ensures return via s
 
 proc prefixes:
-    ensures return == nil or (owns return from a and each x in return: x in s)
+    ensures return == nil or (owns return from a and each x in return: x via s)
     loop 1:
-        invariant parts == nil or (owns parts from a and each x in parts: x in s)
+        invariant parts == nil or (owns parts from a and each x in parts: x via s)
 
 proc empty:
-    ensures return == nil or (owns return from a and each x in return: x in s)
+    ensures return == nil or (owns return from a and each x in return: x via s)
 
 proc owned_text:
     requires owns s from a
     loop 1:
-        invariant parts in parts
+        invariant parts via parts
 
 proc copies:
     ensures return == nil or (owns return from a and each x in return: x in b)
@@ -51,17 +51,17 @@ proc last:
     ensures live return
 
 proc use_last:
-    ensures return in s
+    ensures return via s
 
 proc named_nodes:
-    ensures return == nil or (owns return from a and each n in return: (n.name in s and n.names in s))
+    ensures return == nil or (owns return from a and each n in return: (n.name via s and n.names via s))
     loop 1:
-        invariant nodes == nil or (owns nodes from a and each n in nodes: (n.name in s and n.names in s))
+        invariant nodes == nil or (owns nodes from a and each n in nodes: (n.name via s and n.names via s))
 
 proc use_named_nodes:
-    ensures return in s
+    ensures return via s
     loop 1:
-        invariant nodes == nil or (owns nodes from a and each n in nodes: (n.name in s and n.names in s))
+        invariant nodes == nil or (owns nodes from a and each n in nodes: (n.name via s and n.names via s))
 
 proc in_arena:
     borrows owns names and each x in names^: x in a
@@ -89,7 +89,7 @@ proc use_by_value:
 
 // `s` after `from` is the parameter.
 proc hidden:
-    ensures return == nil or (owns return from a and each s in return: s in s)
+    ensures return == nil or (owns return from a and each s in return: s via s)
 
 trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
     borrows owns xs and each x in xs: live x

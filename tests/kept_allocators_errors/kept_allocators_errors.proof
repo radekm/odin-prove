@@ -31,7 +31,7 @@ proc after_reset:
     borrows arena(scratch)
 
 proc text:
-    ensures return in b
+    ensures return via b
 
 proc one_of:
     ensures live return
@@ -52,7 +52,7 @@ proc local_variable:
     requires n in a
 
 proc same:
-    ensures return in n
+    ensures return via n
 
 proc other_pointers:
     ensures return in a

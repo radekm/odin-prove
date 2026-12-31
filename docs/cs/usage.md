@@ -183,7 +183,7 @@ je jich dokázaných 36 a zbylých 5 je `trusted`:
 - `matcher_find`, `matcher_match`, `matcher_capture` a `matcher_capture_raw` mají `#no_bounds_check`.
 
 Poslední skupina ukazuje, proč je potřeba `trusted` kontrakty promýšlet. Nabízí se, že `matcher_capture` vrací část textu,
-tedy `ensures return in matcher`. Neplatí to: vzor `hello()` si zapamatuje pozici za `hello`, a když tam text končí,
+tedy `ensures return via matcher`. Neplatí to: vzor `hello()` si zapamatuje pozici za `hello`, a když tam text končí,
 vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku nic neslibuje a ověřovač nedovolí ho číst.
 
 V [`examples/slashpath`](../../examples/slashpath) je nezměněný balíček `core:path/slashpath`. Dokázaných je všech jeho 17
@@ -261,10 +261,10 @@ procedur a věří se jen kontraktům volaných knihovních procedur. Některé 
 - Vlastnictví jednotlivých prvků: ukazatel na vlastněný blok přečtený z pole nejde použít ani uvolnit.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
-- `old` jinde než vpravo od `in`.
+- `old` jinde než vpravo od `via`.
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam
   vlastněný.
-- Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and n in first`. Cyklus
+- Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and n via first`. Cyklus
   proto nemůže seznam procházet a zároveň do něj ukládat ukazatele nebo z něj uzly vyjímat.
 - Volání `f(g())`, kde `g` vrací několik hodnot a každá je jeden argument. Hodnoty se musí nejdřív uložit do proměnných.
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.

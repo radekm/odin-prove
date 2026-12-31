@@ -36,17 +36,19 @@ Modes:
            their elements could have been lost, variables behave like in `variables`
   dynamic  dynamic arrays in variables, structures and results, they grow in loops and calls while pointers to elements,
            parts and copies exist, some of them get their allocator from `context`
+  builders `strings.Builder` with the delivered contracts, their texts and copies are used after writes, some procedures
+           return an error which decides whether the result is owned
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -140,7 +142,7 @@ if mode in ('variables','fields'):
     preds.append('predicate u1(n: ^Node, a: Allocator):\n    owns n and q0(n.next, a)\n')
     preds.append('predicate u2(n: ^Node, a: Allocator):\n    n == nil or (owns n and u2(n.next, a) and n.other in a)\n')
 TY={'b':'bool','R':'(n: ^Node, ok: bool)','O':'^Box','E':'[2]string','F':'[2]^Node','G':'[2]Node','H':'[3]int','L':'^[2]^Node','M':'^[2]string','I':'[]int','W':'[]Node','Z':'[]^Node','B':'^Big','Q':'^^Node','N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node','C':'^Pair','T':'^string'}
-TY|={'1':'[dynamic]int','2':'[dynamic]string','3':'[dynamic]^Node','4':'[dynamic]u8','5':'^[dynamic]int','6':'^[dynamic]string','7':'^[dynamic]^Node','8':'^[dynamic]u8','K':'^Store','i':'^int'}
+TY|={'1':'[dynamic]int','2':'[dynamic]string','3':'[dynamic]^Node','4':'[dynamic]u8','5':'^[dynamic]int','6':'^[dynamic]string','7':'^[dynamic]^Node','8':'^[dynamic]u8','K':'^Store','i':'^int','A':'^strings.Builder','D':'(res: strings.Builder, err: runtime.Allocator_Error)','Y':'(n: ^Node, err: runtime.Allocator_Error)'}
 CTX={'a':'context.allocator','b':'context.temp_allocator'}
 class P:
     fails=None # the type of the error, when the procedure has no other result
@@ -1711,6 +1713,77 @@ def gen_dynamic(i):
         if derived and R.random()<.4: look(R.choice(derived))
     arrays or make(); lose(); derived and look(R.choice(derived))
     arrays or make(); a=R.choice(arrays); L(f'if len({a[0]}) > 0 {{'); use(f'{a[0]}[0]',a[1],2); L('}'); return p
+def gen_builders(i):
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.bor=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None; p.kind='C'
+    def L(x,ind=1): p.lines.append(chr(9)*ind+x)
+    def new(k): p.n+=1; return f'{k}{p.n}'
+    def pool(role): return [q for q in procs if getattr(q,'role',None)==role][-10:]
+    def text(ss): return ch('"lit"','"abc"',*(ss*2))
+    def write(b,ss,ind=1):  # `b` is a pointer
+        c=R.random(); t=text(ss); d=b[1:]+'.buf' if b[0]=='&' else b+'.buf'
+        if c<.3: L(f'strings.write_string({b}, {t})',ind)
+        elif c<.6: L(ch(f"strings.write_byte({b}, 'c')",f"strings.write_rune({b}, 'c')",f'strings.write_int({b}, k)',f'strings.write_quoted_string({b}, {t})',f"strings.write_f64({b}, 1, 'f')",f"strings.write_escaped_rune({b}, 'c', '\"')",f'strings.write_bytes({b}, {{1, 2, 3}})'),ind)
+        elif c<.7: L(f'_ = strings.builder_grow({b}, {ch(1,20,200)})',ind)
+        elif c<.78: L(f'_, _ = strings.builder_replace_all({b}, {ch(t,chr(34)*2,chr(34)+"c"+chr(34))}, {ch(text(ss),chr(34)*2)})',ind)
+        elif c<.9: L(ch(f'append(&{d}, "abc")',f"append(&{d}, 'c')"),ind)
+        else: L(ch(f'strings.builder_reset({b})',f'_ = strings.pop_byte({b})',f'_, _ = strings.pop_rune({b})'),ind)
+    def make(al): return f'strings.builder_make({ch("","0, 8, ","3, ","3, ")}{al})'
+    c=R.random(); p.role='make' if c<.2 or i<NP and c<.4 else 'write' if c<.35 or i<NP and c<.8 else 'node' if c<.45 or i<NP else 'use'; x=ch('err != nil','err != nil','err != nil','err == nil')
+    if p.role=='node':  # the error decides who owns the node
+        p.ret='Y'; p.ens=[f'{x} or owns n from a',*ch([],['err == nil or n == nil'],['nil != err or n != nil'])]
+        L(ch('n = new(Node, a) or_return','n, err = new(Node, a)','n = new(Node, a); if n == nil { err = .Out_Of_Memory }','n = new(Node, a)')); R.random()<.25 and L(ch('if k == 2 { free(n, a); err = .Invalid_Argument }','if k == 2 { err = .Invalid_Argument }','if k == 2 { free(n, a); return nil, .Out_Of_Memory }')); L('return'); return p
+    if p.role=='make':
+        p.ret='D'; p.ens=[ch(f'{x} or owns res.buf from a',f'{x} or owns res.buf from a','owns res.buf from a','owns res.buf'),*ch([],['err == nil or owns res.buf'],['err == nil or owns res.buf from context.allocator'])]
+        if len(p.ens)==2 and ' or ' not in p.ens[0]: p.ens.pop()
+        if R.random()<.3: L('context.allocator = b')
+        L(ch('res = '+make('a')+' or_return','res, err = '+make('a'),'res = '+make('a'),'res, err = '+make(ch('a','b')))); R.random()<.4 and (L('if err == nil {'),write('&res',[],2),L('}')); L('return'); return p
+    if p.role=='write':
+        p.params=[('x','A'),('s','S')]; al=ch(None,None,'a','context.allocator'); w='owns x and owns x.buf'+(f' from {al}' if al else ''); p.bor=[w]; p.alloc=al
+        if R.random()<.3: L('t := strings.to_string(x^); _ = t')
+        for _ in range(ch(1,1,2)):
+            if R.random()<.7: write('x',['s'])
+            else: p.loops.append([ch(w,w,w+' and live s')]); L(f'for _ in 0 ..< {ch(2,3,"k")} {{'); write('x',['s'],2); L('}')
+        if R.random()<.1: L('strings.builder_destroy(x)')
+        if R.random()<.15: L(f'strings.builder_init(x, {ch("","3, ")}{ch("a","b")})')
+        if 't := ' in p.lines[0] and R.random()<.5: L('_ = strings.clone(t, b)')
+        return p
+    if R.random()<.8: L(f'context.allocator = {ch("a","b","b")}')
+    if R.random()<.4: p.arena['a']='borrows'
+    ss=[]; bs=[]; ts=[]; dead=[]  # strings, builders, texts of builders and copies of builders
+    def lose(ind=1):
+        c=R.random(); b=R.choice(bs)
+        if c<.35: L(f'strings.builder_destroy(&{b})',ind)
+        elif c<.5 and p.arena: L('free_all(a)',ind)
+        elif c<.6: L(f'delete({b}.buf)',ind); R.random()<.7 and L(f'{b} = {{}}',ind)
+        elif c<.7 and ss: x=R.choice(ss); L(f'delete({x}, a)',ind); ss.remove(x)
+        elif c<.85: L(f'strings.builder_init(&{b}, {ch("","0, 8, ","3, ")}{ch("a","b")})',ind)
+        else: write('&'+b,ss,ind)
+    def start():
+        b=new('b'); c=R.random(); q=pool('make')
+        if c<.35 and q:
+            q=R.choice(q); p.calls.add(q.i); e=new('e'); L(f'{b}, {e} := f{q.i}(k, a, b); _ = {e}'); c=R.random()
+            if c<.6: L(f'if {e} {ch("!=","!=","!=","==")} nil {{ return }}')
+        elif c<.6: L(f'{b}: strings.Builder'); R.random()<.5 and L(f'strings.builder_init(&{b}, {ch("","0, 8, ","3, ")}{ch("a","b")})')
+        else: L(f'{b} := {make(ch("a","a","b"))}')
+        bs.append(b); L(f'_ = {b}')
+    def fill(ind=1):
+        b=R.choice(bs); q=pool('write')
+        if R.random()<.45 and q: q=R.choice(q); p.calls.add(q.i); L(f'f{q.i}(&{b}, {text(ss)}, k, a, b)',ind)
+        else: write('&'+b,ss+ts[:1],ind)
+    if R.random()<.5: v=new('s'); L(f'{v} := strings.clone("abc", a)'); L(f'if {v} == "" {{ return }}'); ss.append(v)
+    start()
+    for _ in range(R.randint(2,5)):
+        c=R.random(); b=R.choice(bs); q=pool('node')
+        if c<.1: start()
+        elif c<.4: fill()
+        elif c<.6: t=new('t'); L(f'{t} := {ch("strings.to_string(X)","strings.to_string(X)","string(X.buf[:])").replace("X",b)}; _ = {t}'); R.random()<.5 and fill(); R.random()<.6 and L(f'_ = strings.clone({t}, b)'); ts.append(t); R.random()<.4 and ts.clear()
+        elif c<.7: d=new('d'); L(f'{d} := {b}; _ = {d}'); R.random()<.5 and fill(); L(ch(f"strings.write_byte(&{d}, 'c')",f'_ = strings.clone(strings.to_string({d}), b)',f'if len({d}.buf) > 0 {{ {d}.buf[0] = 1 }}'))
+        elif c<.82: p.loops.append(ch([f'owns {b}.buf'],[f'owns {b}.buf from {ch("a","context.allocator")}'],[f'owns {b}.buf']+(['arena(a)'] if p.arena else []),[])); L('for _ in 0 ..< 3 {'); fill(2); R.random()<.15 and lose(2); L('}')
+        elif c<.95 and q:
+            q=R.choice(q); p.calls.add(q.i); n,e=new('n'),new('e'); L(f'{n}, {e} := f{q.i}(k, a, b); _, _ = {n}, {e}'); g=ch(f'{e} == nil',f'{e} == nil',f'{e} == .None',f'{e} != nil',f'{e} != .Out_Of_Memory',f'{n} != nil'); L(f'if {g} {{ {n}.value += 1; free({n}, a) }}' if R.random()<.7 else f'if {n} != nil {{ {n}.value += 1 }}')
+        else: lose()
+        if ts and R.random()<.3: L(f'_ = strings.clone({R.choice(ts)}, b)')
+    lose(); R.random()<.4 and L(f'_ = strings.clone({R.choice(ts) if ts else "strings.to_string("+R.choice(bs)+")"}, b)'); return p
 def call_end(l,i):  # index after the call whose name starts at `i`
     depth=0
     for j in range(l.index('(',i),len(l)):
@@ -1904,7 +1977,7 @@ for rnd in range(ROUNDS):
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:

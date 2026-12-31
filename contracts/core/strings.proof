@@ -9,13 +9,15 @@ trusted proc builder_grow:
 
 trusted proc builder_init_len:
     requires owns b and owns b.buf
-    ensures owns b and (err != nil or (res == b and owns b.buf from allocator))
-    ensures err == nil or (res == nil and owns b.buf)
+    ensures owns b
+    ensures err == nil ==> res == b and owns b.buf from allocator
+    ensures err != nil ==> res == nil and owns b.buf
 
 trusted proc builder_init_len_cap:
     requires owns b and owns b.buf
-    ensures owns b and (err != nil or (res == b and owns b.buf from allocator))
-    ensures err == nil or (res == nil and owns b.buf)
+    ensures owns b
+    ensures err == nil ==> res == b and owns b.buf from allocator
+    ensures err != nil ==> res == nil and owns b.buf
 
 trusted proc builder_init_none:
     borrows owns b
@@ -24,12 +26,12 @@ trusted proc builder_init_none:
 trusted proc builder_len:
 
 trusted proc builder_make_len:
-    ensures err != nil or owns res.buf from allocator
-    ensures err == nil or owns res.buf from context.allocator
+    ensures err == nil ==> owns res.buf from allocator
+    ensures err != nil ==> owns res.buf from context.allocator
 
 trusted proc builder_make_len_cap:
-    ensures err != nil or owns res.buf from allocator
-    ensures err == nil or owns res.buf from context.allocator
+    ensures err == nil ==> owns res.buf from allocator
+    ensures err != nil ==> owns res.buf from context.allocator
 
 trusted proc builder_make_none:
     ensures err == nil and owns res.buf from allocator

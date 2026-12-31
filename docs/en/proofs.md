@@ -34,6 +34,8 @@ proc list_destroy:
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison or a boolean, see [below](#or).
+- `A ==> B`: when `A` holds, `B` holds. `A` can be only a comparison, a boolean, or several of them joined by `and`, see
+  [below](#implication).
 - `==`, `!=`: a pointer, a slice, a dynamic array, a string or an enumeration with `nil`, two pointers of the same type,
   or a string with `""`. An empty slice doesn't have to be `nil`.
 - `x`, `!x`: the boolean `x` is `true` or `false`.
@@ -71,7 +73,10 @@ side.
 
 There can be more possibilities, all but the last one must be comparisons or booleans: `p == nil or p == q or owns p from a`.
 
-A contract can depend on a parameter or on another result:
+### Implication
+
+`A ==> B` means that when `A` holds, `B` holds. It says nothing about the case when `A` doesn't hold. So a contract can depend
+on a parameter or on another result:
 
 ```
 base :: proc(path: string, new := false, a := context.allocator) -> string {
@@ -87,16 +92,16 @@ create :: proc(a: Allocator) -> (n: ^Node, ok: bool) {
 
 ```
 proc base:
-    ensures new or live return from path
-    ensures !new or return == nil or owns return from a
+    ensures !new ==> live return from path
+    ensures new ==> return == nil or owns return from a
 
 proc create:
-    ensures !ok or owns n from a
+    ensures ok ==> owns n from a
 ```
 
-`!new or B` is read as "when `new` holds, `B` holds". After `base(path)` the caller knows that the result is a part of `path`,
-after `base(path, true, a)` it can free the result. After `n, ok := create(a)` the caller can free `n` only where `ok` was
-checked. In a loop which frees `n` the invariant can be `is_freed or owns n from a`.
+After `base(path)` the caller knows that the result is a part of `path`, after
+`base(path, true, a)` it can free the result. After `n, ok := create(a)` the caller can free `n` only where `ok` was checked.
+In a loop which frees `n` the invariant can be `!is_freed ==> owns n from a`.
 
 An error or another enumeration can be used in the same way, `nil` is its zero value, so there was no error:
 
@@ -110,11 +115,17 @@ create :: proc(a: Allocator) -> (n: ^Node, err: runtime.Allocator_Error) {
 
 ```
 proc create:
-    ensures err != nil or owns n from a
+    ensures err == nil ==> owns n from a
 ```
 
 Assertions can't distinguish other values of the enumeration. The program can compare them: `err == .None` says the same
 as `err == nil`.
+
+- `==>` binds weaker than `and` and `or`, so `n != nil ==> owns n from a and nodes(n.next, a)` needs no parentheses. But they
+  are needed in `owns b and (err == nil ==> owns n from a)`.
+- `ok and err == nil ==> owns n from a` says something only when both conditions hold. `or` can't be on the left side.
+- `A ==> B` is the same as `!A or B`. For `nil` it's better to write `n == nil or owns n from a`, for booleans and errors `==>`.
+- There is no `else`, the other case is another line with the opposite condition as in `base`.
 
 ## Arenas
 
@@ -1171,7 +1182,7 @@ proc      = [ "trusted" ] "proc" NAME { "." NAME } ":" { contract } { loop } .
 contract  = ( "requires" | "ensures" | "borrows" ) assertion .
 loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" assertion } .
 
-assertion = conjunct { "or" conjunct } .
+assertion = conjunct { "or" conjunct } [ "==>" assertion ] .
 conjunct  = atom { "and" atom } .
 atom      = "owns" path [ "from" path ]
           | "live" path [ "from" path ]

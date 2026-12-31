@@ -1,0 +1,2 @@
+proc o:
+    requires p==>!p==>p and(p==>p)==p // ERROR: expected `predicate`, `proc` or `trusted proc`, found `==`

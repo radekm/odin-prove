@@ -1,0 +1,2 @@
+proc o:
+    requires (p ==> p) ==> p // ERROR: can be on the left side of `==>`

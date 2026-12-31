@@ -34,6 +34,8 @@ proc list_destroy:
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání nebo `bool`, viz [níže](#or).
+- `A ==> B`: když platí `A`, platí `B`. `A` smí být jen porovnání, `bool`, nebo několik takových spojených `and`, viz
+  [níže](#implikace).
 - `==`, `!=`: ukazatel, řez, dynamické pole, řetězec nebo výčet s `nil`, dva ukazatele stejného typu, nebo řetězec s
   `""`. Prázdný řez nebo řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
 - `x`, `!x`: `x` typu `bool` je `true`, nebo `false`.
@@ -70,7 +72,10 @@ z ukazatelů. Proto vlevo nesmí být `owns`, `in`, `live`, `arena`, predikát a
 
 Možností může být víc, všechny kromě poslední musí být porovnání nebo `bool`: `p == nil or p == q or owns p from a`.
 
-Kontrakt může záviset na parametru nebo na jiném výsledku:
+### Implikace
+
+`A ==> B` znamená, že když platí `A`, platí `B`. O případu, kdy `A` neplatí, neříká nic. Kontrakt tak může záviset na parametru
+nebo na jiném výsledku:
 
 ```
 base :: proc(path: string, new := false, a := context.allocator) -> string {
@@ -86,16 +91,16 @@ create :: proc(a: Allocator) -> (n: ^Node, ok: bool) {
 
 ```
 proc base:
-    ensures new or live return from path
-    ensures !new or return == nil or owns return from a
+    ensures !new ==> live return from path
+    ensures new ==> return == nil or owns return from a
 
 proc create:
-    ensures !ok or owns n from a
+    ensures ok ==> owns n from a
 ```
 
-`!new or B` se čte „když platí `new`, platí `B`“. Po `base(path)` volající ví, že výsledek je část `path`, po
+Po `base(path)` volající ví, že výsledek je část `path`, po
 `base(path, true, a)` může výsledek uvolnit. Po `n, ok := create(a)` může `n` uvolnit jen tam, kde zkontroloval `ok`. V cyklu,
-který `n` uvolňuje, může být invariant `is_freed or owns n from a`.
+který `n` uvolňuje, může být invariant `!is_freed ==> owns n from a`.
 
 Stejně jde použít chybu nebo jiný výčet, `nil` je jeho nulová hodnota, tedy žádná chyba:
 
@@ -109,11 +114,17 @@ create :: proc(a: Allocator) -> (n: ^Node, err: runtime.Allocator_Error) {
 
 ```
 proc create:
-    ensures err != nil or owns n from a
+    ensures err == nil ==> owns n from a
 ```
 
 Ostatní hodnoty výčtu tvrzení rozlišit neumí. Program je porovnávat smí: po `err == .None` se ví totéž co po
 `err == nil`.
+
+- `==>` váže slaběji než `and` a `or`, takže `n != nil ==> owns n from a and nodes(n.next, a)` závorky nepotřebuje. Naopak
+  v `owns b and (err == nil ==> owns n from a)` nutné jsou.
+- `ok and err == nil ==> owns n from a` platí, jen když platí obě podmínky. `or` vlevo být nesmí.
+- `A ==> B` je totéž co `!A or B`. Pro `nil` se lépe čte `n == nil or owns n from a`, pro `bool` a chyby `==>`.
+- `else` není potřeba, druhá možnost je další řádek s opačnou podmínkou jako u `base`.
 
 ## Arény
 
@@ -1144,7 +1155,7 @@ proc      = [ "trusted" ] "proc" NAME { "." NAME } ":" { contract } { loop } .
 contract  = ( "requires" | "ensures" | "borrows" ) assertion .
 loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" assertion } .
 
-assertion = conjunct { "or" conjunct } .
+assertion = conjunct { "or" conjunct } [ "==>" assertion ] .
 conjunct  = atom { "and" atom } .
 atom      = "owns" path [ "from" path ]
           | "live" path [ "from" path ]

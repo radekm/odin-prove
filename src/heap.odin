@@ -2618,6 +2618,16 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 		}
 		return fmt.aprintf("each %s in %s: %s", assertion.element_name, path_text(values[0]), body)
 	case .And, .Or:
+		if assertion.is_implication {
+			last := len(assertion.parts) - 1
+			conditions := make([]string, last)
+			for part, i in assertion.parts[:last] {
+				condition := part^
+				condition.kind, _ = opposite_kind(part.kind)
+				conditions[i] = assertion_text(&condition)
+			}
+			return fmt.aprintf("%s ==> %s", strings.join(conditions, " and "), assertion_text(assertion.parts[last]))
+		}
 		texts := make([]string, len(assertion.parts))
 		for part, i in assertion.parts {
 			texts[i] = assertion_text(part)

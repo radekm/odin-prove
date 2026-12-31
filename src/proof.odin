@@ -67,6 +67,22 @@ Assertion :: struct {
 	predicate_name: string,
 	predicate:      ^Predicate, // set by `bind_assertion`
 	element_name:   string, // for `Each`
+	is_implication: bool, // `Or` written as `A and B ==> C`, the parts are `!A`, `!B` and `C`
+}
+
+// Fails for assertions other than comparisons and booleans.
+opposite_kind :: proc(kind: Assertion_Kind) -> (opposite: Assertion_Kind, ok: bool) {
+	#partial switch kind {
+	case .Equal:
+		return .Not_Equal, true
+	case .Not_Equal:
+		return .Equal, true
+	case .True:
+		return .False, true
+	case .False:
+		return .True, true
+	}
+	return
 }
 
 Path_Root :: enum {
@@ -188,6 +204,23 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			}
 			next(q)
 		}
+		if peek(q) == "==>" {
+			left := alternatives[0]
+			conditions := left.parts if left.kind == .And else alternatives[:]
+			for condition in conditions {
+				opposite, is_condition := opposite_kind(condition.kind)
+				if len(alternatives) > 1 || !is_condition {
+					report(q.program, .Error, first_pos,
+					       "only comparisons and booleans joined by `and` can be on the left side of `==>`")
+					return
+				}
+				condition.kind = opposite
+			}
+			next(q)
+			parts := slice.clone_to_dynamic(conditions)
+			append(&parts, parse_assertion(q) or_return)
+			return new_clone(Assertion{kind = .Or, pos = first_pos, parts = parts[:], is_implication = true}), true
+		}
 		if len(alternatives) == 1 {
 			return alternatives[0], true
 		}
@@ -272,7 +305,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 				assertion.kind = .Equal
 			case "!=":
 				assertion.kind = .Not_Equal
-			case "", ")", "and", "or", "requires", "ensures", "borrows", "loop", "invariant", "proc", "predicate", "trusted":
+			case "", ")", "and", "or", "==>", "requires", "ensures", "borrows", "loop", "invariant", "proc", "predicate", "trusted":
 				assertion.kind, assertion.values = .True, values[:]
 				return assertion, true
 			case:
@@ -307,6 +340,8 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			for i < len(src) && is_name_byte(src[i]) {
 				i += 1
 			}
+		case strings.has_prefix(src[i:], "==>"):
+			i += 3
 		case strings.has_prefix(src[i:], "==") || strings.has_prefix(src[i:], "!=") || strings.has_prefix(src[i:], `""`):
 			i += 2
 		case:

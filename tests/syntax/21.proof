@@ -1,0 +1,2 @@
+proc o:
+    requires p == > p // ERROR: expected a value, found `>`

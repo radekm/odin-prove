@@ -1,0 +1,30 @@
+predicate list(n: ^Node, a: Allocator):
+    n != nil ==> owns n from a and list(n.next, a)
+
+proc total:
+
+proc destroy:
+    requires list(n, a)
+
+proc use_list:
+    requires list(first, a)
+
+proc create:
+    ensures ok and err == nil ==> owns n from a
+    ensures (!ok ==> err == nil) and (err != nil ==> n == nil)
+
+proc use_created:
+
+proc choose:
+    ensures is_new ==> return == nil or owns return from a
+    ensures !is_new ==> live return from n
+
+proc use_chosen:
+
+proc free_once:
+    requires owns n from a
+    loop 1:
+        invariant !is_freed ==> owns n from a
+
+proc chain:
+    requires x ==> y ==> owns n from a

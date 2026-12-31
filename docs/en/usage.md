@@ -46,7 +46,8 @@ fuzz/mutate.py                 # breaks rules of the verifier one by one and che
 ## First proof
 
 Contracts and invariants are in files with the extension `.proof` in the directory of the package, see
-[proofs](proofs.md). `list.odin` contains
+[proofs](proofs.md). Behavior of the language which can be surprising is described in [Odin edge cases](odin.md).
+`list.odin` contains
 
 ```
 package list

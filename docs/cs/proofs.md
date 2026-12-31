@@ -849,8 +849,8 @@ bad_append :: proc(a: Allocator) {
   vytvořit v proměnné s `owns xs from a` a pak ho do struktury uložit, tím se převede na `in a`.
 - Pro [ukazatele v prvcích](#ukazatele-v-prvcích) a [`each`](#tvrzení-o-prvcích) platí totéž co u řezů. Zvětšení zachová, co se
   o prvcích ví, a `append` k tomu přidá uložené hodnoty.
-- Cyklus, který pole zvětšuje, potřebuje invariant jako `owns xs from a`. `for x in xs` čte pole před každou iterací znovu, takže
-  v něm `append(&xs, x)` být smí. `for x in xs[:]` prochází původní prvky.
+- Cyklus, který pole zvětšuje, potřebuje invariant jako `owns xs from a`. V `for x in xs` být `append` smí,
+  ale cyklus projde i přidané prvky, viz [zvláštnosti Odinu](odin.md#změna-procházeného-pole).
 - `append(xs, x)` pro `xs == nil` neudělá nic, `pop(&xs)` na prázdném poli program ukončí.
 
 ### Pole bez alokátoru
@@ -920,8 +920,8 @@ ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
 nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když se používá adresa `xs` nebo když je to
 globální proměnná, kterou něco v balíčku mění. Jinak je potřeba procházet kopii: `xs := p.xs`. Část jako
-v `for x in p.xs[1:]` kopie je, `p.xs[:]` ani `p.xs[0:]` ne. [Dynamických polí](#dynamická-pole) se to netýká, jejich délku
-čte Odin před každou iterací také znovu.
+v `for x in p.xs[1:]` kopie je, `p.xs[:]` ani `p.xs[0:]` ne. [Dynamických polí](#dynamická-pole) se to netýká.
+Přehled, co se kdy čte, je ve [zvláštnostech Odinu](odin.md#změna-procházeného-pole).
 
 [Proměnné, jejichž adresa se používá](#adresy-proměnných), jde v cyklu používat i bez invariantu, pokud je invarianty
 nevlastní. Každá iterace musí jejich vlastnictví zachovat. Když cyklus mění ukazatele v takové proměnné, musí invarianty

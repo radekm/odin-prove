@@ -185,7 +185,7 @@ je jich dokázaných 34 a zbylých 7 je `trusted`:
 - `matcher_find`, `matcher_match`, `matcher_capture` a `matcher_capture_raw` mají `#no_bounds_check`.
 
 Poslední skupina ukazuje, proč je potřeba `trusted` kontrakty promýšlet. Nabízí se, že `matcher_capture` vrací část textu,
-tedy `ensures live return from matcher`. Neplatí to: vzor `hello()` si zapamatuje pozici za `hello`, a když tam text končí,
+tedy `ensures return in matcher`. Neplatí to: vzor `hello()` si zapamatuje pozici za `hello`, a když tam text končí,
 vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku nic neslibuje a ověřovač nedovolí ho číst.
 
 V [`examples/slashpath`](../../examples/slashpath) je nezměněný balíček `core:path/slashpath`. Dokázaných je všech jeho 17
@@ -263,11 +263,12 @@ procedur a věří se jen kontraktům volaných knihovních procedur. Některé 
 - Vlastnictví jednotlivých prvků: ukazatel na vlastněný blok přečtený z pole nejde použít ani uvolnit.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
+- `old` jinde než vpravo od `in`.
 - Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)` nebo `borrows owns b.buf`.
-  `live` v `ensures` funguje jen pro živé parametry a hodnoty z `borrows live p^`.
+  `return in x` v `ensures` funguje jen pro živé parametry a pro `old(p^)` s `borrows live p^`.
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam
   vlastněný.
-- Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and live n from first`. Cyklus
+- Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and n in first`. Cyklus
   proto nemůže seznam procházet a zároveň do něj ukládat ukazatele nebo z něj uzly vyjímat.
 - Volání `f(g())`, kde `g` vrací několik hodnot a každá je jeden argument. Hodnoty se musí nejdřív uložit do proměnných.
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.

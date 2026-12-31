@@ -2195,6 +2195,11 @@ def spell(p,x,is_loop=False):  # `live p from x` in the generators is `p via x`,
             if start and w<.75: return f'{v} via {S.choice(start)}'
             if w<.95: return f'live {v}'
         return f'{v} via {y}'
+    # Slices and strings can be `nil` even without saying it.
+    owned=[n+'^'*(t=='T') for n,t in types.items() if t in tuple('SXIWZT')]+['return']*(p.ret in tuple('SXIWZ'))
+    owned+=re.findall(r'(\w+) := make\(\[\]',re.sub('[<>&]','','\n'.join(p.lines)))
+    for n in owned:
+        if S.random()<.6: x=re.sub(rf'(?<![\w.]){re.escape(n)} == nil or (?=\(?owns {re.escape(n)}(?![\w.^]))','',x)
     x=re.sub(r'live (\S+) from ([\w.^]+)',source,implication(x))
     if types and S.random()<.15: n=S.choice(list(types)); x=re.sub(rf'(?<![\w.(]){n}\b(?! (?:in|via) )',f'param({n})',x) if not x.startswith('each') else x
     if S.random()<.2: x=re.sub(r'\breturn\b','return(0)',x)

@@ -9,9 +9,9 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl` and `kept` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
-# `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators`, `copies`,
-# `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`) and `booleans`
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept` and `name` use the
+# modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`, `context`,
+# `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans` and `live`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -114,14 +114,24 @@ M={
 'sliceswitchhigh':('verify','					check_compared_strings(v, tag, high_value, s.cond, high) or_return\n',''),
 'sliceloopsize':('verify','	if !is_elements(type) || has_size(v.p, type) {\n','	if true {\n'),
 'behindunchecked':('verify','						check_live(v, &visited, argument.value, place.type, expr.pos, purpose) or_return\n','						_ = argument.value\n'),
-'behindany':('heap','		is_required ||= place.assertion == assertion\n','		is_required ||= scope.callee != nil && place.assertion == assertion\n'),
-'behindother':('heap','		if place.assertion == assertion if is_required else is_source {\n','		if place.assertion != assertion if is_required && len(places) > 1 else is_source {\n'),
+'behindany':('heap','	if scope.callee == nil && !has_source && !scope.at_start {','	if scope.callee == nil && !has_source {'),
+'behindother':('heap','		if place.assertion == assertion if scope.at_start else is_source {\n','		if place.assertion != assertion if scope.at_start && len(places) > 1 else is_source {\n'),
 'behindstruct':('heap','				check_region(v, value.fields[i], field.type, region, assertion, purpose) or_return\n','				check_region(v, value.fields[0], fields[0].type, region, assertion, purpose) or_return\n				_, _ = field, i\n'),
 'behindarray':('heap','			check_region(v, element, element_type(v.p, type), region, assertion, purpose) or_return\n','			_ = element\n'),
 'behindowned':('bind','			if !slice.contains(full_steps(p, values[0]), "^") {','			if false {'),
 'behindsource':('heap','	return is_inside && !slice.contains(place.steps[len(steps):], "^")\n','	return is_inside\n'),
 'behindnow':('heap','			append(&scope.live, Live_Argument{assertion, value})\n','			purpose, type := scope.purpose, path.types[len(path.steps)]\n			value_reach(v, value, type, v.pos, purpose) or_return\n'),
-'behindliteral':('verify','			is_returned := contract.kind == .Ensures && returns_from(','			is_returned := returns_from('),
+'behindliteral':('verify','			is_returned := contract.kind != .Requires && returns_from(','			is_returned := returns_from('),
+'nameliteral':('verify','			is_returned := contract.kind != .Requires && returns_from(','			is_returned := contract.kind == .Ensures && returns_from('),
+'namechanged':('verify','		if is_changed {\n','		if false && is_changed {\n'),
+'nameassigned':('verify','		is_changed := slice.contains(finder.entities[:], entity)\n		if local.pointer','		is_changed := false\n		if local.pointer'),
+'nameowned':('verify','find_variable(v, local, is_whole = false) < 0 || // it','false || // it'),
+'namerestart':('verify','			             slice.contains(v.changed[:], Changed_Variable{stmt, entity})\n','			             false\n'),
+'namenarrow':('heap','			if wider < 0 && is_part_of(v, allocator, chunk.allocator) {','			if false {'),
+'namecurrent':('bind','		if reads_memory && !source.is_old {','		if false {'),
+'nameoldlocal':('bind','		if value.is_old && value.root != .Param {','		if false {'),
+'namehidden':('bind','		case path.qualifier == .Param:\n','		case path.qualifier == .Param && len(names.locals) == 0:\n'),
+'nameresult':('bind','			path.root, path.index, type = .Result, index, names.results[index].type\n','			path.root, path.index, type = .Result, 0, names.results[index].type\n'),
 'indirectreread':('verify','	if source.expr == nil || !finder.has_calls {','	if true || source.expr == nil {'),
 'indirectrereadshared':('verify','		if block.kind == .Shared && is_region(v, block.allocator) {\n			return true //','		if block.kind == .Shared {\n			return true //'),
 'indirectrereadglobal':('verify','; sliced == type && root in v.p.globals && root not_in v.p.changed_globals {','; sliced == type && root in v.p.globals {'),
@@ -262,7 +272,7 @@ M={
 'buildfailed':('contracts/core/strings.proof','trusted proc builder_make_len:\n    ensures err == nil ==> owns res.buf from allocator\n    ensures err != nil ==> owns res.buf from context.allocator\n','trusted proc builder_make_len:\n    ensures owns res.buf from allocator\n'),
 'buildinit':('contracts/core/strings.proof','trusted proc builder_init_len:\n    requires owns b and owns b.buf\n    ensures owns b\n    ensures err == nil ==> res == b and owns b.buf from allocator\n    ensures err != nil ==> res == nil and owns b.buf\n','trusted proc builder_init_len:\n    borrows owns b\n    ensures owns b.buf from allocator\n'),
 'buildwrite':('contracts/core/strings.proof','trusted proc write_string:\n    borrows owns b and owns b.buf\n','trusted proc write_string:\n'),
-'buildtext':('contracts/core/strings.proof','    ensures live res from b\n','    ensures res in context.allocator\n'),
+'buildtext':('contracts/core/strings.proof','    ensures res in b\n','    ensures res in context.allocator\n'),
 'builddestroy':('contracts/core/strings.proof','trusted proc builder_destroy:\n    requires owns b and owns b.buf\n    ensures owns b and owns b.buf from context.allocator\n','trusted proc builder_destroy:\n'),
 'implnegated':('proof','				condition.kind = opposite\n','				_ = opposite\n'),
 'implor':('proof','if len(alternatives) > 1 || !is_condition {','if !is_condition {'),
@@ -290,7 +300,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

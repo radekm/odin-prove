@@ -95,10 +95,10 @@ ITERATORS='''predicate chain(n: ^Node, a: Allocator):
     n == nil or (owns n from a and chain(n.next, a))
 proc next_node:
     borrows owns c and live c^
-    ensures live n from c^
+    ensures n in old(c^)
 proc next_text:
     borrows owns t and live t^
-    ensures live s from t^
+    ensures s in old(t^)
 proc pop_node:
     borrows owns c and chain(c.n, a)
     ensures n == nil or owns n from a
@@ -110,10 +110,10 @@ proc reset_node:
     ensures n in a
 proc next_row:
     borrows owns c
-    ensures live row from xs
+    ensures row in xs
 proc peek:
     borrows owns c
-    ensures live s from n
+    ensures s in n
 '''
 if mode=='copies': HEAD+='''use_N :: proc(n: ^Node) { if n != nil { n.value += 1; if m := n.next; m != nil { m.value += 1 } } }
 own_N :: proc(n: ^Node) { n.value += 1; n.next = nil }
@@ -2015,14 +2015,34 @@ def implication(x):  # half of the disjunctions are written in the other way, pr
     if not m or random.Random(f'{seed} {x}').random()<.5: return x
     c=m[1]; c=c.replace('==','!=') if '==' in c else c.replace('!=','==') if '!=' in c else c[1:] if c[0]=='!' else '!'+c
     return f'{c} ==> {x[m.end():]}'
+def spell(p,x,is_loop=False):  # `live p from x` in the generators is `p in x`, names are sometimes qualified, programs stay the same
+    S=random.Random(f'{seed} {p.i} {is_loop} {x}'); types=dict(p.params)
+    def source(m):
+        v,y=m[1],m[2]; root=re.match(r'\w+',y)[0]
+        if '^' in y or types.get(root,'') in tuple('CTQ') and y!=root: return f'{v} in old({y})'
+        if is_loop and re.match(r'\w+',v)[0]==root:  # the loop mostly changes it
+            if root in types and S.random()<.8: return f'{v} in param({root}){y[len(root):]}'
+            text=re.sub('[<>&]','','\n'.join(p.lines)); names=set(re.findall(r'(\w+) :=',text))|set(types)
+            start=[n for r in re.findall(rf'^\t*{root} :?= (.*)',text,re.M)[:1] for n in re.findall(r'\b[a-z]\w*',r) if n in names and n!=root]
+            w=S.random()
+            if start and w<.75: return f'{v} in {S.choice(start)}'
+            if w<.95: return f'live {v}'
+        return f'{v} in {y}'
+    x=re.sub(r'live (\S+) from ([\w.^]+)',source,implication(x))
+    if types and S.random()<.15: n=S.choice(list(types)); x=re.sub(rf'(?<![\w.(]){n}\b(?! in )',f'param({n})',x) if not x.startswith('each') else x
+    if S.random()<.2: x=re.sub(r'\breturn\b','return(0)',x)
+    return x
 def proof(p):
-    s=f'proc f{p.i}:\n'
+    s=f'proc f{p.i}:\n'; S=random.Random(f'{seed} {p.i}'); kept=[]
     for k,al in getattr(p,'arena_list',[(k,al) for al,k in p.arena.items()]): s+=f'    {k} arena({al})\n'
-    for r in getattr(p,'bor',[]): s+=f'    borrows {implication(r)}\n' # first, `requires live p^` needs `owns p`
-    for r in p.req: s+=f'    requires {implication(r)}\n'
-    for r in p.ens: s+=f'    ensures {implication(r)}\n'
+    for r in getattr(p,'bor',[]):  # first, `requires live p^` needs `owns p`
+        w=S.random() if r.startswith('live ') and ' from ' not in r else 1
+        if w<.6: kept.append(f'{r[5:]} in old({r[5:]})')
+        s+=f'    {"requires" if w<.3 else "borrows"} {spell(p,r)}\n'
+    for r in p.req: s+=f'    requires {spell(p,r)}\n'
+    for r in p.ens+kept: s+=f'    ensures {spell(p,r)}\n'
     for i,inv in enumerate(p.loops):
-        if inv: s+=f'    loop {i+1}:\n'+''.join(f'        invariant {implication(x)}\n' for x in inv)
+        if inv: s+=f'    loop {i+1}:\n'+''.join(f'        invariant {spell(p,x,True)}\n' for x in inv)
     return s
 nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):

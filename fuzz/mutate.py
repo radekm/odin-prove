@@ -9,9 +9,9 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy`, `bool` and `each` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each` and `dyna` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
 # `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators`, `copies`,
-# `booleans` and `elements`
+# `booleans`, `elements` and `dynamic`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -51,7 +51,7 @@ M={
 'varsreturn':('verify','	v.pos = pos\n	end_locals(v, visible) or_return\n','	v.pos = pos\n	if flow.kind == .Next {\n		end_locals(v, visible) or_return\n	}\n'),
 'varsunnamed':('heap','				append(&v.origins, Origin{block.pointer, block.allocator})\n','				append(&v.origins, Origin{block.pointer, v.params[len(v.params) - 1].term})\n'),
 'varsstack':('heap','				if is_in_memory && proves(','				if is_in_memory || proves('),
-'varsreset':('heap','				if owns_unnamed(chunk.predicate) {','				if false && owns_unnamed(chunk.predicate) {'),
+'varsreset':('heap','				if contains_owns(chunk.predicate) {','				if false && contains_owns(chunk.predicate) {'),
 'varsoriginreset':('heap','		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok {','		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok || true {'),
 'varsorigin':('heap','					unordered_remove(&v.origins, i)\n					break\n','					_ = i\n					break\n'),
 'varsoriginloop':('verify','	clear(&v.origins) // they','	_ = 0 // they'),
@@ -94,7 +94,7 @@ M={
 'fieldchanged':('verify','block.type, block.split)','block.type, {0, 1, 2, 3} if len(block.split) > 0 else nil)'),
 'fieldread':('heap','		if !is_found {\n			fail(v, v.pos, "`%s` can\'t be read, because its','		if false {\n			fail(v, v.pos, "`%s` can\'t be read, because its'),
 'slicesame':('verify','	part.fields[0].term = add_part(','	part.fields[0].term = pointer if starts_at_zero else add_part('),
-'slicedelete':('verify','	index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n','	index, _ := find_owned_array(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n'),
+'slicedelete':('verify','	index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n		if index < 0 {\n			fail(v, expr.pos, "`%s` needs `%s`, which','	index, _ := find_owned_array(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n		if index < 0 {\n			fail(v, expr.pos, "`%s` needs `%s`, which'),
 'sliceempty':('verify','		if decide(v, is_null(v, pointer)) {\n			break','		if decide(v, is_empty(v, args[0])) {\n			break'),
 'sliceown':('heap','		index := find_block(v, wanted.pointer, wanted.type)\n','		index, _ := find_owned_array(v, wanted.pointer, wanted.type)\n'),
 'slicepartempty':('verify','		assume(v, make_equal(s, is_empty(v, part), make_equal(s, low, high)))\n','		assume(v, is_empty(v, part))\n'),
@@ -123,7 +123,7 @@ M={
 'behindnow':('heap','			append(&scope.live, Live_Argument{assertion, value})\n','			purpose, type := scope.purpose, path.types[len(path.steps)]\n			value_reach(v, value, type, v.pos, purpose) or_return\n'),
 'behindliteral':('verify','			is_returned := contract.kind == .Ensures && returns_from(','			is_returned := returns_from('),
 'indirectreread':('verify','	if source.expr == nil || !finder.has_calls {','	if true || source.expr == nil {'),
-'indirectrereadshared':('verify','	if block.kind == .Shared && is_region(v, block.allocator) {\n		return true //','	if block.kind == .Shared {\n		return true //'),
+'indirectrereadshared':('verify','		if block.kind == .Shared && is_region(v, block.allocator) {\n			return true //','		if block.kind == .Shared {\n			return true //'),
 'indirectrereadglobal':('verify','; sliced == type && root in v.p.globals && root not_in v.p.changed_globals {','; sliced == type && root in v.p.globals {'),
 'indirectcopied':('verify','		whole = ast.unparen_expr(part.expr)\n','		break\n'),
 'indirectcopiedzero':('verify','ok && number != 0 {\n					return whole','ok {\n					return whole'),
@@ -181,7 +181,7 @@ M={
 'contextdeferred':('bind','		is_in_block := b.in_block && !b.in_defer\n','		is_in_block := b.in_block\n'),
 'contextloop':('verify','	copy(params[len(params) - len(v.contexts):], v.contexts)\n',''),
 'contextsame':('heap','	return is_arena_required\n','	return false && is_arena_required\n'),
-'contextmissing':('verify','				if len(v.missing) > 0 {\n','				if false {\n'),
+'contextmissing':('verify','		if len(v.missing) > 0 {\n','		if false {\n'),
 'contextpredicate':('heap','					append(&v.missing, arg.term)\n',''),
 'contextafter':('verify','			   can_be_arena(call.callee, i) != is_before {','			   can_be_arena(call.callee, i) != is_before || is_context(param) && !is_before {'),
 'contextbefore':('verify','		check_allocators(v, expr, call, args, is_before = true) or_return\n',''),
@@ -230,6 +230,32 @@ M={
 'eachregion':('heap','		append(&steps, "[_]")\n','		clear(&steps)\n'),
 'eachfield':('verify','inner[j] = value.fields[i] if i < len(value.fields) else','inner[j] = values[0].fields[i] if i < len(value.fields) else'),
 'eachunknown':('verify','		if region, is_known := shared_region(v, values, type); is_known {\n','		if region, is_known := shared_region(v, values, type); is_known || type == "string" {\n'),
+'dynagrow':('verify', '		lose_chunk(v, index, fmt.aprintf("`%s` may have moved it", text))\n', '		_ = index\n'),
+'dynanil':('verify', 'operand == call.args[0] && builtin != .Pop && decide(', 'false && operand == call.args[0] && decide('),
+'dynaempty':('heap', '	return len(value.fields) != DYNAMIC_FIELDS && proves(', '	return proves('),
+'dynamissing':('heap', '	return make_or(s, make_and(s, make_not(s, is_missing), is_same), make_and(s, is_missing, is_context))\n', '	_ = is_context\n	return make_or(s, make_and(s, make_not(s, is_missing), is_same), is_missing)\n'),
+'dynacontext':('verify', 'if index >= 0 && !block.is_unnamed && !proves(', 'if false && index >= 0 && !proves('),
+'dynapredicate':('heap', '			if !is_same_context && !proves(', '			if false && !is_same_context && !proves('),
+'dynafrom':('heap', '			if !wanted.is_unnamed && !proves(', '			if false && !proves('),
+'dynaelement':('verify', '		block.value = add_element(v, block.value, element_type, element)\n', '		_ = element\n'),
+'dynareadable':('verify', '			check_readable(v, arg, value) or_return\n', '			_ = value\n'),
+'dynaspread':('verify', '			append(&new_elements, read_place(v, source, element_type) or_return)\n', '			read_place(v, source, element_type) or_return\n'),
+'dynaspreadempty':('verify', '		} else if !decide(v, is_empty(v, value)) {\n', '		} else {\n'),
+'dynapop':('verify', '		check_bounds(v, expr, make_less(s, zero, length)) or_return\n', '		assume(v, make_less(s, zero, length))\n'),
+'dynadelete':('verify', '		lose_chunk(v, index, fmt.aprintf("`%s`", expr_text(v, expr)))\n\n	case .Append', '		_ = index\n\n	case .Append'),
+'dynapart':('verify', '			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name)\n', '			_, _ = name, base_type\n			value.fields[0] = whole.fields[0]\n'),
+'dynareread':('verify', '	return kind == .Dynamic && root_entity(v, expr) >= 0\n', '	return false && kind == .Dynamic\n'),
+'dynaloop':('verify','array) if array != nil else -1\n				if entity >= 0 && entity not_in','array) if array != nil else -1\n				if false && entity not_in'),
+'dynalonger':('verify', '			assume(v, make_or(s, has_error, make_and(s, make_less(', '			assume(v, make_or(s, FALSE, make_and(s, make_less('),
+'dynamake':('verify', '		assume(v, make_or(s, has_memory, is_nil))\n', '		_ = is_nil\n		assume(v, has_memory)\n'),
+'dynaresize':('verify', '		assume(v, make_or(s, has_error, make_equal(s, new_length, wanted)', '		assume(v, make_or(s, FALSE, make_equal(s, new_length, wanted)'),
+'dynareserve':('verify', '		assume(v, make_or(s, has_error, make_not(s, make_less(s, new_capacity, capacity))))\n', '		assume(v, make_not(s, make_less(s, new_capacity, capacity)))\n'),
+'dynaallocator':('verify', '		changed.fields[3].term = new_allocator\n', '		_ = new_allocator\n'),
+'dynacurrent':('verify', '			block.allocator = current\n', '			_ = current\n'),
+'dynaarena':('verify', '		check_allocator(v, expr, block.allocator, describe_term(v, block.allocator), expr.pos) or_return\n', '		_ = index\n'),
+'dynaowner':('heap', '		no_memory = is_null(v, block.pointer)\n', '		_ = no_memory\n		assume(v, make_not(v.solver, is_null(v, block.pointer)))\n'),
+'dynatype':('types', 'DYNAMIC_ELEMENTS :: "[..dynamic]"', 'DYNAMIC_ELEMENTS :: "[..]"'),
+'dynaliteral':('verify', 'add_element(v, block.value, element_type, element)\n', 'add_element(v, make_value(v, memory, is_zero = true), element_type, element)\n'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -245,7 +271,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

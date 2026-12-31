@@ -17,6 +17,7 @@ page_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: 
 	#partial switch mode {
 	case .Alloc, .Alloc_Non_Zeroed:
 		if size == 0 { return nil, nil }
+		if size > PAGE { posix._exit(0) } // it could write outside of its page
 		if used == MAX || used == fail_at { fail_at = -1; return nil, .Out_Of_Memory }
 		p := pool[used * 2 * PAGE:]
 		posix.mprotect(p, PAGE, {.READ, .WRITE})
@@ -37,6 +38,8 @@ page_allocator :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: 
 			}
 		}
 		posix._exit(44)
+	case .Resize, .Resize_Non_Zeroed:
+		return nil, .Mode_Not_Implemented // the caller allocates a new block and frees the old one
 	case .Free_All:
 		for i in 0 ..< used {
 			if pages[i].live && pages[i].arena == arena {

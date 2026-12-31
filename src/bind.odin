@@ -99,6 +99,7 @@ Names :: struct {
 	locals:      []Variable, // later ones hide earlier ones, `entity` is -1 when it has no value outside of the loop's body
 	predicate:   ^Predicate, // the one whose body it is, or nil
 	is_guarded:  bool, // memory owned by `predicate` precedes
+	each:        ^Assertion, // the one whose body it is, or nil
 }
 
 // Binds names in the assertion and checks types.
@@ -111,12 +112,15 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			path.name, path.steps = strings.concatenate({"context.", path.steps[0]}), path.steps[1:]
 		}
 		type := ""
-		switch path.name {
-		case `""`:
+		switch {
+		case names.each != nil && path.name == names.each.element_name:
+			path.root, path.array = .Element, &names.each.values[0]
+			type = element_type(p, path.array.types[len(path.array.steps)])
+		case path.name == `""`:
 			path.root, type = .Empty_String, "untyped string"
-		case "nil":
+		case path.name == "nil":
 			path.root, type = .Nil, "untyped nil"
-		case "return":
+		case path.name == "return":
 			if !names.has_results {
 				report(p, .Error, path.pos, "`return` can be used only in `ensures`")
 				return
@@ -209,6 +213,9 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 
 	for &value, i in assertion.values {
 		visible := names^
+		if i == 1 {
+			visible.each = nil // all elements are in the same memory
+		}
 		if assertion.kind == .Live && i == 1 {
 			for param in names.params {
 				if param.name == value.name {
@@ -234,7 +241,34 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			bind_assertion(p, names, part) or_return
 		}
 
+	case .Each:
+		if names.predicate != nil {
+			report(p, .Error, assertion.pos, "`each` can't be used in predicates yet")
+			return
+		}
+		if kind := path_kind(p, values[0]); kind != .Slice && kind != .Array {
+			report(p, .Error, values[0].pos, "expected a slice or an array, found type `%s`", path_type(values[0]))
+			return
+		}
+		inner := names^
+		inner.each = assertion
+		bind_assertion(p, &inner, assertion.parts[0]) or_return
+
 	case .Owns, .In, .Live:
+		if names.each != nil {
+			// Arrays can have no elements, then the body would say something which nobody has proved.
+			if values[0].root != .Element {
+				report(p, .Error, values[0].pos, "`%s` isn't from `%s`, so this must be outside of `each`", path_text(values[0]),
+				       names.each.element_name)
+				return
+			}
+			for type in values[0].types[:len(values[0].steps)] {
+				if pointed_type(p, type) != "" {
+					report(p, .Error, values[0].pos, "`%s` can't be read here, memory of elements isn't owned", path_text(values[0]))
+					return
+				}
+			}
+		}
 		if assertion.kind == .Live && names.predicate != nil {
 			report(p, .Error, assertion.pos, "`live` can't be used in predicates")
 			return

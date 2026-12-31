@@ -14,4 +14,4 @@ trusted proc join:
 trusted proc last_index:
 
 trusted proc split:
-    ensures res == nil or owns res from allocator
+    ensures res == nil or (owns res from allocator and each x in res: live x from s)

@@ -1,0 +1,121 @@
+proc look:
+
+proc look_at_all:
+
+proc first:
+    ensures live return from xs
+
+proc swap:
+    borrows owns xs and each x in xs: live x
+
+proc change:
+    borrows owns xs
+
+proc with_arena:
+    borrows owns xs and arena(a) and each x in xs: live x
+
+proc keep_in:
+    borrows owns xs and each x in xs: x in a
+
+proc text_after_free:
+    requires owns s from a
+
+proc element_after_free:
+    requires owns s from a
+
+proc slice_after_free:
+
+proc freed_element:
+
+proc freed_in_loop:
+    requires owns s from a
+    loop 1:
+        invariant live parts from parts
+
+proc borrowed_from_slice:
+
+proc other_source:
+    ensures return == nil or (owns return from a and each x in return: live x from s)
+
+proc owned_element:
+    ensures return == nil or (owns return from a and each x in return: live x from s)
+
+proc stored_in_loop:
+    loop 1:
+        invariant parts == nil or (owns parts from a and each x in parts: live x from s)
+
+proc unknown_before_loop:
+    requires owns xs
+    loop 1:
+        invariant owns xs and each x in xs: live x from s
+
+proc changed_by_call:
+
+proc dead_argument:
+    requires owns s from a
+
+proc unknown_argument:
+    requires owns xs
+
+proc bad_swap:
+    borrows owns xs and each x in xs: live x
+
+proc reset_by_call:
+    requires owns xs and arena(a) and each x in xs: x in a
+
+proc after_reset:
+    requires owns xs from b and arena(a) and each x in xs: x in a
+
+proc not_in_arena:
+    requires owns xs and each x in xs: x in a
+
+proc moved_element:
+    requires n == nil or (owns n from a and n.next == nil and n.name == "")
+
+proc keep_nodes:
+    borrows nodes == nil or (owns nodes from b and each n in nodes: n in a)
+
+proc other_field:
+    borrows owns nodes and each n in nodes: live n.name
+
+proc field_after_free:
+    requires owns name from a
+
+proc array_elements:
+    borrows owns names and each x in names^: x in a
+
+proc store_in_element:
+    requires owns nodes and each n in nodes: live n
+
+proc not_owned:
+    requires each x in xs: x in a // ERROR: elements of `xs` can't be read here, `owns` for them must precede
+
+proc owned_later:
+    requires (each x in xs: x in a) and owns xs // ERROR: elements of `xs` can't be read here, `owns` for them must precede
+
+proc last_param:
+    borrows owns xs and each x in xs: live x
+
+proc dead_last_param:
+    requires owns s from a
+
+proc two_slices:
+    requires owns xs and owns ys and each x in ys: live x
+    ensures live return
+
+proc wrong_slice:
+    requires owns xs and owns ys and each x in xs: live x
+    ensures owns xs and each x in xs: live x
+
+proc by_value:
+    requires each n in nodes: n.name in a
+
+proc use_by_value:
+    requires owns n from a
+
+proc second_node:
+    requires owns second from a
+
+proc one_stored:
+    requires owns xs
+    ensures owns xs and each x in xs: live x from s

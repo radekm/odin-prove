@@ -1,0 +1,17 @@
+proc f:
+    requires each x in s: live x // ERROR: expected a slice or an array, found type `string`
+    requires each y in x: live y // ERROR: expected a slice or an array, found type `^Node`
+    requires each x in xs: live s // ERROR: `s` isn't from `x`, so this must be outside of `each`
+    requires each x in xs: (live x and nil in a) // ERROR: `nil` isn't from `x`, so this must be outside of `each`
+    requires each p in pointers: live p.name // ERROR: `p.name` can't be read here, memory of elements isn't owned
+    requires each p in pointers: live p^ // ERROR: `p^` can't be read here, memory of elements isn't owned
+    requires each n in nodes: n.name in n.allocator // ERROR: `n` isn't a parameter
+    requires each n in nodes: n in a // ERROR: expected a pointer, a slice or a string, found type `Node`
+    requires each n in nodes: live n.value // ERROR: expected a pointer, a slice or a string, found type `int`
+    requires each n in nodes: live n.missing // ERROR: cannot use `missing` on type `Node`
+    requires each x in array: live x // ERROR: `live` is needed here only for values behind pointers from `owns`
+    requires each x in xs: live x from s // ERROR: `from` can't be used here, the caller chooses the memory
+    ensures (each x in xs: live x) and live x.name and x in a // `x` is the parameter here
+    ensures each y in xs: live y from y // ERROR: `y` isn't a parameter
+    ensures each row in rows: live row and live row // ERROR: `row` isn't a parameter
+    requires owns xs and owns nodes

@@ -162,6 +162,7 @@ Possibility :: enum {
 Scope :: struct {
 	params:  []Value,
 	results: []Value,
+	element: Value, // inside `each`
 	owned:   [dynamic]Chunk, // blocks which the assertion has already mentioned, it can't read any other memory
 	callee:  ^Procedure, // nil when it's an assertion of the verified procedure
 	loan:    int, // the first one of those with `reach` of live arguments of `callee`
@@ -1055,7 +1056,8 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 		}
 		#partial switch assertion.kind {
 		case .Owns, .In:
-			append(paths, assertion.values[0])
+			path := assertion.values[0]
+			append(paths, path.array^ if path.root == .Element && len(path.steps) == 0 else path)
 		case .Predicate:
 			append(paths, ..assertion.values)
 		}
@@ -1091,7 +1093,11 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 		}
 		if assertion.kind == .Live {
 			path := assertion.values[0]
-			append(live, Live_Place{path.index, full_steps(p, path), path_text(path), path.types[len(path.steps)], assertion})
+			index, name := path.index, path_text(path)
+			if path.root == .Element {
+				index, name = path.array.index, strings.concatenate({path_text(path.array^), "[_]", name[len(path.name):]})
+			}
+			append(live, Live_Place{index, full_steps(p, path), name, path.types[len(path.steps)], assertion})
 		}
 	}
 
@@ -1115,9 +1121,17 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 	return live[:]
 }
 
-// Steps with `^` for each read through a pointer, `p.x` and `p^.x` have the same ones.
+// Steps with `^` for each read through a pointer, `p.x` and `p^.x` have the same ones. For elements they start with steps of
+// the array.
 full_steps :: proc(p: ^Program, path: Path) -> []string {
 	steps: [dynamic]string
+	if path.root == .Element {
+		append(&steps, ..full_steps(p, path.array^))
+		if _, kind := resolve_type(p, path.array.types[len(path.array.steps)]); kind == .Slice {
+			append(&steps, "^")
+		}
+		append(&steps, "[_]")
+	}
 	for step, i in path.steps {
 		if step != "^" && pointed_type(p, path.types[i]) != "" {
 			append(&steps, "^")
@@ -1360,7 +1374,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 		}
 		for assertion, i in known {
 			switch assertion.kind {
-			case .Not_Equal, .True, .False, .Arena, .Live:
+			case .Not_Equal, .True, .False, .Arena, .Live, .Each:
 			case .Equal:
 				if says_empty(assertion, param, steps) {
 					return true
@@ -1441,6 +1455,8 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 		value = scope.params[path.index]
 	case .Result:
 		value = scope.results[path.index]
+	case .Element:
+		value = scope.element
 	case .Local:
 		local := find_local(v, path.index)
 		value = local.value
@@ -1522,6 +1538,33 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 		return
 	}
 	return value, true
+}
+
+// Returns values which stand for elements of the array in `each`, see `Value`.
+eval_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (elements: []Value, ok: bool) {
+	path := assertion.values[0]
+	array := eval_path(v, scope, path) or_return
+	type := path.types[len(path.steps)]
+	if _, kind := resolve_type(v.p, type); kind == .Slice {
+		pointer, is_found := data_pointer(array), false
+		for owned in scope.owned {
+			is_candidate := is_same_type(v.p, owned.type, memory_type(v.p, type))
+			if is_candidate && proves(v, make_equal(v.solver, owned.pointer, pointer)) {
+				array, is_found = owned.value, true
+				break
+			}
+		}
+		if !is_found {
+			fail(v, path.pos, "elements of `%s` can't be read here, `owns` for them must precede in the same assertion",
+			     path_text(path))
+			return
+		}
+	}
+	if array.term != ARRAY {
+		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
+		return
+	}
+	return array.fields, true
 }
 
 field_value :: proc(v: ^Verifier, value: Value, struct_type, name: string) -> Value {
@@ -1674,6 +1717,11 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		for part in assertion.parts {
 			produce(v, scope, part) or_return
 		}
+	case .Each:
+		for element in eval_elements(v, scope, assertion) or_return {
+			scope.element = element
+			produce(v, scope, assertion.parts[0]) or_return
+		}
 	case .Or:
 		last := len(assertion.parts) - 1
 		for part in assertion.parts[:last] {
@@ -1757,6 +1805,11 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 	case .And:
 		for part in assertion.parts {
 			consume(v, scope, part) or_return
+		}
+	case .Each:
+		for element in eval_elements(v, scope, assertion) or_return {
+			scope.element = element
+			consume(v, scope, assertion.parts[0]) or_return
 		}
 	case .Or:
 		last := len(assertion.parts) - 1
@@ -2436,6 +2489,12 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 		return fmt.aprintf("arena(%s)", list(values))
 	case .Predicate:
 		return fmt.aprintf("%s(%s)", assertion.predicate_name, list(values))
+	case .Each:
+		body := assertion_text(assertion.parts[0])
+		if assertion.parts[0].kind == .And {
+			body = strings.concatenate({"(", body, ")"})
+		}
+		return fmt.aprintf("each %s in %s: %s", assertion.element_name, path_text(values[0]), body)
 	case .And, .Or:
 		texts := make([]string, len(assertion.parts))
 		for part, i in assertion.parts {

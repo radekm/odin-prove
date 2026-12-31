@@ -1,0 +1,31 @@
+proc wrong_allocator:
+    ensures owns return from a
+
+proc no_allocator:
+    ensures owns xs from a
+
+proc after_delete:
+
+proc freed_element:
+    requires owns n from a
+
+proc reset:
+    borrows arena(scratch)
+
+proc reset_by_element:
+    borrows arena(scratch)
+
+proc after_reset:
+    borrows arena(scratch)
+
+proc give:
+    requires arena(scratch)
+
+proc lost_arena:
+    requires arena(scratch)
+
+proc failed:
+    requires owns n from a
+
+proc no_size:
+proc out_of_bounds:

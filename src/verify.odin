@@ -686,14 +686,47 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 
 	case ^ast.Comp_Lit:
 		value = make_value(v, type, is_zero = true)
+		contents: Value // of a dynamic array
+		_, kind := resolve_type(v.p, type)
+		is_allocated := kind == .Dynamic && len(e.elems) > 0
+		if is_allocated { // before elements are evaluated
+			allocator := v.contexts[0].term // `context.allocator`
+			check_allocator(v, e, allocator, "context.allocator", e.pos) or_return
+			value = make_value(v, type)
+			value.fields[3].term = allocator
+			pointer, length, capacity := data_pointer(value), value.fields[1].term, value.fields[2].term
+			memory := memory_type(v.p, type)
+			contents = make_value(v, memory, is_zero = true)
+			add_block(v, {kind = .Block, pos = e.pos, pointer = pointer, allocator = allocator, type = memory, value = contents})
+			zero := make_integer(s, 0)
+			has_length := make_less(s, zero, length)
+			if _, is_named := e.elems[0].derived_expr.(^ast.Field_Value); !is_named {
+				has_length = make_equal(s, length, make_integer(s, i128(len(e.elems))))
+			}
+			has_memory := make_and(s, make_not(s, is_null(v, pointer)), has_length)
+			has_memory = make_and(s, has_memory, make_not(s, make_less(s, capacity, length)))
+			is_nil := make_and(s, is_null(v, pointer), make_and(s, make_equal(s, length, zero), make_equal(s, capacity, zero)))
+			assume(v, make_or(s, has_memory, is_nil)) // the allocation can fail
+		}
 		for elem, i in e.elems { // evaluated in this order, even when they are named
 			index, part_type, part_expr, _ := literal_part(v.p, v.procedure.file, type, elem, i)
 			part := convert(v, eval(v, part_expr) or_return, v.procedure.types[part_expr], part_type)
-			if index < 0 {
+			if is_allocated {
+				contents = add_element(v, contents, part_type, part)
+			} else if index < 0 {
 				value = add_element(v, value, part_type, part)
 			} else {
 				value.fields[index] = part // `make_value` returned a new slice
 			}
+		}
+		if is_allocated {
+			index := find_block(v, data_pointer(value), memory_type(v.p, type))
+			if index < 0 {
+				fail(v, e.pos, "memory of `%s` is lost before its elements are stored there%s", expr_text(v, e),
+				     explain_missing(v, .Block, data_pointer(value)))
+				return
+			}
+			v.chunks[index].value = contents
 		}
 		return value, true
 
@@ -1311,9 +1344,9 @@ eval_list :: proc(v: ^Verifier, exprs: []^ast.Expr, expected: int) -> (values: [
 	return value_list[:], type_list[:], true
 }
 
-// Checks that the call can allocate from the allocator. `text` is its name.
+// Checks that the call or the literal can allocate from the allocator. `text` is its name.
 check_allocator :: proc(
-	v: ^Verifier, expr: ^ast.Call_Expr, allocator: Term, text: string, pos: tokenizer.Pos,
+	v: ^Verifier, expr: ^ast.Expr, allocator: Term, text: string, pos: tokenizer.Pos,
 ) -> (ok: bool) {
 	if is_usable(v, allocator) || find_arena(v, allocator) >= 0 {
 		return true

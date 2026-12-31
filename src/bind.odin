@@ -1053,7 +1053,7 @@ literal_part :: proc(
 ) -> (index: int, part_type: string, value: ^ast.Expr, ok: bool) {
 	named, is_named := elem.derived_expr.(^ast.Field_Value)
 	value = named.value if is_named else elem
-	if _, kind := resolve_type(p, type); kind == .Array {
+	if _, kind := resolve_type(p, type); kind == .Array || kind == .Dynamic {
 		return -1, element_type(p, type), value, true
 	}
 	fields := struct_fields(p, type)
@@ -1550,11 +1550,20 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 			_, kind := resolve_type(p, type)
 			// `{}` is a zero value of any type.
-			if e.tag != nil || kind == .Unknown || len(e.elems) > 0 && kind != .Array && kind != .Struct {
+			is_supported := len(e.elems) == 0 || kind == .Array || kind == .Struct || kind == .Dynamic
+			if e.tag != nil || kind == .Unknown || !is_supported {
 				reject(b, e, fmt.aprintf("literal of type `%s` isn't supported yet", type) if type != "" else UNSUPPORTED)
 				return ""
 			}
 			is_valid := true
+			if kind == .Dynamic && len(e.elems) > 0 {
+				element := bind_elements(b, e, type)
+				if is_qualified(element) {
+					reject(b, e, fmt.aprintf("type `%s` can't be told apart from another one with the same name", element))
+					return ""
+				}
+				is_valid = element != ""
+			}
 			for elem, i in e.elems {
 				_, is_named := elem.derived_expr.(^ast.Field_Value)
 				_, part_type, value, is_known := literal_part(p, file, type, elem, i)

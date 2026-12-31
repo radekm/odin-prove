@@ -9,10 +9,10 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name` and `back`
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back` and `past`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
-# `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`
-# and `returned`
+# `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
+# `returned` and `previous`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -51,10 +51,10 @@ M={
 'varslost':('verify','		if index < 0 {\n			fail(v, v.pos, "`%s` ends','		if index < 0 {\n			continue\n		}\n		if index < 0 {\n			fail(v, v.pos, "`%s` ends'),
 'varsreturn':('verify','	v.pos = pos\n	end_locals(v, visible) or_return\n','	v.pos = pos\n	if flow.kind == .Next {\n		end_locals(v, visible) or_return\n	}\n'),
 'varsunnamed':('heap','				append(&v.origins, Origin{block.pointer, block.allocator})\n','				append(&v.origins, Origin{block.pointer, v.params[len(v.params) - 1].term})\n'),
-'varsstack':('heap','				if is_in_memory && proves(','				if is_in_memory || proves('),
+'varsstack':('heap','			if is_in_memory && proves(','			if is_in_memory || proves('),
 'varsreset':('heap','				if contains_owns(chunk.predicate) {','				if false && contains_owns(chunk.predicate) {'),
 'varsoriginreset':('heap','		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok {','		if ok, _ := is_live(v, v.origins[i].allocator, reason); ok || true {'),
-'varsorigin':('heap','					unordered_remove(&v.origins, i)\n					break\n','					_ = i\n					break\n'),
+'varsorigin':('heap','				unordered_remove(&v.origins, i)\n				break\n','				_ = i\n				break\n'),
 'varsoriginloop':('verify','	clear(&v.origins) // they','	_ = 0 // they'),
 'varschanged':('verify','				is_same := proves_same_pointers(v, unchanged.value, block.value, block.type, block.split)\n','				is_same := true\n'),
 'varschangedend':('verify','			end_loans(v, block^, fmt.aprintf("`%s` may be changed','			_ = (fmt.aprintf("`%s` may be changed'),
@@ -293,6 +293,13 @@ M={
 'backplace':('heap','	for i in assertion.returned.places {\n		reach = join_reach(reach, v.loans[scope.loan + i].reach if','	for i in assertion.returned.places {\n		reach = join_reach(reach, Reach{} if'),
 'backshared':('heap','			trace_chunk(v, "+", shared)\n		}\n		describe_memory(v, scope, assertion) or_return\n','			trace_chunk(v, "+", shared)\n		}\n'),
 'backeach':('heap','		describe_memory(v, scope, assertion.parts[0]) or_return\n		for element in eval_elements(v, scope, assertion) or_return {\n			scope.element = element\n			produce(','		for element in eval_elements(v, scope, assertion) or_return {\n			scope.element = element\n			produce('),
+'pastcall':('heap','	scope := scope.old if path.is_old else scope\n','	scope := scope.old if path.is_old && scope.callee == nil else scope\n'),
+'pastproved':('heap','	scope := scope.old if path.is_old else scope\n','	scope := scope.old if path.is_old && scope.callee != nil else scope\n'),
+'pastboth':('heap','	scope := scope.old if path.is_old else scope\n','	scope := scope\n'),
+'pasttwice':('heap','		lose_chunk(v, index, scope.purpose)\n		append(&scope.owned, block)\n','		if !assertion.values[0].is_old {\n			lose_chunk(v, index, scope.purpose)\n		}\n		append(&scope.owned, block)\n'),
+'pastabout':('bind','path.is_old || root.root != x.root','root.root != x.root'),
+'pastorder':('verify','			if chunk.kind == .Block {\n				restore_allocator(v, &chunk)\n','			if false && chunk.kind == .Block {\n				restore_allocator(v, &chunk)\n'),
+'pastloop':('verify','	v.old = new_clone(scope)\n','	v.old = new(Scope)\n	v.old^ = {params = v.params}\n'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -308,7 +315,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

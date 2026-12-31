@@ -1,0 +1,26 @@
+predicate result(r: Result, a: Allocator):
+    r.status != nil or owns r.node from a
+
+proc create:
+    ensures err != nil or owns n from a
+
+proc use:
+
+proc take:
+    requires owns n from a
+    ensures return == nil or owns n from a
+
+proc give:
+
+proc make_result:
+    ensures result(return, a)
+
+proc use_result:
+
+proc destroy_result:
+    requires result(r, a)
+
+proc free_once:
+    requires owns n from a
+    loop 1:
+        invariant nil == status or owns n from a

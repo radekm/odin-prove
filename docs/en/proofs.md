@@ -34,8 +34,8 @@ proc list_destroy:
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison or a boolean, see [below](#or).
-- `==`, `!=`: a pointer, a slice, a dynamic array or a string with `nil`, two pointers of the same type, or a string with `""`. An empty slice
-  doesn't have to be `nil`.
+- `==`, `!=`: a pointer, a slice, a dynamic array, a string or an enumeration with `nil`, two pointers of the same type,
+  or a string with `""`. An empty slice doesn't have to be `nil`.
 - `x`, `!x`: the boolean `x` is `true` or `false`.
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
   precede that use. Allocators in a predicate must be its parameters.
@@ -97,6 +97,24 @@ proc create:
 `!new or B` is read as "when `new` holds, `B` holds". After `base(path)` the caller knows that the result is a part of `path`,
 after `base(path, true, a)` it can free the result. After `n, ok := create(a)` the caller can free `n` only where `ok` was
 checked. In a loop which frees `n` the invariant can be `is_freed or owns n from a`.
+
+An error or another enumeration can be used in the same way, `nil` is its zero value, so there was no error:
+
+```
+create :: proc(a: Allocator) -> (n: ^Node, err: runtime.Allocator_Error) {
+	n = new(Node, a) or_return
+	n.value = 1
+	return
+}
+```
+
+```
+proc create:
+    ensures err != nil or owns n from a
+```
+
+Assertions can't distinguish other values of the enumeration. The program can compare them: `err == .None` says the same
+as `err == nil`.
 
 ## Arenas
 

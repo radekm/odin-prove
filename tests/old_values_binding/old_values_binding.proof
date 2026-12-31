@@ -1,0 +1,22 @@
+predicate node(n: ^Node, a: Allocator):
+    owns n from a
+
+predicate wrong(n: ^Node):
+    n == old(n) // ERROR: `old` can be used only in `ensures` and invariants
+
+proc contracts:
+    requires owns list and owns old(list.first) // ERROR: `old` can be used only in `ensures` and invariants
+    ensures old(n) in a // ERROR: `old` can be used only in comparisons, after `owns`, in arguments of predicates and on
+    ensures live old(n) // ERROR: `old` can be used only in comparisons
+    ensures old(n) via n // ERROR: `old` can be used only in comparisons
+    ensures each x in old(list.nodes): x in a // ERROR: `old` can be used only in comparisons
+    ensures arena(old(a)) // ERROR: `old` can be used only in comparisons
+    ensures node(old(n), old(a)) // ERROR: `old` can't be used with allocators yet
+    ensures old(n) == old(list) // ERROR: can be compared
+    ensures old(return) == nil // ERROR: `return` didn't exist at the beginning of the procedure
+    ensures old(n.value) // ERROR: expected a boolean, found type `int`
+
+proc local:
+    borrows owns list
+    loop 1:
+        invariant old(n) == nil // ERROR: `n` didn't exist at the beginning of the procedure

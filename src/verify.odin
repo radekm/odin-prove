@@ -278,6 +278,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 			produce(v, &scope, contract.assertion) or_return
 		}
 	}
+	v.old = new_clone(scope)
 	flow := exec_stmt(v, lit.body) or_return
 	if flow.kind != .Return {
 		v.pos = lit.body.end
@@ -286,7 +287,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 		flow.results = named_results(v)
 	}
 	end_locals(v, 0) or_return
-	scope = {params = v.params, results = flow.results, kept = scope.kept, keeps_kept = true}
+	scope = {params = v.params, results = flow.results, old = v.old, kept = scope.kept, keeps_kept = true}
 	scope.has_returned, v.is_ending = procedure.returns_memory, procedure.returns_memory
 	first_lost := len(v.lost)
 	for contract in contracts {
@@ -1635,12 +1636,17 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			value := live_value(v, callee, args, place)
 			check_live(v, &visited, value, place.type, arg.pos, purpose) or_return
 		}
-		scope = {params = args, results = results, callee = callee, loan = first_loan, kept = scope.kept, keeps_kept = true}
-		scope.has_returned = callee.returns_memory
+		scope = {params = args, results = results, old = new_clone(scope), callee = callee, loan = first_loan, kept = scope.kept}
+		scope.keeps_kept, scope.has_returned = true, callee.returns_memory
 		for contract in callee.proof.contracts {
 			if contract.kind != .Requires {
 				trace(v, "assume: `%s` ensures `%s`", callee.name, assertion_text(contract.assertion))
 				produce(v, &scope, contract.assertion) or_return
+			}
+		}
+		for &chunk in v.chunks { // a later assertion could say which block it is
+			if chunk.kind == .Block {
+				restore_allocator(v, &chunk)
 			}
 		}
 		for returned in scope.returned {
@@ -2248,7 +2254,8 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		v: ^Verifier, invariants: []^Assertion, params: []Value, sources: []Loop_Source, kept: ^[dynamic]Kept_Allocator,
 		is_first: bool,
 	) -> (ok: bool) {
-		scope := Scope{params = params, results = named_results(v), sources = sources, kept = kept^, keeps_kept = !is_first}
+		scope := Scope{params = params, results = named_results(v), old = v.old, sources = sources, kept = kept^}
+		scope.keeps_kept = !is_first
 		place := "before the loop" if is_first else "after each iteration"
 		for invariant in invariants {
 			v.unfoldings = 0
@@ -2263,7 +2270,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	v.pos = stmt.pos
 	sources: [dynamic]Loop_Source
 	kept: [dynamic]Kept_Allocator
-	scope := Scope{params = params, results = named_results(v)}
+	scope := Scope{params = params, results = named_results(v), old = v.old}
 	for invariant in invariants {
 		v.unfoldings = 0
 		add_loop_sources(v, &scope, &sources, invariant) or_return
@@ -2397,7 +2404,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		append(&unchanged_variables, Local{entity = local.entity, value = block.value})
 	}
 
-	scope = {params = params, results = named_results(v), sources = sources[:], kept = kept, keeps_kept = true}
+	scope = {params = params, results = named_results(v), old = v.old, sources = sources[:], kept = kept, keeps_kept = true}
 	for invariant in invariants {
 		trace(v, "assume: invariant `%s` holds", assertion_text(invariant))
 		produce(v, &scope, invariant) or_return

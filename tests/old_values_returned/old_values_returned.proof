@@ -1,0 +1,8 @@
+proc contracts:
+proc local:
+
+// `owns old(list.first)` says nothing about the current `list.first`.
+proc source:
+    requires owns list and owns list.first
+    ensures owns old(list.first)
+    ensures return via list.first // ERROR: nothing in `ensures` or `borrows` returns its memory

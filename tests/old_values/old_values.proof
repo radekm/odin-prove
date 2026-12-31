@@ -1,0 +1,79 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc push:
+    requires owns list and owns n and (list.last == nil or owns list.last)
+    ensures owns list and owns n and list.last == n and n.next == nil
+    ensures n.prev == nil or (owns n.prev and n.prev.next == n)
+    ensures n.prev == old(list.last)
+    ensures old(list.last) == nil ==> list.first == n
+    ensures old(list.last) != nil ==> list.first == old(list.first)
+
+proc three_variables:
+
+proc free_both:
+
+proc push_front:
+    requires owns list and owns n and (list.first == nil or owns list.first)
+    ensures owns list and owns n and list.first == n
+    ensures n.next == nil or owns n.next
+    ensures n.next == old(list.first)
+    ensures old(list.first) != nil ==> n.next.next == old(list.first.next)
+
+proc fill:
+    loop 1:
+        invariant nodes(list.first, a)
+    loop 2:
+        invariant nodes(n, a)
+
+proc clear_list:
+    requires owns list and owns list.first and owns list.last
+    ensures owns list and owns old(list.first) and owns old(list.last)
+
+proc use_cleared:
+
+proc take_all:
+    requires owns list and nodes(list.first, a)
+    ensures owns list and list.first == nil and nodes(old(list.first), a)
+
+proc use_taken:
+    requires owns list and nodes(list.first, a)
+    ensures owns list
+
+proc destroy:
+    requires nodes(n, a)
+    loop 1:
+        invariant nodes(n, a)
+
+proc release:
+    borrows owns list
+    requires owns n from a
+    ensures old(list.is_shared) ==> owns n from a and !list.is_shared
+    ensures !old(list.is_shared) ==> list.is_shared
+
+proc use_release:
+    requires owns n from a
+
+proc swap_often:
+    borrows owns list
+    ensures list.first == old(list.first) and old(list.last) == list.last
+    loop 1:
+        invariant owns list and list.first == old(list.last) and list.last == old(list.first)
+
+proc replace_first:
+    borrows owns list and owns n
+    ensures list_first == old(param(list).first) and list.first == old(n)
+
+proc use_replaced:
+    requires owns n from a and owns m from a
+
+proc take_name:
+    requires owns t and (t.name == nil or owns t.name) and (t.bytes == nil or owns t.bytes) and owns t.lines
+    ensures owns t and t.name == nil
+    ensures old(t.name) == nil or owns old(t.name)
+    ensures old(t.bytes) == nil or owns old(t.bytes)
+    ensures owns old(t.lines)
+
+proc use_names:
+    requires owns t and (t.name == nil or owns t.name from a) and (t.bytes == nil or owns t.bytes from a) and owns t.lines from a
+    ensures owns t

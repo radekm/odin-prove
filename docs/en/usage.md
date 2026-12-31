@@ -194,7 +194,6 @@ result and the verifier doesn't allow reading it.
 [`examples/slashpath`](../../examples/slashpath) is an unchanged copy of `core:path/slashpath`. All its 17 procedures are proved
 and only contracts of called library procedures are trusted. Some contracts say less than the procedures do:
 
-- `split_elements` returns an owned slice, but nothing can be said about strings in it.
 - `clean`, `dir` and `join` can return just the beginning of an allocated block, which can't be freed separately, so the result is
   only `in allocator`.
 - `join` needs `arena(context.temp_allocator)`, see [guards](proofs.md#guards-of-the-temporary-allocator).

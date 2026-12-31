@@ -29,6 +29,8 @@ proc list_destroy:
   [below](#owned-memory-in-a-loop). In `requires` and `borrows` there is no `from` and it can be used only for a value
   behind an owned pointer, such as `live p^`, see [below](#live-values-behind-an-owned-pointer). `p` can also be
   a structure or an array, then it holds for all pointers in it.
+- `each x in xs: A`: `A` holds for every element `x` of the slice or the array `xs`. `A` can be only `live`, `in`, or several of
+  them connected by `and` in parentheses, see [below](#assertions-about-elements).
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison or a boolean, see [below](#or).
@@ -654,7 +656,8 @@ The verifier doesn't remember values of elements. It only knows where pointers i
   fields of structures.
 - In a slice from `make` all of them are `nil` at first and the verifier remembers what was stored there. The slice can be
   passed as a [live parameter](#live-parameters) or made `in a` when the same holds for everything stored there.
-- In a slice from `owns` in a contract or an invariant nothing is known about them. They can be read, but not used.
+- In a slice from `owns` in a contract or an invariant only what [`each`](#assertions-about-elements) says is known. Without it
+  they can be read, but not used.
 
 A pointer to an owned block which was stored to a slice can't be used after it's read back. A slice of owned pointers can't
 be described yet. None of it matters in an arena, where the invariant `parts in a` is enough:
@@ -675,6 +678,75 @@ proc split:
     loop 1:
         invariant parts in a
 ```
+
+### Assertions about elements
+
+```
+split_words :: proc(s: string, a: Allocator) -> []string {
+	words := make([]string, len(s), a)
+	start, count := 0, 0
+	for i := 0; i < len(s); i += 1 {
+		if s[i] == ' ' && count < len(words) {
+			words[count] = s[start:i]
+			start, count = i + 1, count + 1
+		}
+	}
+	return words
+}
+
+count_empty :: proc(s: string, a: Allocator) -> int {
+	words := split_words(s, a)
+	defer delete(words, a)
+	count := 0
+	for word in words {
+		if word == "" {
+			count += 1
+		}
+	}
+	return count
+}
+```
+
+```
+proc split_words:
+    ensures return == nil or (owns return from a and each x in return: live x from s)
+    loop 1:
+        invariant words == nil or (owns words from a and each x in words: live x from s)
+
+proc count_empty:
+    loop 1:
+        invariant live words from words
+```
+
+The caller owns the slice, but not the strings in it: they are parts of `s`. So it can use them as long as `s` is live, even
+after `delete(words, a)`. Without `each` it would know nothing about them and couldn't read them.
+
+- Only one assertion belongs to `each`. In `each x in xs: live x and owns p` the part `owns p` is already outside, several
+  assertions about an element must be in parentheses.
+- Fields of structures can be used: `each n in nodes: (live n.name from s and n.next in a)`. Nothing is known about fields which
+  aren't mentioned. Memory to which an element points can't be read, so `live n.next.name` is an error.
+- The same assertion must own the slice by a preceding `owns xs`. When a slice is live or `in a`, the same holds for its
+  elements anyway. For a fixed array it's enough that it can be read: `each x in names: x in a`. `each x in names: live x` is the
+  same as `live names`.
+- Each part inside must be about the element. `each x in xs: live s` is an error, because it would always hold for an array
+  without elements.
+- In `requires` and `borrows`, `live x` is written without `from`, like [`live p^`](#live-values-behind-an-owned-pointer). The
+  callee can move the elements, but it can't free the memory to which they point:
+
+```
+swap :: proc(xs: []string, i, j: int) {
+	xs[i], xs[j] = xs[j], xs[i]
+}
+```
+
+```
+proc swap:
+    borrows owns xs and each x in xs: live x
+```
+
+- With `each x in xs: x in a` only the elements are in the arena, not the slice. Owned blocks which are stored in the slice are
+  moved there.
+- Ownership of elements (`each x in xs: owns x from a`), nested `each` and `each` in predicates aren't supported yet.
 
 ### Fixed arrays
 
@@ -716,13 +788,13 @@ and parts of slices holds for it too:
   can't be used after the variable ends.
 - The verifier remembers only which pointers were stored to the array, not to which index. An array declared without a value
   or made by `new` contains `nil`. After `owns` nothing is known about [pointers in elements](#pointers-in-elements).
-- Static data, such as string literals, can be stored even in a loop. When a loop stores other pointers, nothing is known
-  about elements after it.
+- Static data, such as string literals, can be stored even in a loop. When a loop stores other pointers, only
+  what invariants say is known about elements after it, such as `live names from s` or `each x in names: x in a`.
 - `for x in xs` doesn't copy the array. Each iteration reads the element from the original memory, so it must stay live and
   changes made by previous iterations are visible.
 
-Contracts can't mention elements. An array in a parameter can contain only pointers which the caller keeps
-[live](#live-parameters).
+An array in a parameter can contain only pointers which the caller keeps [live](#live-parameters), or those for which the
+contract says `each x in xs: x in a`.
 
 ## Global variables
 
@@ -942,6 +1014,7 @@ atom      = "owns" path [ "from" path ]
           | path "in" path
           | value ( "==" | "!=" ) value
           | [ "!" ] path
+          | "each" NAME "in" path ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
 value     = path | '""' .

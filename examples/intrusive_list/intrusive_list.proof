@@ -1,87 +1,142 @@
 // The package is an unchanged copy of `core:container/intrusive/list` from dev-2026-12a.
 //
-// Each contract asks only for the nodes which the procedure changes. They can't say which nodes the changed ones were before
-// the call, so callers lose track of the nodes already in the list.
+// Each contract asks only for the nodes which the procedure reads or changes, the caller keeps the others. `borrows` alone
+// would forget all fields of these nodes, so `ensures` also say which ones stay the same.
 
 proc push_front:
     requires owns list and owns node and (list.head == nil or owns list.head)
-    ensures owns list and owns node and list.head == node and node.prev == nil
-    ensures node.next == nil or (owns node.next and node.next.prev == node)
+    ensures owns list and owns node and list.head == node
+    ensures node.prev == nil and node.next == old(list.head)
+    ensures old(list.head) == nil ==> list.tail == node
+    ensures old(list.head) != nil ==> list.tail == old(list.tail)
+    ensures old(list.head) != nil ==> owns node.next and node.next.prev == node and node.next.next == old(list.head.next)
 
 proc push_back:
     requires owns list and owns node and (list.tail == nil or owns list.tail)
-    ensures owns list and owns node and list.tail == node and node.next == nil
-    ensures node.prev == nil or (owns node.prev and node.prev.next == node)
+    ensures owns list and owns node and list.tail == node
+    ensures node.next == nil and node.prev == old(list.tail)
+    ensures old(list.tail) == nil ==> list.head == node
+    ensures old(list.tail) != nil ==> list.head == old(list.head)
+    ensures old(list.tail) != nil ==> owns node.prev and node.prev.next == node and node.prev.prev == old(list.tail.prev)
 
 proc insert_before:
     requires owns list and owns node
     requires before == nil ==> list.tail == nil or owns list.tail
     requires before != nil ==> owns before and (before.prev == nil or owns before.prev)
     ensures owns list and owns node and node.next == before
-    ensures node.prev == nil or (owns node.prev and node.prev.next == node)
-    ensures before != nil ==> owns before and before.prev == node
+    ensures before == nil ==> list.tail == node and node.prev == old(list.tail)
+    ensures before == nil and node.prev != nil ==> owns node.prev and node.prev.next == node and node.prev.prev == old(list.tail.prev)
+    ensures before != nil ==> list.tail == old(list.tail) and node.prev == old(before.prev)
+    ensures before != nil ==> owns before and before.prev == node and before.next == old(before.next)
+    ensures before != nil and node.prev != nil ==> owns node.prev and node.prev.next == node and node.prev.prev == old(before.prev.prev)
+    ensures node.prev == nil ==> list.head == node
+    ensures node.prev != nil ==> list.head == old(list.head)
 
 proc insert_after:
     requires owns list and owns node
     requires after == nil ==> list.head == nil or owns list.head
     requires after != nil ==> owns after and (after.next == nil or owns after.next)
     ensures owns list and owns node and node.prev == after
-    ensures node.next == nil or (owns node.next and node.next.prev == node)
-    ensures after != nil ==> owns after and after.next == node
+    ensures after == nil ==> list.head == node and node.next == old(list.head)
+    ensures after == nil and node.next != nil ==> owns node.next and node.next.prev == node and node.next.next == old(list.head.next)
+    ensures after != nil ==> list.head == old(list.head) and node.next == old(after.next)
+    ensures after != nil ==> owns after and after.next == node and after.prev == old(after.prev)
+    ensures after != nil and node.next != nil ==> owns node.next and node.next.prev == node and node.next.next == old(after.next.next)
+    ensures node.next == nil ==> list.tail == node
+    ensures node.next != nil ==> list.tail == old(list.tail)
 
-// Calls `remove`, whose contract can't say what the neighbors of the node are after the call. The contract refuses all useful
-// calls.
-trusted proc move_before:
-    requires list == nil
+proc move_before:
+    requires owns list and owns node
+    requires (node.prev == nil or owns node.prev) and (node.next == nil or owns node.next)
+    requires before == nil and list.tail == node ==> node.next == nil
+    requires before == nil ==> list.tail == nil or list.tail == node or list.tail == node.next or owns list.tail
+    requires before != nil and before != node and before == node.next ==> before.prev == node
+    requires before != nil and before != node and before != node.next ==> before == node.prev or owns before
+    requires before != nil and before != node and before != node.next ==> before.prev == nil or before.prev == node.next or owns before.prev
+    ensures owns list and owns node
+    ensures (old(node.prev) == nil or owns old(node.prev)) and (old(node.next) == nil or owns old(node.next))
+    ensures before == nil ==> old(list.tail) == nil or old(list.tail) == node or old(list.tail) == old(node.next) or owns old(list.tail)
+    ensures before != nil and before != node and before != old(node.next) ==> before == old(node.prev) or owns before
+    ensures before != nil and before != node and before != old(node.next) ==> old(before.prev) == nil or old(before.prev) == old(node.next) or owns old(before.prev)
 
-// The same as `move_before`.
-trusted proc move_after:
-    requires list == nil
+proc move_after:
+    requires owns list and owns node
+    requires (node.prev == nil or owns node.prev) and (node.next == nil or owns node.next)
+    requires after == nil and list.head == node ==> node.prev == nil
+    requires after == nil ==> list.head == nil or list.head == node or list.head == node.prev or owns list.head
+    requires after != nil and after != node and after == node.prev ==> after.next == node
+    requires after != nil and after != node and after != node.prev ==> after == node.next or owns after
+    requires after != nil and after != node and after != node.prev ==> after.next == nil or after.next == node.prev or owns after.next
+    ensures owns list and owns node
+    ensures (old(node.prev) == nil or owns old(node.prev)) and (old(node.next) == nil or owns old(node.next))
+    ensures after == nil ==> old(list.head) == nil or old(list.head) == node or old(list.head) == old(node.prev) or owns old(list.head)
+    ensures after != nil and after != node and after != old(node.prev) ==> after == old(node.next) or owns after
+    ensures after != nil and after != node and after != old(node.prev) ==> old(after.next) == nil or old(after.next) == old(node.prev) or owns old(after.next)
 
 proc replace:
     borrows owns list and owns old and owns new
     borrows (old.prev == nil or owns old.prev) and (old.next == nil or owns old.next)
+    ensures old.prev == old(old.prev) and old.next == old(old.next)
     ensures new.prev == old.prev and new.next == old.next
 
-// The caller doesn't get the moved nodes back, because there is no name for them.
 proc splice_before:
     requires owns list and owns other
     requires other.head != nil ==> owns other.head and (other.tail == other.head or owns other.tail)
     requires before == nil ==> list.tail == nil or owns list.tail
     requires before != nil ==> owns before and (before.prev == nil or owns before.prev)
     ensures owns list and owns other and other.head == nil
-    ensures before != nil ==> owns before
+    ensures old(other.head) != nil ==> owns old(other.head) and (old(other.tail) == old(other.head) or owns old(other.tail))
+    ensures before == nil ==> old(list.tail) == nil or owns old(list.tail)
+    ensures before != nil ==> owns before and (old(before.prev) == nil or owns old(before.prev))
+    ensures before == nil and old(other.head) != nil ==> list.tail == old(other.tail)
+    ensures before != nil ==> list.tail == old(list.tail) and before.next == old(before.next)
+    ensures before != nil and old(other.head) != nil ==> before.prev == old(other.tail)
 
 proc splice_after:
     requires owns list and owns other
     requires other.head != nil ==> owns other.head and (other.tail == other.head or owns other.tail)
-    requires after == nil and list.head == nil ==> list.tail == nil or owns list.tail
-    requires after == nil and list.head != nil ==> owns list.head and (list.head.prev == nil or owns list.head.prev)
+    requires after == nil and list.head == nil ==> list.tail == nil
+    requires after == nil and list.head != nil ==> owns list.head and list.head.prev == nil
     requires after != nil ==> owns after and (after.next == nil ==> list.tail == after)
     requires after != nil and after.next != nil ==> owns after.next and after.next.prev == after
     ensures owns list and owns other and other.head == nil
+    ensures old(other.head) != nil ==> owns old(other.head) and (old(other.tail) == old(other.head) or owns old(other.tail))
+    ensures after == nil ==> old(list.head) == nil or owns old(list.head)
+    ensures after != nil ==> owns after and (old(after.next) == nil or owns old(after.next))
 
 proc split_before:
     requires owns list
     requires before == nil ==> list.tail == nil or owns list.tail
     requires before != nil ==> owns before and (before.prev == nil or owns before.prev)
     ensures owns list
-    ensures front.tail != nil ==> list.head == before
-    ensures before != nil ==> owns before and before.prev == nil
-    ensures front.tail == nil or (owns front.tail and front.tail.next == nil)
+    ensures before == nil ==> front.tail == old(list.tail)
+    ensures before != nil ==> front.tail == old(before.prev) and list.tail == old(list.tail)
+    ensures before != nil ==> owns before and before.prev == nil and before.next == old(before.next)
+    ensures front.tail == nil ==> front.head == nil and list.head == old(list.head) and list.tail == old(list.tail)
+    ensures front.tail != nil ==> front.head == old(list.head) and list.head == before and owns front.tail and front.tail.next == nil
 
 proc split_after:
     requires owns list
     requires after == nil ==> list.head == nil or owns list.head
     requires after != nil ==> owns after and (after.next == nil or owns after.next)
     ensures owns list
-    ensures back.head != nil ==> list.tail == after
-    ensures after != nil ==> owns after and after.next == nil
-    ensures back.head == nil or (owns back.head and back.head.prev == nil)
+    ensures after == nil ==> back.head == old(list.head)
+    ensures after != nil ==> back.head == old(after.next) and list.head == old(list.head)
+    ensures after != nil ==> owns after and after.next == nil and after.prev == old(after.prev)
+    ensures back.head == nil ==> back.tail == nil and list.head == old(list.head) and list.tail == old(list.tail)
+    ensures back.head != nil ==> back.tail == old(list.tail) and list.tail == after and owns back.head and back.head.prev == nil
 
 proc remove:
     borrows owns list
     borrows node != nil ==> owns node and (node.prev == nil or owns node.prev) and (node.next == nil or owns node.next)
+    ensures node == nil ==> list.head == old(list.head) and list.tail == old(list.tail)
+    ensures node != nil ==> node.prev == old(node.prev) and node.next == old(node.next)
+    ensures node != nil and node.prev != nil ==> node.prev.next == node.next and node.prev.prev == old(node.prev.prev)
+    ensures node != nil and node.next != nil ==> node.next.prev == node.prev and node.next.next == old(node.next.next)
+    ensures node != nil and node == old(list.head) ==> list.head == node.next
+    ensures node != nil and node != old(list.head) ==> list.head == old(list.head)
+    ensures node != nil and node == old(list.tail) ==> list.tail == node.prev
+    ensures node != nil and node != old(list.tail) ==> list.tail == old(list.tail)
 
 // Calls a pointer to a procedure and changes nodes which the contract can't describe, so it refuses all useful calls.
 // `to_erase` mustn't free the node, because `node.next` and `node.prev` are read after the call.
@@ -97,14 +152,22 @@ proc is_empty:
 proc pop_front:
     requires owns list
     requires list.head != nil ==> owns list.head and list.head.prev == nil and (list.head.next == nil or owns list.head.next)
-    ensures owns list and (return == nil or owns return)
-    ensures return != nil and list.head != nil ==> owns list.head and list.head.prev == nil
+    ensures owns list and return == old(list.head)
+    ensures return == nil ==> list.head == nil and list.tail == old(list.tail)
+    ensures return != nil ==> owns return and list.head == old(list.head.next)
+    ensures return != nil and return == old(list.tail) ==> list.tail == nil
+    ensures return != nil and return != old(list.tail) ==> list.tail == old(list.tail)
+    ensures return != nil and list.head != nil ==> owns list.head and list.head.prev == nil and list.head.next == old(list.head.next.next)
 
 proc pop_back:
     requires owns list
     requires list.tail != nil ==> owns list.tail and list.tail.next == nil and (list.tail.prev == nil or owns list.tail.prev)
-    ensures owns list and (return == nil or owns return)
-    ensures return != nil and list.tail != nil ==> owns list.tail and list.tail.next == nil
+    ensures owns list and return == old(list.tail)
+    ensures return == nil ==> list.tail == nil and list.head == old(list.head)
+    ensures return != nil ==> owns return and list.tail == old(list.tail.prev)
+    ensures return != nil and return == old(list.head) ==> list.head == nil
+    ensures return != nil and return != old(list.head) ==> list.head == old(list.head)
+    ensures return != nil and list.tail != nil ==> owns list.tail and list.tail.next == nil and list.tail.prev == old(list.tail.prev.prev)
 
 // The iterators are generic and calculate the address of the element from the address of its node. Nothing is promised about
 // their results.

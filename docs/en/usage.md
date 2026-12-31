@@ -199,16 +199,15 @@ and only contracts of called library procedures are trusted. Some contracts say 
 - `join` needs `arena(context.temp_allocator)`, see [guards](proofs.md#guards-of-the-temporary-allocator).
 
 [`examples/intrusive_list`](../../examples/intrusive_list) is an unchanged copy of `core:container/intrusive/list`, a doubly linked
-list whose nodes are fields of other structures. 13 of its 22 procedures are proved and the other 9 are `trusted`:
+list whose nodes are fields of other structures. 15 of its 22 procedures are proved and the other 7 are `trusted`:
 
 - `iterator_*` and `iterate_*` are generic,
 - `remove_by_proc` and `remove_by_proc_contextless` call a pointer to a procedure. It mustn't free the node, because the list reads
-  it after the call,
-- `move_before` and `move_after` use the list after `remove`, but its contract can't say what the neighbors of the node are then.
+  it after the call.
 
-The bodies are proved, but the contracts aren't enough for most callers. After `push_back(&l, &two.node)` the caller owns
-`two.node.prev`, but it doesn't know that it is the previous `l.tail`, because [`old`](proofs.md#names) can't be compared yet. So
-the caller loses the nodes which already were in the list and even a list of two local variables is rejected.
+The contracts are long, 153 lines for 280 lines of code. They list the nodes which each procedure uses and with
+[`old`](proofs.md#values-from-before-the-call) also what has changed and what has stayed the same. Thanks to that callers can use
+the list with nodes in local variables too.
 
 ## Supported code
 
@@ -283,7 +282,7 @@ the caller loses the nodes which already were in the list and even a list of two
 - Ownership of single elements: a pointer to an owned block which was read from an array can't be used or freed.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
-- `old` anywhere else than on the right side of `via`.
+- A field after `old(...)` and allocators in it, see [proofs](proofs.md#values-from-before-the-call).
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
 - Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and n via first`.
   A loop therefore can't go through a list and store pointers to it or remove its nodes.

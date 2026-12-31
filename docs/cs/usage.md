@@ -194,16 +194,15 @@ procedur a věří se jen kontraktům volaných knihovních procedur. Některé 
 - `join` potřebuje `arena(context.temp_allocator)`, viz [stráže](proofs.md#stráže-dočasného-alokátoru).
 
 V [`examples/intrusive_list`](../../examples/intrusive_list) je nezměněný balíček `core:container/intrusive/list`, obousměrný
-seznam, jehož uzly jsou pole jiných struktur. Dokázaných je 13 z jeho 22 procedur a zbylých 9 je `trusted`:
+seznam, jehož uzly jsou pole jiných struktur. Dokázaných je 15 z jeho 22 procedur a zbylých 7 je `trusted`:
 
 - `iterator_*` a `iterate_*` jsou generické,
 - `remove_by_proc` a `remove_by_proc_contextless` volají ukazatel na proceduru. Ta nesmí uzel uvolnit, protože ho seznam po volání
-  čte,
-- `move_before` a `move_after` používají seznam po `remove`, jejíž kontrakt ale neumí říct, jaké sousedy pak uzel má.
+  čte.
 
-Těla jsou dokázaná, ale většině volajících kontrakty nestačí. Po `push_back(&l, &two.node)` volající vlastní `two.node.prev`, ale
-neví, že je to předchozí `l.tail`, protože [`old`](proofs.md#jména) zatím nejde porovnávat. Uzly, které už v seznamu byly, tak
-ztratí a odmítne se i seznam ze dvou lokálních proměnných.
+Kontrakty jsou dlouhé, 153 řádků na 280 řádků kódu. Vyjmenovávají uzly, se kterými každá procedura pracuje, a pomocí
+[`old`](proofs.md#hodnoty-před-voláním) i to, co se změnilo a co zůstalo. Volající díky tomu může mít uzly i v lokálních
+proměnných.
 
 ## Podporovaný kód
 
@@ -273,7 +272,7 @@ ztratí a odmítne se i seznam ze dvou lokálních proměnných.
 - Vlastnictví jednotlivých prvků: ukazatel na vlastněný blok přečtený z pole nejde použít ani uvolnit.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
-- `old` jinde než vpravo od `via`.
+- Pole za `old(...)` a alokátory v něm, viz [důkazy](proofs.md#hodnoty-před-voláním).
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam
   vlastněný.
 - Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and n via first`. Cyklus

@@ -88,8 +88,8 @@ test_examples :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, summarize(p), expected)
 	}
-	expect_example(t, "intrusive_list", `13 of 13 procedures proved
-trusted: iterate_next, iterate_prev, iterator_from_node, iterator_head, iterator_tail, move_after, move_before, remove_by_proc, remove_by_proc_contextless
+	expect_example(t, "intrusive_list", `15 of 15 procedures proved
+trusted: iterate_next, iterate_prev, iterator_from_node, iterator_head, iterator_tail, remove_by_proc, remove_by_proc_contextless
 `)
 	expect_example(t, "slashpath", `17 of 17 procedures proved
 trusted: strings.clone, strings.contains, strings.join, strings.last_index, strings.split, utf8.decode_rune_in_string

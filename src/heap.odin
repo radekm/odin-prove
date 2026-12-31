@@ -1998,6 +1998,22 @@ restore_allocator :: proc(v: ^Verifier, block: ^Chunk) {
 	}
 }
 
+// `owns xs` holds for a slice or a string which is `nil` too. The path is split when it isn't known.
+owns_nothing :: proc(v: ^Verifier, scope: ^Scope, memory: Chunk, value: Value, assertion: ^Assertion) -> bool {
+	if !is_elements(memory.type) {
+		return false
+	}
+	path := assertion.values[0]
+	assume_nil_is_empty(v, value, path.types[len(path.steps)])
+	if !decide(v, is_null(v, memory.pointer), fmt.tprintf("%s == nil", path_text(path))) {
+		return false
+	}
+	nothing := memory
+	nothing.value = make_value(v, memory.type, is_zero = true)
+	append(&scope.owned, nothing) // `each` can mention its elements
+	return true
+}
+
 // Adds what the assertion says to the state.
 produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool) {
 	switch assertion.kind {
@@ -2043,6 +2059,8 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 				append(&scope.owned, block) // `each` can mention its elements
 				return true
 			}
+		} else if owns_nothing(v, scope, block, value, assertion) {
+			return true
 		} else {
 			assume(v, make_not(v.solver, is_empty(v, value)))
 		}
@@ -2170,6 +2188,8 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 				append(&scope.owned, wanted)
 				return true
 			}
+		} else if owns_nothing(v, scope, wanted, value, assertion) {
+			return true
 		}
 		index := find_block(v, wanted.pointer, wanted.type)
 		if index < 0 {

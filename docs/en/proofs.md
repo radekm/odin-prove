@@ -14,9 +14,10 @@ proc list_destroy:
 
 ## Assertions
 
-- `owns p from a`: `p` isn't `nil`, was allocated from `a` and nobody else owns it. It can be freed with `free(p, a)`.
-  A string or a slice is freed by `delete(p, a)`. It isn't empty and it's the whole block, not a
-  [part](#slices-and-strings) of it. It's a bit different for [dynamic arrays](#dynamic-arrays).
+- `owns p from a`: `p` was allocated from `a` and nobody else owns it. For a pointer it means "I have the memory": `p` isn't `nil`
+  and it can be freed with `free(p, a)`. For [slices, strings](#slices-and-strings) and [dynamic arrays](#dynamic-arrays) it means
+  "I have the whole block, if there is any": `p` can be `nil` and it can be freed with `delete`. When it can't be `nil`, write
+  `p != nil and owns p from a`.
 - `owns p`: the same from an unknown allocator, so `p` can't be freed. It can also be the address of a
   [local variable](#addresses-of-variables) or of a [field](#addresses-of-fields).
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
@@ -138,7 +139,7 @@ create :: proc(a: Allocator) -> (n: ^Node, ok: bool) {
 ```
 proc base:
     ensures !new ==> return via path
-    ensures new ==> return == nil or owns return from a
+    ensures new ==> owns return from a
 
 proc create:
     ensures ok ==> owns n from a
@@ -278,7 +279,7 @@ build :: proc(scratch: Allocator) -> string {
 ```
 proc build:
     borrows arena(scratch)
-    ensures return == nil or owns return from context.allocator
+    ensures owns return from context.allocator
 ```
 
 So `build(context.temp_allocator)` is fine and `build(context.allocator)` is an error. When there is nothing else to say
@@ -318,7 +319,7 @@ with_slash :: proc(path: string, a: Allocator) -> string {
 ```
 proc with_slash:
     borrows arena(context.temp_allocator)
-    ensures return == nil or owns return from a
+    ensures owns return from a
 ```
 
 At the end of the block the guard frees everything which was allocated from `context.temp_allocator` since the guard. The
@@ -804,7 +805,7 @@ use :: proc(a: Allocator) {
 
 ```
 proc create:
-    ensures return == nil or owns return from a
+    ensures owns return from a
 
 proc sort:
 
@@ -819,7 +820,8 @@ for strings, which are returned for example by `strings.clone`.
 - When a part or an address of an element is stored to memory which is `in a`, the whole slice must be `in a`. If it's owned,
   it's moved there.
 - An empty part doesn't have to be `nil`: `delete(xs[:0], a)` would free the whole block. When a result should be passed to
-  `delete`, the contract must therefore say `return == nil or owns return from a`, `return == ""` isn't enough.
+  `delete`, the contract must therefore say `owns return from a`. An empty part doesn't satisfy it, `nil` does, because there is
+  nothing to free.
 - After `xs[i]` the verifier assumes that `i` is in bounds, because the program would end otherwise. An index which is always
   out of bounds is an error.
 - `xs[i:j]` doesn't read memory, so `xs` doesn't have to be live there.
@@ -917,9 +919,9 @@ count_empty :: proc(s: string, a: Allocator) -> int {
 
 ```
 proc split_words:
-    ensures return == nil or (owns return from a and each x in return: x via s)
+    ensures owns return from a and each x in return: x via s
     loop 1:
-        invariant words == nil or (owns words from a and each x in words: x via s)
+        invariant owns words from a and each x in words: x via s
 
 proc count_empty:
     loop 1:
@@ -1046,7 +1048,7 @@ proc total:
 ```
 
 `owns xs from a` means that `xs` uses the allocator `a` and nobody else owns its whole block. It allows the array to grow and
-to be freed by `delete(xs)`. Unlike a slice, the array can be empty, even without any block, so `xs == nil or` isn't needed.
+to be freed by `delete(xs)`. The array can be empty, even without any block.
 For `xs: ^[dynamic]int`, `owns xs` is ownership of the variable and `owns xs^` is ownership of the elements, `append` needs both.
 
 `owns xs` without `from` says the same, only the allocator isn't known. The array remembers it itself, so it can grow and be
@@ -1136,7 +1138,7 @@ join_numbers :: proc(xs: []int, a: Allocator) -> string {
 
 ```
 proc join_numbers:
-    ensures return == nil or owns return from a
+    ensures owns return from a
     loop 1:
         invariant owns b.buf
 ```

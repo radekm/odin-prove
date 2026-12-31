@@ -267,17 +267,6 @@ empty_copy :: proc(a: Allocator) -> int {
 	return xs[0]
 }
 
-need_slice :: proc(xs: []int, a: Allocator) {
-}
-
-// Memory of an array which may be `nil` says nothing about slices.
-nil_slice :: proc(a: Allocator) {
-	xs := make([dynamic]int, 0, 3, a)
-	if xs == nil {
-		need_slice(nil, a) // ERROR: `need_slice` requires `owns xs from a`
-	}
-}
-
 need_two :: proc(xs, ys: [dynamic]int) {
 }
 

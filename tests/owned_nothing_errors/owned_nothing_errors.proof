@@ -1,0 +1,38 @@
+proc destroy:
+    requires owns xs from a
+
+proc destroy_both:
+    requires owns xs from a and owns ys from a
+
+proc bad_empty_part:
+    requires owns xs from a
+
+proc bad_empty_result:
+    ensures owns return from a
+
+proc bad_part:
+    ensures owns return from a
+
+proc bad_twice:
+
+proc bad_after:
+    requires owns xs from a
+
+proc not_nil:
+    requires xs != nil and owns xs from a
+
+proc bad_nil:
+
+proc bad_nil_path:
+    requires owns xs from a and owns p from a
+
+proc make_slice:
+    ensures owns return from a
+
+proc bad_nil_result:
+    requires owns p from a
+
+proc destroy_pointer:
+    requires owns p from a
+
+proc bad_pointer:

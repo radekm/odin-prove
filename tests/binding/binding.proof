@@ -20,6 +20,9 @@ predicate ambiguous(n: ^Node, a: Allocator):
 predicate live_node(n: ^Other):
     n == nil or live n // ERROR: `live` can't be used in predicates
 
+predicate texts(s: string, a: Allocator):
+    owns s from a and texts(s, a) // ERROR: `owns` must precede the use of predicate `texts`
+
 predicate unknown_type(n: Missing): // ERROR: type `Missing` of parameter `n` isn't known
     n == nil
 

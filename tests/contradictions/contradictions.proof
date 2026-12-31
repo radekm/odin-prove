@@ -34,7 +34,7 @@ proc same_arenas:
     requires arena(a) and arena(b) and arena(a) // ERROR: requirements of `same_arenas` contradict each other
 
 proc owned_empty_string:
-    requires s == "" and owns s from a // ERROR: requirements of `owned_empty_string` contradict each other
+    requires s != nil and s == "" and owns s from a // ERROR: requirements of `owned_empty_string` contradict each other
 
 proc both_empty:
     requires list(p, a) and list(q, a) and p == q

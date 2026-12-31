@@ -104,11 +104,6 @@ proc look:
 
 proc empty_copy:
 
-proc need_slice:
-    requires owns xs from a
-
-proc nil_slice:
-
 proc need_two:
     requires owns xs and owns ys
 

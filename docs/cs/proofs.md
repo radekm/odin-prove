@@ -14,9 +14,9 @@ proc list_destroy:
 
 ## Tvrzení
 
-- `owns p from a`: `p` není `nil`, vznikl v `a` a nikdo jiný ho nevlastní. Jde uvolnit pomocí `free(p, a)`, řetězec
-  nebo řez pomocí `delete(p, a)`. Řetězec ani řez není prázdný a je to celý blok, ne jeho [část](#řezy-a-řetězce).
-  Pro [dynamická pole](#dynamická-pole) to znamená něco trochu jiného.
+- `owns p from a`: `p` vznikl v `a` a nikdo jiný ho nevlastní. U ukazatele to znamená „mám tu paměť“: `p` není `nil` a jde uvolnit
+  pomocí `free(p, a)`. U [řezů, řetězců](#řezy-a-řetězce) a [dynamických polí](#dynamická-pole) to znamená „mám celý blok, pokud
+  nějaký je“: `p` smí být `nil` a jde uvolnit pomocí `delete`. Když `nil` být nesmí, píše se `p != nil and owns p from a`.
 - `owns p`: totéž, ale není znám alokátor, takže `p` nejde uvolnit. Může to být i adresa
   [lokální proměnné](#adresy-proměnných) nebo [pole struktury](#adresy-polí).
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
@@ -134,7 +134,7 @@ create :: proc(a: Allocator) -> (n: ^Node, ok: bool) {
 ```
 proc base:
     ensures !new ==> return via path
-    ensures new ==> return == nil or owns return from a
+    ensures new ==> owns return from a
 
 proc create:
     ensures ok ==> owns n from a
@@ -272,7 +272,7 @@ build :: proc(scratch: Allocator) -> string {
 ```
 proc build:
     borrows arena(scratch)
-    ensures return == nil or owns return from context.allocator
+    ensures owns return from context.allocator
 ```
 
 `build(context.temp_allocator)` je tedy v pořádku a `build(context.allocator)` je chyba. Když o `context.allocator` není co
@@ -312,7 +312,7 @@ with_slash :: proc(path: string, a: Allocator) -> string {
 ```
 proc with_slash:
     borrows arena(context.temp_allocator)
-    ensures return == nil or owns return from a
+    ensures owns return from a
 ```
 
 Stráž na konci bloku uvolní vše, co se od ní alokovalo z `context.temp_allocator`. Ověřovač ji bere jako
@@ -792,7 +792,7 @@ use :: proc(a: Allocator) {
 
 ```
 proc create:
-    ensures return == nil or owns return from a
+    ensures owns return from a
 
 proc sort:
 
@@ -806,7 +806,7 @@ vrátí například `strings.clone`.
   a když je `xs` `in a` nebo živý parametr, jsou i ony. Nejde je uvolnit ani předat přes `owns`.
 - Když se část nebo adresa prvku uloží do paměti, která je `in a`, musí být `in a` celý řez. Pokud je vlastněný, převede se.
 - Prázdná část nemusí být `nil`: `delete(xs[:0], a)` by uvolnil celý blok. Kontrakt procedury, jejíž výsledek má jít předat
-  `delete`, proto musí říkat `return == nil or owns return from a`, `return == ""` nestačí.
+  `delete`, proto musí říkat `owns return from a`. Prázdná část ho nesplňuje, `nil` ano, protože není co uvolnit.
 - Za `xs[i]` ověřovač předpokládá, že `i` je v mezích, protože program by jinak skončil. Index, který je mimo meze vždy, je
   chyba.
 - `xs[i:j]` paměť nečte, takže `xs` tam živý být nemusí.
@@ -902,9 +902,9 @@ count_empty :: proc(s: string, a: Allocator) -> int {
 
 ```
 proc split_words:
-    ensures return == nil or (owns return from a and each x in return: x via s)
+    ensures owns return from a and each x in return: x via s
     loop 1:
-        invariant words == nil or (owns words from a and each x in words: x via s)
+        invariant owns words from a and each x in words: x via s
 
 proc count_empty:
     loop 1:
@@ -1027,8 +1027,8 @@ proc total:
 ```
 
 `owns xs from a` znamená, že `xs` používá alokátor `a` a celý jeho blok nevlastní nikdo jiný. Dovoluje pole zvětšit i uvolnit
-pomocí `delete(xs)`. Na rozdíl od řezu smí být pole prázdné, i bez jakéhokoliv bloku, takže `xs == nil or` není potřeba. Pro
-`xs: ^[dynamic]int` je `owns xs` vlastnictví proměnné a `owns xs^` vlastnictví prvků, `append` potřebuje obojí.
+pomocí `delete(xs)`. Pole smí být prázdné, i bez jakéhokoliv bloku. Pro `xs: ^[dynamic]int` je `owns xs` vlastnictví proměnné a
+`owns xs^` vlastnictví prvků, `append` potřebuje obojí.
 
 `owns xs` bez `from` říká totéž, jen není znám alokátor. Protože si ho pole pamatuje samo, jde zvětšit i uvolnit, ale po
 `free_all` kterékoliv arény se ztratí.
@@ -1116,7 +1116,7 @@ join_numbers :: proc(xs: []int, a: Allocator) -> string {
 
 ```
 proc join_numbers:
-    ensures return == nil or owns return from a
+    ensures owns return from a
     loop 1:
         invariant owns b.buf
 ```

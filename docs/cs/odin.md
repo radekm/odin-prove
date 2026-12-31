@@ -70,6 +70,8 @@ Co z toho plyne pro důkazy, je v částech [Cykly](proofs.md#cykly) a [Dynamick
   po `append` odmítne vždy.
 - `append(&xs, x)` může starý blok uvolnit, takže ukazatele do něj a kopie `xs` pak nejde použít. `xs = ys` neuvolní nic: ukazatele
   do starého bloku platí dál a uvolnit ho musí program sám přes jinou kopii. `xs` a `ys` potom sdílejí jeden blok.
+- Když `make([dynamic]T, 10, a)` selže, vrátí prázdné pole s alokátorem `a`. `strings.builder_make(10, a)` ale vrátí
+  builder bez alokátoru, takže se do něj dál zapisuje bez chyby, jen z `context.allocator`.
 - `append(p, x)` pro `p == nil` neudělá nic a program pokračuje.
 - `pop` na prázdném poli hlídá jen `assert`, takže s `-disable-assert` čte mimo pole.
 

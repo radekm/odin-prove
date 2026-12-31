@@ -906,6 +906,41 @@ Když procedura dostane `owns xs from context.allocator`, neví, jestli pole alo
 změní, je `append` chyba, protože by mohl alokovat z nového. V predikátu znamená `context.allocator` ten, který platil, když
 predikát vznikl.
 
+### `strings.Builder`
+
+```
+join_numbers :: proc(xs: []int, a: Allocator) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for x, i in xs {
+		if i > 0 {
+			strings.write_string(&b, ", ")
+		}
+		strings.write_int(&b, x)
+	}
+	return strings.clone(strings.to_string(b), a)
+}
+```
+
+```
+proc join_numbers:
+    ensures return == nil or owns return from a
+    loop 1:
+        invariant owns b.buf
+```
+
+`strings.Builder` je struktura s dynamickým polem `buf`, takže pro ni platí totéž. Procedury `strings.write_*` mají kontrakt
+`borrows owns b and owns b.buf` a stejný potřebuje i každá vlastní, která builder dostane a zapisuje do něj.
+
+- Výsledek `strings.to_string(b)` je vypůjčený z `b.buf`: po dalším zápisu, `strings.builder_reset` nebo
+  `strings.builder_destroy` ho použít nejde. `strings.write_string(&b, strings.to_string(b))` se proto odmítne také.
+- Kontrakty `strings.write_*` neříkají, že alokátor zůstal stejný. Po zápisu proto platí jen `owns b.buf` bez `from` a
+  builder se ztratí po `free_all` kterékoliv arény.
+- `strings.to_string(b)` zatím nejde vrátit jako `in a`, výsledek je potřeba zkopírovat jako v příkladu. Když se do
+  builderu zapisuje jen přes `append(&b.buf, ...)`, alokátor se zná a `return string(b.buf[:])` s `ensures return in a`
+  projde.
+- `strings.builder_make(10, a)` může selhat a vrátit builder bez alokátoru. `owns b.buf from a` proto platí, jen když se
+  zkontrolovala chyba. `strings.builder_make(a)` nealokuje nic, takže selhat nemůže.
+
 ## Globální proměnné
 
 Globální proměnnou může změnit kterákoliv procedura, takže si ověřovač její hodnotu nepamatuje. Kontrolovat je potřeba

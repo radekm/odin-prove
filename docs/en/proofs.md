@@ -924,6 +924,41 @@ A procedure which gets `owns xs from context.allocator` doesn't know whether the
 `context.allocator`, `append` is an error, because it could allocate from the new one. In a predicate `context.allocator` means
 the one from the time when the predicate was created.
 
+### `strings.Builder`
+
+```
+join_numbers :: proc(xs: []int, a: Allocator) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	for x, i in xs {
+		if i > 0 {
+			strings.write_string(&b, ", ")
+		}
+		strings.write_int(&b, x)
+	}
+	return strings.clone(strings.to_string(b), a)
+}
+```
+
+```
+proc join_numbers:
+    ensures return == nil or owns return from a
+    loop 1:
+        invariant owns b.buf
+```
+
+`strings.Builder` is a struct with a dynamic array `buf`, so the same rules hold for it. Procedures `strings.write_*` have the
+contract `borrows owns b and owns b.buf`. Your procedures which get a builder and write to it need the same one.
+
+- The result of `strings.to_string(b)` is borrowed from `b.buf`: it can't be used after another write,
+  `strings.builder_reset` or `strings.builder_destroy`. So `strings.write_string(&b, strings.to_string(b))` is refused too.
+- Contracts of `strings.write_*` don't say that the allocator stayed the same. So only `owns b.buf` without `from` holds
+  after a write and the builder is lost after `free_all` of any arena.
+- `strings.to_string(b)` can't be returned as `in a` yet, the result must be copied as in the example. When only
+  `append(&b.buf, ...)` writes to the builder, the allocator is known and `return string(b.buf[:])` with
+  `ensures return in a` passes.
+- `strings.builder_make(10, a)` can fail and return a builder without an allocator. So `owns b.buf from a` holds only when the
+  error was checked. `strings.builder_make(a)` allocates nothing, so it can't fail.
+
 ## Global variables
 
 Any procedure can change a global variable, so the verifier doesn't remember its value. Checks should use a local copy:

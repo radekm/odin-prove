@@ -32,12 +32,12 @@ proc gmatch:
     borrows owns haystack and live haystack^
     ensures live res from haystack^
 
-// A growing builder frees memory which its copies still use, no contract can describe that yet. This one refuses all useful
-// calls.
-trusted proc gsub_builder:
-    requires builder == nil
+proc gsub_builder:
+    borrows owns builder and owns builder.buf
+    loop 1:
+        invariant owns builder and owns builder.buf and live haystack from haystack
 
-// Uses `strings.Builder`.
+// Uses the result of `gsub_builder`, whose contract can't say that it's a part of `builder.buf`.
 trusted proc gsub_allocator:
     ensures return == nil or owns return from allocator
 
@@ -48,11 +48,12 @@ proc gfind:
     borrows owns haystack and live haystack^
     ensures live res from haystack^
 
-// See `gsub_builder`.
-trusted proc pattern_case_insensitive_builder:
-    requires builder == nil
+proc pattern_case_insensitive_builder:
+    borrows owns builder and owns builder.buf
+    loop 1:
+        invariant owns builder and owns builder.buf and live p from pattern
 
-// Uses `strings.Builder`.
+// See `gsub_allocator`.
 trusted proc pattern_case_insensitive_allocator:
     ensures return == nil or owns return from allocator
 

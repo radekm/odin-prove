@@ -1,0 +1,27 @@
+proc numbers:
+    ensures return == nil or owns return from a
+    loop 1:
+        invariant owns b.buf
+
+proc all_writes:
+
+proc zero_value:
+
+proc make_checked:
+    ensures err != nil or owns b.buf from a
+
+proc use_checked:
+
+proc make_unchecked:
+
+proc initialize:
+
+proc add_line:
+    borrows owns r and owns r.text.buf
+
+proc use_report:
+    loop 1:
+        invariant owns r.text.buf
+
+proc text_in_arena:
+    ensures return in a

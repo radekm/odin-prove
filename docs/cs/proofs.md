@@ -34,8 +34,8 @@ proc list_destroy:
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání nebo `bool`, viz [níže](#or).
-- `==`, `!=`: ukazatel, řez, dynamické pole nebo řetězec s `nil`, dva ukazatele stejného typu, nebo řetězec s `""`. Prázdný řez nebo
-  řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
+- `==`, `!=`: ukazatel, řez, dynamické pole, řetězec nebo výčet s `nil`, dva ukazatele stejného typu, nebo řetězec s
+  `""`. Prázdný řez nebo řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
 - `x`, `!x`: `x` typu `bool` je `true`, nebo `false`.
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
   tomu použití předcházet `owns`. Alokátory v predikátu musí být jeho parametry.
@@ -96,6 +96,24 @@ proc create:
 `!new or B` se čte „když platí `new`, platí `B`“. Po `base(path)` volající ví, že výsledek je část `path`, po
 `base(path, true, a)` může výsledek uvolnit. Po `n, ok := create(a)` může `n` uvolnit jen tam, kde zkontroloval `ok`. V cyklu,
 který `n` uvolňuje, může být invariant `is_freed or owns n from a`.
+
+Stejně jde použít chybu nebo jiný výčet, `nil` je jeho nulová hodnota, tedy žádná chyba:
+
+```
+create :: proc(a: Allocator) -> (n: ^Node, err: runtime.Allocator_Error) {
+	n = new(Node, a) or_return
+	n.value = 1
+	return
+}
+```
+
+```
+proc create:
+    ensures err != nil or owns n from a
+```
+
+Ostatní hodnoty výčtu tvrzení rozlišit neumí. Program je porovnávat smí: po `err == .None` se ví totéž co po
+`err == nil`.
 
 ## Arény
 

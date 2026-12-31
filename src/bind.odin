@@ -316,7 +316,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 
 	case .Equal, .Not_Equal:
 		a, b := path_kind(p, values[0]), path_kind(p, values[1])
-		CAN_BE_NIL :: bit_set[Type_Kind]{.Pointer, .Slice, .Dynamic, .String}
+		CAN_BE_NIL :: bit_set[Type_Kind]{.Pointer, .Slice, .Dynamic, .String, .Enum}
 		is_nil_comparison := a == .Nil && b in CAN_BE_NIL || b == .Nil && a in CAN_BE_NIL
 		is_pointer_comparison := a == .Pointer && b == .Pointer &&
 		                         is_same_type(p, path_type(values[0]), path_type(values[1]))
@@ -324,8 +324,8 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		                       (values[0].root == .Empty_String || values[1].root == .Empty_String)
 		if !is_nil_comparison && !is_pointer_comparison && !is_empty_comparison {
 			report(p, .Error, assertion.pos,
-			       "only pointers, slices and strings with `nil`, pointers of the same type and strings with `\"\"` can be compared, " +
-			       "found types `%s` and `%s`", path_type(values[0]), path_type(values[1]))
+			       "only pointers, slices, strings and enumerations with `nil`, pointers of the same type and strings with " +
+			       "`\"\"` can be compared, found types `%s` and `%s`", path_type(values[0]), path_type(values[1]))
 			return
 		}
 

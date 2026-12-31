@@ -94,3 +94,11 @@ foreign {
 
 arrays :: proc(large: ^[4]int, small: ^[2]int, both: [2]^[2]int) {
 }
+
+Color :: enum {
+	Red,
+	Green,
+}
+
+enumerations :: proc(x, y: Color, i: int) {
+}

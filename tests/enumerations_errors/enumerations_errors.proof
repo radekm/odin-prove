@@ -1,0 +1,17 @@
+proc create:
+    ensures status != nil or owns n from a
+
+proc not_checked:
+
+proc checked_wrongly:
+
+proc wrong_status:
+    ensures status != nil or owns n from a
+
+proc must_be_done:
+    requires status == nil
+
+proc call:
+
+proc contradiction:
+    requires status == nil and status != nil // ERROR: requirements of `contradiction` contradict each other

@@ -205,9 +205,9 @@ list whose nodes are fields of other structures. 15 of its 22 procedures are pro
 - `remove_by_proc` and `remove_by_proc_contextless` call a pointer to a procedure. It mustn't free the node, because the list reads
   it after the call.
 
-The contracts are long, 153 lines for 280 lines of code. They list the nodes which each procedure uses and with
-[`old`](proofs.md#values-from-before-the-call) also what has changed and what has stayed the same. Thanks to that callers can use
-the list with nodes in local variables too.
+The contracts are long, 146 lines for 280 lines of code. They list the nodes which each procedure uses and with
+[`old`](proofs.md#values-from-before-the-call) and [`unchanged`](proofs.md#unchanged-memory) also what has changed and what has
+stayed the same. Thanks to that callers can use the list with nodes in local variables too.
 
 ## Supported code
 

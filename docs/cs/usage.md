@@ -200,9 +200,9 @@ seznam, jehož uzly jsou pole jiných struktur. Dokázaných je 15 z jeho 22 pro
 - `remove_by_proc` a `remove_by_proc_contextless` volají ukazatel na proceduru. Ta nesmí uzel uvolnit, protože ho seznam po volání
   čte.
 
-Kontrakty jsou dlouhé, 153 řádků na 280 řádků kódu. Vyjmenovávají uzly, se kterými každá procedura pracuje, a pomocí
-[`old`](proofs.md#hodnoty-před-voláním) i to, co se změnilo a co zůstalo. Volající díky tomu může mít uzly i v lokálních
-proměnných.
+Kontrakty jsou dlouhé, 146 řádků na 280 řádků kódu. Vyjmenovávají uzly, se kterými každá procedura pracuje, a pomocí
+[`old`](proofs.md#hodnoty-před-voláním) a [`unchanged`](proofs.md#nezměněná-paměť) i to, co se změnilo a co zůstalo. Volající
+díky tomu může mít uzly i v lokálních proměnných.
 
 ## Podporovaný kód
 

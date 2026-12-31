@@ -9,9 +9,9 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy` and `bool` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
-# `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators`, `copies` and
-# `booleans`
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool` and `each` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
+# `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators`, `copies`,
+# `booleans` and `elements`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -143,7 +143,7 @@ M={
 'arraylow':('verify','		above := compare(v, .Gt_Eq, number, low_value','		above := compare(v, .Gt, number, low_value'),
 'arrayreference':('verify','			return entity if !slice.contains(v.procedure.references[:], entity) else -1\n','			return entity\n'),
 'arrayroot':('verify','		case ^ast.Index_Expr:\n			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); kind != .Array {','		case ^ast.Index_Expr:\n			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); true || kind != .Array {'),
-'arrayread':('verify','	if is_element && !is_plain(v.p, type) {\n','	if is_element && !is_plain(v.p, type) && len(values) > 0 {\n		return values[len(values) - 1]\n	}\n	if is_element && !is_plain(v.p, type) {\n'),
+'arrayread':('verify','	if is_element {\n		share(','	if is_element && !is_plain(v.p, type) && len(values) > 0 {\n		return values[len(values) - 1]\n	}\n	if is_element {\n		share('),
 'arrayfree':('heap',"			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				continue\n			}\n","			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				return find_block(v, address.base, address.struct_type, can_split)\n			}\n"),
 'arrayoutside':('verify','			check_index(v, e, make_integer(v.solver, array_length(array))) or_return\n			place.fields','			check_index(v, e, make_integer(v.solver, array_length(array) + 9)) or_return\n			place.fields'),
 'arraysizes':('types','		return a_definition[:a_end] == b_definition[:b_end] &&\n','		return b_end > 0 &&\n'),
@@ -220,6 +220,16 @@ M={
 'boolproved':('heap','	case .Equal, .Not_Equal, .True, .False:\n		if !proves(','	case .True, .False:\n	case .Equal, .Not_Equal:\n		if !proves('),
 'boolskipped':('heap','				return true\n			}\n		}\n		return consume(v, scope, assertion.parts[last])\n','				return true\n			}\n			if part.kind == .True || part.kind == .False {\n				return true\n			}\n		}\n		return consume(v, scope, assertion.parts[last])\n'),
 'boolkeeps':('heap','		if assertion.kind != .Equal {\n','		if assertion.kind == .True || assertion.kind == .False {\n			return true\n		}\n		if assertion.kind != .Equal {\n'),
+'eachfirst':('heap','		for element in eval_elements(v, scope, assertion) or_return {\n			scope.element = element\n			consume(','		elements := eval_elements(v, scope, assertion) or_return\n		for element in elements[:min(1, len(elements))] {\n			scope.element = element\n			consume('),
+'eachlast':('heap','		for element in eval_elements(v, scope, assertion) or_return {\n			scope.element = element\n			consume(','		elements := eval_elements(v, scope, assertion) or_return\n		for element in elements[max(1, len(elements)) - 1:] {\n			scope.element = element\n			consume('),
+'eachowned':('heap','			if is_candidate && proves(v, make_equal(v.solver, owned.pointer, pointer)) {\n','			if is_candidate {\n'),
+'eachoutside':('bind','			if values[0].root != .Element {\n','			if false {\n'),
+'eachpointer':('bind','				if pointed_type(p, type) != "" {\n					report(p, .Error, values[0].pos, "`%s` can\'t','				if false {\n					report(p, .Error, values[0].pos, "`%s` can\'t'),
+'eachsource':('bind','			visible.each = nil // all elements are in the same memory\n',''),
+'eachmention':('heap','if path.root == .Element && len(path.steps) == 0 else','if path.root == .Element else'),
+'eachregion':('heap','		append(&steps, "[_]")\n','		clear(&steps)\n'),
+'eachfield':('verify','inner[j] = value.fields[i] if i < len(value.fields) else','inner[j] = values[0].fields[i] if i < len(value.fields) else'),
+'eachunknown':('verify','		if region, is_known := shared_region(v, values, type); is_known {\n','		if region, is_known := shared_region(v, values, type); is_known || type == "string" {\n'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -235,7 +245,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

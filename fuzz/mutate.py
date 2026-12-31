@@ -9,9 +9,10 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept` and `name` use the
-# modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`, `context`,
-# `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans` and `live`
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name` and `back`
+# use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
+# `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`
+# and `returned`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -285,6 +286,13 @@ M={
 'keptsource':('heap','					can_move &&= is_part_of(v, other, allocator)\n','					_ = other\n'),
 'keptblock':('heap','					can_move &&= is_movable\n','					_ = is_movable\n'),
 'keptmoved':('heap','				for id in reach.chunks if can_move else nil {\n','				for id in reach.chunks[:min(1, len(reach.chunks))] if can_move else nil {\n'),
+'backproved':('verify','		if is_part_of(v, region_of(v, reach), regions[i]) {\n','		if _ = is_part_of(v, region_of(v, reach), regions[i]); true {\n'),
+'backlost':('verify','	for lost in v.lost[first_lost:] {\n		if lost.kind != .Shared {\n			append(&v.chunks','	for lost in v.lost[min(0, first_lost):] {\n		if lost.kind != .Shared {\n			append(&v.chunks'),
+'backblock':('heap','		append(&scope.owned, block)\n		describe_memory(v, scope, assertion, {v.last_id}) or_return\n','		append(&scope.owned, block)\n		describe_memory(v, scope, assertion) or_return\n'),
+'backpredicate':('heap','		add_chunk(v, chunk)\n		describe_memory(v, scope, assertion, {v.last_id}) or_return\n','		add_chunk(v, chunk)\n		describe_memory(v, scope, assertion) or_return\n'),
+'backplace':('heap','	for i in assertion.returned.places {\n		reach = join_reach(reach, v.loans[scope.loan + i].reach if','	for i in assertion.returned.places {\n		reach = join_reach(reach, Reach{} if'),
+'backshared':('heap','			trace_chunk(v, "+", shared)\n		}\n		describe_memory(v, scope, assertion) or_return\n','			trace_chunk(v, "+", shared)\n		}\n'),
+'backeach':('heap','		describe_memory(v, scope, assertion.parts[0]) or_return\n		for element in eval_elements(v, scope, assertion) or_return {\n			scope.element = element\n			produce(','		for element in eval_elements(v, scope, assertion) or_return {\n			scope.element = element\n			produce('),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -300,7 +308,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

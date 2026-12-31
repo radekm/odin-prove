@@ -1,5 +1,5 @@
 proc clone_bytes:
-    ensures return == nil or owns return from a
+    ensures owns return from a
 
 proc to_string:
     ensures return via bytes
@@ -25,7 +25,7 @@ proc pointers_in_arena:
 proc names:
 
 proc evaluated_before:
-    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+    borrows owns buffer and owns buffer.bytes from a
 
 proc lose:
-    borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)
+    borrows owns buffer and owns buffer.bytes from a

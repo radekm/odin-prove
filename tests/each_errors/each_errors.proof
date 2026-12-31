@@ -35,14 +35,14 @@ proc freed_in_loop:
 proc borrowed_from_slice:
 
 proc other_source:
-    ensures return == nil or (owns return from a and each x in return: x via s)
+    ensures owns return from a and each x in return: x via s
 
 proc owned_element:
-    ensures return == nil or (owns return from a and each x in return: x via s)
+    ensures owns return from a and each x in return: x via s
 
 proc stored_in_loop:
     loop 1:
-        invariant parts == nil or (owns parts from a and each x in parts: x via s)
+        invariant owns parts from a and each x in parts: x via s
 
 proc unknown_before_loop:
     requires owns xs
@@ -74,7 +74,7 @@ proc moved_element:
     requires n == nil or (owns n from a and n.next == nil and n.name == "")
 
 proc keep_nodes:
-    borrows nodes == nil or (owns nodes from b and each n in nodes: n in a)
+    borrows owns nodes from b and each n in nodes: n in a
 
 proc other_field:
     borrows owns nodes and each n in nodes: live n.name

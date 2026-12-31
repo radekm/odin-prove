@@ -1,6 +1,6 @@
 proc double:
     borrows arena(context.temp_allocator)
-    ensures return == nil or owns return from a
+    ensures owns return from a
 
 proc sum_lengths:
     borrows arena(context.temp_allocator)

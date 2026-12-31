@@ -37,7 +37,7 @@ proc use_work:
 
 proc build:
     borrows arena(scratch)
-    ensures return == nil or owns return from context.allocator
+    ensures owns return from context.allocator
 
 proc use_build:
     borrows arena(context.temp_allocator)
@@ -61,6 +61,6 @@ proc change_in_loop:
         invariant first == nil or owns first from context.allocator
 
 proc changed_copy:
-    ensures return == nil or owns return from allocator
+    ensures owns return from allocator
 
 proc main:

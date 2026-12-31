@@ -85,7 +85,7 @@ other_source :: proc(s, other: string, a: Allocator) -> []string {
 	if len(parts) > 0 {
 		parts[0] = other
 	}
-	return parts // ERROR: `other_source` ensures `return == nil or (owns return from a and each x in return: x via s)`
+	return parts // ERROR: `other_source` ensures `owns return from a and each x in return: x via s`
 }
 
 owned_element :: proc(s: string, a: Allocator) -> []string {

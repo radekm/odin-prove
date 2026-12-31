@@ -39,7 +39,7 @@ proc gsub_builder:
         invariant owns builder and owns builder.buf and haystack via param(haystack)
 
 proc gsub_allocator:
-    ensures return == nil or owns return from allocator
+    ensures owns return from allocator
 
 // Calls a pointer to a procedure.
 trusted proc gsub_with:
@@ -55,7 +55,7 @@ proc pattern_case_insensitive_builder:
         invariant owns builder and owns builder.buf and p via pattern
 
 proc pattern_case_insensitive_allocator:
-    ensures return == nil or owns return from allocator
+    ensures owns return from allocator
 
 proc matcher_init:
     ensures res.haystack via haystack and res.iter via haystack and res.pattern via pattern

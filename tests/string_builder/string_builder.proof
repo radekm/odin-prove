@@ -1,5 +1,5 @@
 proc numbers:
-    ensures return == nil or owns return from a
+    ensures owns return from a
     loop 1:
         invariant owns b.buf
 

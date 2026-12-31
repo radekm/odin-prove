@@ -2,7 +2,7 @@ predicate list(n: ^Node, a: Allocator):
     n == nil or (owns n from a and list(n.next, a))
 
 proc copy_name:
-    ensures return == nil or owns return from a
+    ensures owns return from a
 
 proc use_copy:
 

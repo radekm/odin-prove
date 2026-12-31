@@ -111,10 +111,11 @@ use_report :: proc(names: []string) -> int {
 	return len(strings.to_string(r.text))
 }
 
-// Contracts of `strings.write_*` don't say that the allocator stays the same, `append` keeps it.
 text_in_arena :: proc(name: string, a: Allocator) -> string {
 	b := strings.builder_make(a)
-	append(&b.buf, name)
-	append(&b.buf, '!')
-	return string(b.buf[:])
+	strings.write_string(&b, name)
+	for i in 0 ..< 3 {
+		strings.write_int(&b, i)
+	}
+	return strings.to_string(b)
 }

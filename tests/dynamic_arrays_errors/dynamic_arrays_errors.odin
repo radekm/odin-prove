@@ -149,9 +149,12 @@ zero_value_from_other :: proc(a: Allocator) -> [dynamic]int {
 	return {} // ERROR: isn't proved that `return` uses allocator `a`
 }
 
+forget :: proc(xs: ^[dynamic]int) {
+}
+
 forgotten_allocator :: proc(a: Allocator) -> (xs: [dynamic]int) {
 	xs = make([dynamic]int, a)
-	push(&xs, 1)
+	forget(&xs)
 	return // ERROR: isn't proved that `xs` uses allocator `a`
 }
 

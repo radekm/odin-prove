@@ -406,6 +406,9 @@ if found != nil {
 }
 ```
 
+When a borrowed pointer must be `in a`, for example in a result or when it's stored to memory which is `in a`, everything from
+which it's borrowed is moved to `a`. All of it must be whole owned memory from `a`, or `in a` already.
+
 In a loop a borrowed pointer can be used without an invariant, unless the invariants own the memory from which it's
 borrowed.
 
@@ -871,8 +874,13 @@ to be freed by `delete(xs)`. Unlike a slice, the array can be empty, even withou
 For `xs: ^[dynamic]int`, `owns xs` is ownership of the variable and `owns xs^` is ownership of the elements, `append` needs both.
 
 `owns xs` without `from` says the same, only the allocator isn't known. The array remembers it itself, so it can grow and be
-freed, but it's lost after `free_all` of any arena, and after `borrows owns xs^` the caller doesn't know that the array is from
-`a`.
+freed, but it's lost after `free_all` of any arena.
+
+In `borrows` and invariants `owns xs` without `from` also promises that the array has the same allocator at the end as at the
+beginning, or `context.allocator` when it had none at the beginning. So `push` from the example doesn't need the parameter `a`,
+`borrows owns xs and owns xs^` would be enough and the caller would still know that the array is from `a`. A procedure which
+replaces the array by one with another allocator must have separate `requires` and `ensures`, a loop needs an invariant with
+`from`. In a predicate `owns xs` without `from` promises nothing about the allocator.
 
 An array which grows can get a new block and free the old one. It depends on its free capacity, which the verifier doesn't
 track. So after each `append`, `reserve` and `resize` nothing which pointed to the old block can be used: neither `&xs[i]`, nor
@@ -962,11 +970,9 @@ contract `borrows owns b and owns b.buf`. Your procedures which get a builder an
 
 - The result of `strings.to_string(b)` is borrowed from `b.buf`: it can't be used after another write,
   `strings.builder_reset` or `strings.builder_destroy`. So `strings.write_string(&b, strings.to_string(b))` is refused too.
-- Contracts of `strings.write_*` don't say that the allocator stayed the same. So only `owns b.buf` without `from` holds
-  after a write and the builder is lost after `free_all` of any arena.
-- `strings.to_string(b)` can't be returned as `in a` yet, the result must be copied as in the example. When only
-  `append(&b.buf, ...)` writes to the builder, the allocator is known and `return string(b.buf[:])` with
-  `ensures return in a` passes.
+- Writes don't change the allocator, so after `b := strings.builder_make(a)` it's `owns b.buf from a` even after writes.
+- The text can be returned without a copy by `return strings.to_string(b)` with `ensures return in a`. It moves the builder to
+  the arena. `ensures owns return from a` doesn't hold, because the text is only a [part](#slices-and-strings) of the block.
 - `strings.builder_make(10, a)` can fail and return a builder without an allocator. So `owns b.buf from a` holds only when the
   error was checked. `strings.builder_make(a)` allocates nothing, so it can't fail.
 

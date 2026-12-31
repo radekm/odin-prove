@@ -1,0 +1,68 @@
+proc push:
+    borrows owns xs and owns xs^
+
+proc change:
+    borrows owns xs and owns xs^
+
+proc push_with_context:
+    borrows owns xs and owns xs^
+
+proc remove_allocator:
+    borrows owns xs and owns xs^
+
+proc change_in_loop:
+    loop 1:
+        invariant owns xs
+
+proc change_known:
+    requires owns xs and owns xs^
+    ensures owns xs and owns xs^ from a
+
+proc use_changed:
+    ensures owns return from a
+
+proc wrong_context:
+    ensures owns xs from a
+
+proc other_context:
+    ensures owns xs from a
+
+proc after_reset:
+    borrows arena(scratch)
+
+proc text:
+    ensures live return from b
+
+proc one_of:
+    ensures live return
+
+proc wrong_arena:
+    ensures return in a
+
+proc borrowed_from_parameter:
+    ensures return in a
+
+proc two_arenas:
+    ensures return in a
+
+proc delete_moved:
+    requires n in a
+
+proc local_variable:
+    requires n in a
+
+proc same:
+    ensures live return from n
+
+proc other_pointers:
+    ensures return in a
+
+proc new_context:
+    borrows owns xs and owns xs^ from context.allocator
+
+proc unknown_empty:
+    requires owns xs and owns xs^ and xs^ == nil
+    ensures owns xs and owns xs^ from context.allocator
+
+proc delete_other_source:
+    requires n in a

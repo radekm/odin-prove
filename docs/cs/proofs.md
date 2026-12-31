@@ -400,6 +400,9 @@ if found != nil {
 }
 ```
 
+Když má být vypůjčený ukazatel `in a`, například ve výsledku nebo při uložení do paměti, která je `in a`, převede se do `a`
+všechno, z čeho je vypůjčený. Musí to být celé vlastněné z `a`, nebo už `in a`.
+
 V cyklu jde vypůjčený ukazatel používat i bez invariantu, pokud invarianty nevlastní paměť, ze které je vypůjčený.
 
 ### Živé hodnoty za vlastněným ukazatelem
@@ -855,7 +858,13 @@ pomocí `delete(xs)`. Na rozdíl od řezu smí být pole prázdné, i bez jakéh
 `xs: ^[dynamic]int` je `owns xs` vlastnictví proměnné a `owns xs^` vlastnictví prvků, `append` potřebuje obojí.
 
 `owns xs` bez `from` říká totéž, jen není znám alokátor. Protože si ho pole pamatuje samo, jde zvětšit i uvolnit, ale po
-`free_all` kterékoliv arény se ztratí a volající po `borrows owns xs^` neví, že pole je z `a`.
+`free_all` kterékoliv arény se ztratí.
+
+V `borrows` a v invariantech `owns xs` bez `from` navíc slibuje, že pole má na konci stejný alokátor jako na začátku, nebo
+`context.allocator`, když na začátku žádný nemělo. `push` z příkladu by proto parametr `a` nepotřebovala, stačilo by
+`borrows owns xs and owns xs^` a volající by dál věděl, že pole je z `a`. Procedura, která pole nahradí jiným s jiným
+alokátorem, musí mít zvlášť `requires` a `ensures`, cyklus invariant s `from`. V predikátu `owns xs` bez `from` o alokátoru
+neslibuje nic.
 
 Pole si při zvětšení může pořídit nový blok a starý uvolnit. Jestli se to stane, záleží na volné kapacitě, a tu ověřovač
 nesleduje. Po každém `append`, `reserve` a `resize` proto nejde použít nic, co ukazovalo do starého bloku: `&xs[i]`, `xs[i:j]`
@@ -944,11 +953,9 @@ proc join_numbers:
 
 - Výsledek `strings.to_string(b)` je vypůjčený z `b.buf`: po dalším zápisu, `strings.builder_reset` nebo
   `strings.builder_destroy` ho použít nejde. `strings.write_string(&b, strings.to_string(b))` se proto odmítne také.
-- Kontrakty `strings.write_*` neříkají, že alokátor zůstal stejný. Po zápisu proto platí jen `owns b.buf` bez `from` a
-  builder se ztratí po `free_all` kterékoliv arény.
-- `strings.to_string(b)` zatím nejde vrátit jako `in a`, výsledek je potřeba zkopírovat jako v příkladu. Když se do
-  builderu zapisuje jen přes `append(&b.buf, ...)`, alokátor se zná a `return string(b.buf[:])` s `ensures return in a`
-  projde.
+- Zápis alokátor nemění, takže po `b := strings.builder_make(a)` platí i po zápisech `owns b.buf from a`.
+- Bez kopie jde text vrátit pomocí `return strings.to_string(b)` a `ensures return in a`. Builder se tím převede do arény.
+  `ensures owns return from a` neplatí, protože text je jen [část](#řezy-a-řetězce) bloku.
 - `strings.builder_make(10, a)` může selhat a vrátit builder bez alokátoru. `owns b.buf from a` proto platí, jen když se
   zkontrolovala chyba. `strings.builder_make(a)` nealokuje nic, takže selhat nemůže.
 

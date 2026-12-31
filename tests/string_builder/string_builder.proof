@@ -25,3 +25,5 @@ proc use_report:
 
 proc text_in_arena:
     ensures return in a
+    loop 1:
+        invariant owns b.buf

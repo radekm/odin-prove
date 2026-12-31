@@ -53,6 +53,10 @@ proc wrong_allocator:
 proc zero_value_from_other:
     ensures owns return from a
 
+proc forget:
+    requires owns xs and owns xs^
+    ensures owns xs and owns xs^
+
 proc forgotten_allocator:
     ensures owns xs from a
 

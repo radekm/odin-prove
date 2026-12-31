@@ -1,0 +1,46 @@
+proc push:
+    borrows owns xs and owns xs^
+
+proc push_many:
+    borrows owns xs and owns xs^
+    loop 1:
+        invariant owns xs and owns xs^
+    loop 2:
+        invariant owns xs and owns xs^
+
+proc numbers:
+    ensures owns return from a
+
+proc with_length:
+    ensures owns return from a
+
+proc zero_value:
+    ensures owns xs from context.allocator
+
+proc maybe_push:
+    borrows xs == nil or (owns xs and owns xs^)
+
+proc use_maybe_push:
+    ensures owns return from a
+
+proc keep_after_reset:
+    borrows arena(scratch)
+    ensures owns return from a
+
+proc text:
+    ensures live return from b
+
+proc return_text:
+    ensures return in a
+
+proc return_part:
+    ensures return in a
+
+proc store_text:
+    requires n in a
+
+proc last:
+    ensures live return from first
+
+proc return_last:
+    ensures return in a

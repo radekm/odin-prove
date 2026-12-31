@@ -125,6 +125,7 @@ State :: struct {
 	lost:       [dynamic]Lost_Chunk, // only for messages
 	given:      [dynamic]Term, // allocators of arenas lost since the last `invalidate`
 	params:     []Value,
+	old:        ^Scope, // of requirements of the procedure, for `old(...)`
 	contexts:   []Value, // current values of `CONTEXT_PARAMS`, never changed in place, `params` have the original ones
 	allocators: [dynamic]Term, // parameters which the caller doesn't reset during the call
 	missing:    [dynamic]Term, // allocators of arenas which were given away and haven't returned
@@ -173,6 +174,7 @@ Scope :: struct {
 	results: []Value,
 	element: Value, // inside `each`
 	owned:   [dynamic]Chunk, // blocks which the assertion has already mentioned, it can't read any other memory
+	old:     ^Scope, // of requirements from the same call, for `old(...)`, which can read only `owned` from there
 	callee:  ^Procedure, // nil when it's an assertion of the verified procedure
 	loan:    int, // the first one of those with `reach` of live arguments of `callee`
 	live:    [dynamic]Live_Argument, // for requirements of `callee`
@@ -265,7 +267,7 @@ find_state :: proc(v: ^Verifier, state: State, contracts: []Contract = nil, with
 			// `ensures` describe all memory which is left to the caller, only facts about values stay.
 			clear(&v.chunks)
 			clear(&v.shared)
-			scope = {params = v.params, results = make([]Value, len(v.procedure.results))}
+			scope = {params = v.params, old = new_clone(scope), results = make([]Value, len(v.procedure.results))}
 			for result, i in v.procedure.results {
 				scope.results[i] = make_value(v, result.type)
 			}
@@ -1594,6 +1596,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 }
 
 eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok: bool) {
+	scope := scope.old if path.is_old else scope
 	block: Chunk // `value` is from it, set only when some of its fields were taken out
 	switch path.root {
 	case .Unbound:
@@ -1648,8 +1651,8 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 				}
 			}
 			if !found {
-				fail(v, path.pos, "`%s` can't be read here, `owns` for its memory must precede in the same assertion",
-				     path_text(path))
+				fail(v, path.pos, "`%s` can't be read here, `owns` for its memory must %s", path_text(path),
+				     "be in `requires` or `borrows`" if path.is_old else "precede in the same assertion")
 				return
 			}
 		}
@@ -1959,6 +1962,42 @@ returned_reach :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (r
 	return reach, true
 }
 
+// `owns` without `from` doesn't say which allocator the block is from, but it can be known from earlier.
+restore_allocator :: proc(v: ^Verifier, block: ^Chunk) {
+	if block.is_unnamed {
+		for local in v.locals {
+			is_in_memory := local.pointer != OPAQUE && !local.is_reference && !local.has_ended
+			if is_in_memory && proves(v, make_equal(v.solver, local.pointer, block.pointer)) {
+				block.allocator, block.is_unnamed = v.stack, false
+				break
+			}
+		}
+	}
+	if block.is_unnamed {
+		search: for address in v.addresses {
+			is_type := is_same_type(v.p, address.type, block.type)
+			if !is_type || !proves(v, make_equal(v.solver, address.pointer, block.pointer)) {
+				continue
+			}
+			for chunk in v.chunks {
+				if slice.contains(chunk.split, address.field) && proves(v, make_equal(v.solver, chunk.pointer, address.base)) {
+					block.allocator, block.is_unnamed, block.is_field = chunk.allocator, chunk.is_unnamed, true
+					break search
+				}
+			}
+		}
+	}
+	if block.is_unnamed {
+		for origin, i in v.origins {
+			if proves(v, make_equal(v.solver, origin.pointer, block.pointer)) {
+				block.allocator, block.is_unnamed = origin.allocator, false
+				unordered_remove(&v.origins, i)
+				break
+			}
+		}
+	}
+}
+
 // Adds what the assertion says to the state.
 produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool) {
 	switch assertion.kind {
@@ -2008,38 +2047,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			assume(v, make_not(v.solver, is_empty(v, value)))
 		}
 		block.value = make_value(v, block.type)
-		if block.is_unnamed {
-			for local in v.locals {
-				is_in_memory := local.pointer != OPAQUE && !local.is_reference && !local.has_ended
-				if is_in_memory && proves(v, make_equal(v.solver, local.pointer, block.pointer)) {
-					block.allocator, block.is_unnamed = v.stack, false
-					break
-				}
-			}
-		}
-		if block.is_unnamed {
-			search: for address in v.addresses {
-				is_type := is_same_type(v.p, address.type, block.type)
-				if !is_type || !proves(v, make_equal(v.solver, address.pointer, block.pointer)) {
-					continue
-				}
-				for chunk in v.chunks {
-					if slice.contains(chunk.split, address.field) && proves(v, make_equal(v.solver, chunk.pointer, address.base)) {
-						block.allocator, block.is_unnamed, block.is_field = chunk.allocator, chunk.is_unnamed, true
-						break search
-					}
-				}
-			}
-		}
-		if block.is_unnamed {
-			for origin, i in v.origins {
-				if proves(v, make_equal(v.solver, origin.pointer, block.pointer)) {
-					block.allocator, block.is_unnamed = origin.allocator, false
-					unordered_remove(&v.origins, i)
-					break
-				}
-			}
-		}
+		restore_allocator(v, &block)
 		add_block(v, block)
 		append(&scope.owned, block)
 		describe_memory(v, scope, assertion, {v.last_id}) or_return

@@ -1,0 +1,64 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc bad_push:
+    requires owns list and owns n
+    ensures owns n and n.next == old(list.first)
+
+proc take:
+    requires owns list and owns list.first from a
+    ensures owns list and return == old(list.first)
+
+proc bad_use_after_take:
+    requires owns list and owns list.first from a
+
+proc pop:
+    requires owns list and owns list.first
+    ensures owns list and owns old(list.first) and return == old(list.first)
+
+proc bad_current:
+    requires owns list and owns list.first from a
+
+proc bad_twice:
+    requires owns list and owns list.first from a
+
+proc bad_lost:
+    requires owns list and owns list.first from a
+    ensures owns old(list.first)
+
+proc bad_two_owners:
+    requires owns list and owns list.first
+    ensures owns list and owns old(list.first) and owns list.first
+
+proc bad_unowned:
+    requires owns list
+    ensures return == old(list.first.next) // ERROR: `old(list.first.next)` can't be read here, `owns` for its memory must be in `requires` or `borrows`
+
+proc bad_in_predicate:
+    requires owns list and list.first != nil and nodes(list.first, a)
+    ensures return == old(list.first.next) // ERROR: `old(list.first.next)` can't be read here
+
+proc bad_condition:
+    borrows owns list and (list.first == nil or owns list.first)
+    ensures return == old(list.first.next) // ERROR: `old(list.first.next)` can't be read here
+
+proc bad_loop:
+    borrows owns list
+    loop 1:
+        invariant owns list
+        invariant list.first == old(list.first)
+
+proc bad_boolean:
+    borrows owns list
+    requires owns n from a
+    ensures old(list.is_shared) ==> owns n from a
+
+trusted proc bad_contradiction: // UNPROVED: is trusted
+    borrows owns list and list.first != nil // ERROR: `ensures` of `bad_contradiction` can never hold
+    ensures list.first == old(list.last) and old(list.last) == nil
+
+proc bad_forgotten:
+    requires owns list and owns list.first from a and owns list.first.next from a
+
+proc set_value:
+    borrows owns n

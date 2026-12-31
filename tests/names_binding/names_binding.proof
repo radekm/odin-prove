@@ -14,12 +14,12 @@ proc contracts:
     ensures return(n) == nil // ERROR: `n` isn't a result
     ensures return(2) == nil // ERROR: `return(2)` doesn't exist, the number of results is 2
     ensures return(99999999999999999999) == nil // ERROR: doesn't exist, the number of results is 2
-    ensures res == old(n) // ERROR: `old` can be used only on the right side of `via` yet
-    ensures owns res from old(a) // ERROR: `old` can be used only on the right side of `via` yet
+    ensures res in a and old(n) in a // ERROR: `old` can be used only in comparisons, after `owns`, in arguments of predicates and on
+    ensures owns res from old(a) // ERROR: `old` can be used only in comparisons, after `owns`, in arguments of predicates and on
     ensures res via old(a) // ERROR: `via` can't be used with allocators, write `p in a` here
     ensures res via old(res) // ERROR: `res` didn't exist at the beginning of the procedure
     ensures res in n // ERROR: expected an allocator, found type `^Node`, memory reachable from a value is written as `p via x`
-    ensures res in old(n) // ERROR: `old` can be used only on the right side of `via` yet
+    ensures res in old(n) // ERROR: `old` can be used only in comparisons, after `owns`, in arguments of predicates and on
     ensures res via a // ERROR: `via` can't be used with allocators, write `p in a` here
     ensures res via count // ERROR: expected a value with pointers, found type `int`
     ensures res via "" // ERROR: expected a value with pointers, found type `untyped string`

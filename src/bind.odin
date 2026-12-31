@@ -261,8 +261,19 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				report(p, .Error, value.pos, "`old` can be used only in `ensures` and invariants")
 				return
 			}
-			if assertion.kind != .Live || i != 1 {
-				report(p, .Error, value.pos, "`old` can be used only on the right side of `via` yet")
+			can_be_old := false
+			switch assertion.kind {
+			case .Equal, .Not_Equal, .True, .False, .Predicate:
+				can_be_old = true
+			case .Owns:
+				can_be_old = i == 0
+			case .Live:
+				can_be_old = i == 1
+			case .And, .Or, .Each, .In, .Arena:
+			}
+			if !can_be_old {
+				report(p, .Error, value.pos, "`old` can be used only in comparisons, after `owns`, in arguments of predicates and on " +
+				       "the right side of `via` yet")
 				return
 			}
 		}
@@ -419,6 +430,10 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				       predicate.name, param.type, path_type(value))
 				return
 			}
+			if param_kind == .Allocator && value.is_old {
+				report(p, .Error, value.pos, "`old` can't be used with allocators yet")
+				return
+			}
 			if param_kind == .Allocator && names.predicate != nil && (value.root != .Param || len(value.steps) > 0) {
 				report(p, .Error, value.pos, "allocators in a predicate must be its parameters")
 				return
@@ -510,7 +525,7 @@ find_returned :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion)
 		for path in assertion.values if assertion.kind == .Predicate else assertion.values[:1] {
 			root, type := path.array^ if path.root == .Element else path, path.types[len(path.steps)]
 			_, kind := resolve_type(p, type)
-			if root.root != x.root || root.index != x.index || kind == .Allocator || is_plain(p, type) {
+			if path.is_old || root.root != x.root || root.index != x.index || kind == .Allocator || is_plain(p, type) {
 				continue
 			}
 			steps := full_steps(p, path)

@@ -25,7 +25,9 @@ proc list_destroy:
   proměnné `in a` není.
 - `p in x`, kde `x` není alokátor: totéž pro paměť dosažitelnou z `x`, `p` jde tedy používat, dokud tato paměť platí. Je to
   `nil`, prázdný řetězec, neměnná statická data, nebo ukazuje do této paměti. V `ensures` musí být `x`
-  [živý parametr](#vrácení-ukazatele-ze-živého-parametru), v invariantu smí být i [vlastněné](#vlastněná-paměť-v-cyklu).
+  [živý parametr](#vrácení-ukazatele-ze-živého-parametru) nebo
+  [paměť, kterou dostane volající](#vrácení-ukazatele-do-paměti-kterou-dostane-volající), v invariantu smí být i
+  [vlastněné](#vlastněná-paměť-v-cyklu).
   V `requires`, `borrows` a predikátech musí být za `in` alokátor. `p` smí být i struktura nebo pole, pak to platí pro všechny
   ukazatele v nich.
 - `live p`: paměť, na kterou `p` ukazuje, drží volající živou po celé volání, stejně jako u [živých parametrů](#živé-parametry).
@@ -409,9 +411,11 @@ proc find:
         invariant n in first
 ```
 
-V `ensures` musí být za `in` alokátor, živý parametr, jeho pole, například `view.node`, nebo
-[`old`](#živé-hodnoty-za-vlastněným-ukazatelem). S pouhým `ensures live return` by výsledek mohl být i z `name`, takže by ho
-volající nemohl použít po ztrátě paměti, ve které je `name`.
+V `ensures` musí být za `in` alokátor, živý parametr, jeho pole, například `view.node`,
+[`old`](#živé-hodnoty-za-vlastněným-ukazatelem), nebo
+[paměť, kterou dostane volající](#vrácení-ukazatele-do-paměti-kterou-dostane-volající).
+S pouhým `ensures live return` by výsledek mohl být i z `name`, takže by ho volající nemohl použít po ztrátě paměti, ve které
+je `name`.
 
 Co ví volající o výsledku, záleží na tom, kde je argument `first`:
 
@@ -544,6 +548,74 @@ Když je tím dalším argumentem literál řezu, například `skip_any(&rest, {
 
 Cyklus, který `next_char` volá na proměnnou z parametru, potřebuje v invariantu obojí: `owns rest and live rest^`.
 S více živými parametry je přesnější `rest^ in old(rest^)`.
+
+### Vrácení ukazatele do paměti, kterou dostane volající
+
+```
+add_name :: proc(b: ^strings.Builder, name: string) -> string {
+	start := len(b.buf)
+	strings.write_string(b, name)
+	return string(b.buf[start:])
+}
+
+two_names :: proc() {
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	name := add_name(&b, "Eva")
+	other := add_name(&b, "Adam") // `b.buf` se mohlo přesunout
+	if name == other { // chyba
+		return
+	}
+}
+
+get_or_insert :: proc(list: ^List, value: int, a: Allocator) -> ^Node {
+	for n := list.first; n != nil; n = n.next {
+		if n.value == value {
+			return n
+		}
+	}
+	n := new(Node, a)
+	if n != nil {
+		n.value, n.next = value, list.first
+		list.first = n
+	}
+	return n
+}
+```
+
+```
+proc add_name:
+    borrows owns b and owns b.buf
+    ensures return in b.buf
+
+proc two_names:
+
+proc get_or_insert:
+    borrows owns list and nodes(list.first, a)
+    ensures return in list
+    loop 1:
+        invariant n in list
+```
+
+V `ensures` smí být `x` v `p in x` i paměť, kterou volající dostane zpátky přes `borrows` nebo kterou dostane přes `ensures`.
+Znamená hodnotu při návratu: `write_string` mohla `b.buf` přesunout do nového bloku a výsledek je v něm.
+
+Volající má výsledek vypůjčený z `x` a platí pro něj totéž, jako když je vypůjčený ze
+[živého parametru](#vrácení-ukazatele-ze-živého-parametru). `name` proto nejde použít po dalším `add_name` a uzel z
+`get_or_insert` nejde použít poté, co se seznam nebo jeho část uvolní, převezme je další volání, nebo se do nich uloží ukazatel.
+
+- Výsledek musí být v paměti, kterou `ensures` nebo `borrows` vrací tvrzeními o `x` nebo o něčem v něm. Pro `x` rovné `list` je
+  to například `owns list` a `nodes(list.first, a)`. Když může být i jinde, je to chyba procedury. Když o `x` žádné tvrzení
+  nemluví, kontrakt se odmítne.
+- Všechny ukazatele v paměti, na kterou výsledek ukazuje, musí být živé a také v této paměti. Když predikát o `n.name` říká
+  `n.name in a`, patří k `list` i paměť z `a`.
+- `x` smí být jiný výsledek: `ensures nodes(first, a) and last in first`.
+- Užší `x` je přesnější. `return in b.buf` nemůže být samotný builder a `return in list.first` nemůže být samotný seznam.
+  U druhého z nich potřebuje cyklus proměnnou, `first := list.first` a `invariant n in first`, protože invariant za `in`
+  `list.first` přečíst nemůže.
+- Když je `x` struktura, jejíž jedna část je vlastněná a jiná jen živá, může být výsledek z obou. Volající ho nesmí použít po
+  ztrátě kterékoliv z nich.
+- Když je `x` jen živé díky `borrows live rest^`, musí se dál psát `old(rest^)`, viz [výše](#živé-hodnoty-za-vlastněným-ukazatelem).
 
 ### Rozporné předpoklady
 

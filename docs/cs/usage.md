@@ -177,10 +177,8 @@ Výpis nemění výsledek ani dotazy.
 ## Větší příklady
 
 V [`examples/text_match`](../../examples/text_match) je nezměněný balíček `core:text/match` a k němu důkazy. Z jeho 41 procedur
-je jich dokázaných 34 a zbylých 7 je `trusted`:
+je jich dokázaných 36 a zbylých 5 je `trusted`:
 
-- `gsub_allocator` a `pattern_case_insensitive_allocator` používají text, který `gsub_builder` a
-  `pattern_case_insensitive_builder` vrátí z builderu volajícího. Takový výsledek kontrakt zatím popsat neumí,
 - `gsub_with` volá ukazatel na proceduru,
 - `matcher_find`, `matcher_match`, `matcher_capture` a `matcher_capture_raw` mají `#no_bounds_check`.
 
@@ -264,8 +262,6 @@ procedur a věří se jen kontraktům volaných knihovních procedur. Některé 
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
 - `old` jinde než vpravo od `in`.
-- Vrácení ukazatele do paměti, kterou má procedura jen půjčenou přes `borrows list(first, a)` nebo `borrows owns b.buf`.
-  `return in x` v `ensures` funguje jen pro živé parametry a pro `old(p^)` s `borrows live p^`.
 - Uvolnění uzlu, který našla jiná procedura, jeho vyjmutí ze seznamu nebo uložení ukazatelů do něj, když je seznam
   vlastněný.
 - Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and n in first`. Cyklus

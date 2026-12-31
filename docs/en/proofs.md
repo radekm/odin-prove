@@ -25,7 +25,8 @@ proc list_destroy:
   `in a`.
 - `p in x` where `x` isn't an allocator: the same for memory reachable from `x`, so `p` can be used as long as this memory is
   valid. It's `nil`, an empty string, immutable static data, or it points to this memory. In `ensures` `x` must be
-  a [live parameter](#returning-a-pointer-from-a-live-parameter), in an invariant it can also be
+  a [live parameter](#returning-a-pointer-from-a-live-parameter) or
+  [memory which the caller gets](#returning-a-pointer-to-memory-which-the-caller-gets), in an invariant it can also be
   [owned](#owned-memory-in-a-loop). In `requires`, `borrows` and predicates `in` must be followed by an allocator. `p` can also
   be a structure or an array, then it holds for all pointers in it.
 - `live p`: the caller keeps memory to which `p` points live during the whole call, like for
@@ -416,8 +417,9 @@ proc find:
         invariant n in first
 ```
 
-In `ensures` `in` must be followed by an allocator, a live parameter, its field, such as `view.node`, or
-[`old`](#live-values-behind-an-owned-pointer). With just `ensures live return` the result could be from `name` too, so the caller
+In `ensures` `in` must be followed by an allocator, a live parameter, its field, such as `view.node`,
+[`old`](#live-values-behind-an-owned-pointer), or [memory which the caller gets](#returning-a-pointer-to-memory-which-the-caller-gets).
+With just `ensures live return` the result could be from `name` too, so the caller
 couldn't use it after memory of `name` is lost.
 
 What the caller knows about the result depends on where the argument `first` is:
@@ -554,6 +556,74 @@ instead of `borrows live rest^`. The literal is on the stack, so nothing from it
 
 A loop which calls `next_char` on a variable from a parameter needs both in its invariant: `owns rest and live rest^`. With
 more live parameters `rest^ in old(rest^)` is more precise.
+
+### Returning a pointer to memory which the caller gets
+
+```
+add_name :: proc(b: ^strings.Builder, name: string) -> string {
+	start := len(b.buf)
+	strings.write_string(b, name)
+	return string(b.buf[start:])
+}
+
+two_names :: proc() {
+	b := strings.builder_make()
+	defer strings.builder_destroy(&b)
+	name := add_name(&b, "Eva")
+	other := add_name(&b, "Adam") // `b.buf` could have moved
+	if name == other { // error
+		return
+	}
+}
+
+get_or_insert :: proc(list: ^List, value: int, a: Allocator) -> ^Node {
+	for n := list.first; n != nil; n = n.next {
+		if n.value == value {
+			return n
+		}
+	}
+	n := new(Node, a)
+	if n != nil {
+		n.value, n.next = value, list.first
+		list.first = n
+	}
+	return n
+}
+```
+
+```
+proc add_name:
+    borrows owns b and owns b.buf
+    ensures return in b.buf
+
+proc two_names:
+
+proc get_or_insert:
+    borrows owns list and nodes(list.first, a)
+    ensures return in list
+    loop 1:
+        invariant n in list
+```
+
+In `ensures` `x` in `p in x` can also be memory which the caller gets back by `borrows` or which it gets by `ensures`. It means
+the value at the time of the return: `write_string` could have moved `b.buf` to a new block, the result is in this one.
+
+The caller has the result borrowed from `x` and the same rules hold for it as when it's borrowed from a
+[live parameter](#returning-a-pointer-from-a-live-parameter). So `name` can't be used after another `add_name`, and the node from
+`get_or_insert` can't be used after the list or its part is freed, taken over by another call, or gets another pointer.
+
+- The result must be in memory which `ensures` or `borrows` return by assertions about `x` or about something in it, such as
+  `owns list` and `nodes(list.first, a)` for `x` equal to `list`. When it can be in other memory, it's an error of the procedure.
+  When no assertion is about `x`, the contract is refused.
+- All pointers in memory to which the result points must be live and in that memory too. If the predicate for `n.name` says
+  `n.name in a`, memory from `a` also belongs to `list`.
+- `x` can be another result: `ensures nodes(first, a) and last in first`.
+- A narrower `x` is more precise. `return in b.buf` can't be the builder itself and `return in list.first` can't be the list. For
+  the second one a loop needs a variable, `first := list.first` and `invariant n in first`, because an invariant can't read
+  `list.first` after `in`.
+- When `x` is a structure of which one part is owned and another one only live, the result can be from both. The caller can't use
+  it after it loses any of them.
+- When `x` is only live by `borrows live rest^`, it must still be `old(rest^)`, see [above](#live-values-behind-an-owned-pointer).
 
 ### Contradictory assumptions
 

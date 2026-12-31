@@ -1,0 +1,35 @@
+predicate text(t: Text, a: Allocator):
+    owns t.name from a and owns t.sizes from a
+
+proc destroy:
+    requires owns xs from a and owns s from a
+
+proc destroy_both:
+    requires owns xs from a and owns ys from a
+
+proc use:
+
+proc make_text:
+    ensures text(t, a)
+
+proc destroy_text:
+    requires text(t, a)
+
+proc use_text:
+
+proc grow:
+    borrows owns xs and owns xs^ from a
+
+proc grow_in_loop:
+    loop 1:
+        invariant owns xs from a
+
+proc first:
+    borrows owns names and each x in names: live x
+
+proc use_first:
+
+proc not_nil:
+    requires xs != nil and owns xs from a
+
+proc use_not_nil:

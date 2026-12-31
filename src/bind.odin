@@ -371,7 +371,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		if assertion.kind != .Live && len(values) > 1 {
 			allocator = &values[1]
 		}
-		names.is_guarded ||= assertion.kind == .Owns
+		names.is_guarded ||= assertion.kind == .Owns && path_kind(p, values[0]) == .Pointer // others can be `nil`
 
 	case .Equal, .Not_Equal:
 		a, b := path_kind(p, values[0]), path_kind(p, values[1])

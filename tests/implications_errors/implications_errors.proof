@@ -1,0 +1,13 @@
+proc create:
+    ensures ok and err == nil ==> owns n from a
+
+proc only_first:
+
+proc only_second:
+
+proc opposite:
+
+proc grouped:
+    requires x and (!x ==> n == nil) and (!x ==> n != nil or x)
+
+proc call:

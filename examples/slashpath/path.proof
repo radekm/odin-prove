@@ -5,8 +5,8 @@ proc is_separator:
 proc is_abs:
 
 proc base:
-    ensures new or live last_element from path
-    ensures !new or last_element == nil or owns last_element from allocator
+    ensures !new ==> live last_element from path
+    ensures new ==> last_element == nil or owns last_element from allocator
     loop 1:
         invariant live path from path
 
@@ -37,12 +37,12 @@ proc join:
         invariant arena(context.temp_allocator)
 
 proc ext:
-    ensures new or live return from path
-    ensures !new or return == nil or owns return from allocator
+    ensures !new ==> live return from path
+    ensures new ==> return == nil or owns return from allocator
 
 proc name:
-    ensures new or live name from path
-    ensures !new or name == nil or owns name from allocator
+    ensures !new ==> live name from path
+    ensures new ==> name == nil or owns name from allocator
     loop 1:
         invariant live name from path
 

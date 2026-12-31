@@ -8,7 +8,7 @@ proc all_writes:
 proc zero_value:
 
 proc make_checked:
-    ensures err != nil or owns b.buf from a
+    ensures err == nil ==> owns b.buf from a
 
 proc use_checked:
 

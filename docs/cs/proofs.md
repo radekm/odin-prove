@@ -28,6 +28,8 @@ proc list_destroy:
   [níže](#vlastněná-paměť-v-cyklu). V `requires` a `borrows` se píše bez `from` a jen o hodnotě za vlastněným ukazatelem,
   například `live p^`, viz [níže](#živé-hodnoty-za-vlastněným-ukazatelem). `p` smí být i struktura nebo pole, pak to platí
   pro všechny ukazatele v nich.
+- `each x in xs: A`: `A` platí pro každý prvek `x` řezu nebo pole `xs`. `A` smí být jen `live`, `in`, nebo několik takových
+  tvrzení spojených `and` v závorce, viz [níže](#tvrzení-o-prvcích).
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání nebo `bool`, viz [níže](#or).
@@ -641,7 +643,8 @@ Hodnoty prvků si ověřovač nepamatuje. O ukazatelích v nich ví jen to, kde 
   pro pole struktur.
 - V řezu z `make` jsou nejdřív všechny `nil` a ověřovač si pamatuje, co se do nich uložilo. Řez tedy jde předat jako
   [živý parametr](#živé-parametry) nebo převést na `in a`, když totéž platí pro vše, co se do něj uložilo.
-- V řezu z `owns` v kontraktu nebo invariantu se o ukazatelích neví nic. Přečíst je jde, použít ne.
+- V řezu z `owns` v kontraktu nebo invariantu se ví jen to, co říká [`each`](#tvrzení-o-prvcích). Bez něj je jde přečíst,
+  ale ne použít.
 
 Ukazatel na vlastněný blok, který se do řezu uložil, nejde použít poté, co se z něj zase přečte. Řez vlastněných ukazatelů
 zatím popsat nejde. V aréně nic z toho nevadí, stačí invariant `parts in a`:
@@ -662,6 +665,72 @@ proc split:
     loop 1:
         invariant parts in a
 ```
+
+### Tvrzení o prvcích
+
+```
+split_words :: proc(s: string, a: Allocator) -> []string {
+	words := make([]string, len(s), a)
+	start, count := 0, 0
+	for i := 0; i < len(s); i += 1 {
+		if s[i] == ' ' && count < len(words) {
+			words[count] = s[start:i]
+			start, count = i + 1, count + 1
+		}
+	}
+	return words
+}
+
+count_empty :: proc(s: string, a: Allocator) -> int {
+	words := split_words(s, a)
+	defer delete(words, a)
+	count := 0
+	for word in words {
+		if word == "" {
+			count += 1
+		}
+	}
+	return count
+}
+```
+
+```
+proc split_words:
+    ensures return == nil or (owns return from a and each x in return: live x from s)
+    loop 1:
+        invariant words == nil or (owns words from a and each x in words: live x from s)
+
+proc count_empty:
+    loop 1:
+        invariant live words from words
+```
+
+Volající vlastní řez, ale ne řetězce v něm: to jsou části `s`. Smí je proto používat, dokud je živý `s`, a to i po
+`delete(words, a)`. Bez `each` by o nich nevěděl nic a nesměl by je číst.
+
+- Do `each` patří jen jedno tvrzení. V `each x in xs: live x and owns p` je `owns p` už mimo, víc tvrzení o prvku musí být
+  v závorce.
+- U struktur jde mluvit o jejich polích: `each n in nodes: (live n.name from s and n.next in a)`. O polích, která tvrzení
+  nezmiňuje, se neví nic. Paměť, na kterou prvek ukazuje, číst nejde, takže `live n.next.name` je chyba.
+- Řez musí to samé tvrzení předtím vlastnit přes `owns xs`. U živého řezu nebo řezu, který je `in a`, totéž platí pro prvky
+  samo. Pole pevné délky stačí, aby šlo přečíst: `each x in names: x in a`. `each x in names: live x` je totéž co `live names`.
+- Každá část uvnitř musí mluvit o prvku. `each x in xs: live s` je chyba, protože by to u pole bez prvků platilo vždy.
+- V `requires` a `borrows` se `live x` píše bez `from`, stejně jako [`live p^`](#živé-hodnoty-za-vlastněným-ukazatelem). Volaný
+  smí prvky přesouvat, ale ne uvolnit paměť, na kterou ukazují:
+
+```
+swap :: proc(xs: []string, i, j: int) {
+	xs[i], xs[j] = xs[j], xs[i]
+}
+```
+
+```
+proc swap:
+    borrows owns xs and each x in xs: live x
+```
+
+- Po `each x in xs: x in a` jsou v aréně jen prvky, řez ne. Vlastněné bloky, které jsou v řezu uložené, se do ní tím převedou.
+- Vlastnictví prvků (`each x in xs: owns x from a`), vnořené `each` a `each` v predikátech zatím nejdou.
 
 ### Pole pevné délky
 
@@ -702,13 +771,13 @@ Pole `[4]T` je součástí proměnné, struktury nebo bloku, ve kterém leží, 
   [proměnná v paměti](#adresy-proměnných): po zániku proměnné už část použít nejde.
 - Ověřovač si pamatuje jen to, které ukazatele se do pole uložily, ne na který index. Pole deklarované bez hodnoty nebo
   vytvořené přes `new` obsahuje `nil`. Po `owns` se o [ukazatelích v prvcích](#ukazatele-v-prvcích) neví nic.
-- Statická data, například řetězcové literály, jde ukládat i v cyklu. Když cyklus ukládá jiné ukazatele, neví se za ním
-  o prvcích nic.
+- Statická data, například řetězcové literály, jde ukládat i v cyklu. Když cyklus ukládá jiné ukazatele, ví se za ním
+  o prvcích jen to, co říkají invarianty, například `live names from s` nebo `each x in names: x in a`.
 - `for x in xs` pole nekopíruje. Každá iterace čte prvek z původní paměti, takže musí zůstat živá a změny z předchozích
   iterací jsou vidět.
 
-Kontrakty prvky zmiňovat nemohou. Pole v parametru smí obsahovat jen ukazatele, které volající drží
-[živé](#živé-parametry).
+Pole v parametru smí obsahovat jen ukazatele, které volající drží [živé](#živé-parametry), nebo ty, o kterých kontrakt říká
+`each x in xs: x in a`.
 
 ## Globální proměnné
 
@@ -919,6 +988,7 @@ atom      = "owns" path [ "from" path ]
           | path "in" path
           | value ( "==" | "!=" ) value
           | [ "!" ] path
+          | "each" NAME "in" path ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
 value     = path | '""' .

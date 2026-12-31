@@ -1,0 +1,119 @@
+// The package is an unchanged copy of `core:container/intrusive/list` from dev-2026-12a.
+//
+// Each contract asks only for the nodes which the procedure changes. They can't say which nodes the changed ones were before
+// the call, so callers lose track of the nodes already in the list.
+
+proc push_front:
+    requires owns list and owns node and (list.head == nil or owns list.head)
+    ensures owns list and owns node and list.head == node and node.prev == nil
+    ensures node.next == nil or (owns node.next and node.next.prev == node)
+
+proc push_back:
+    requires owns list and owns node and (list.tail == nil or owns list.tail)
+    ensures owns list and owns node and list.tail == node and node.next == nil
+    ensures node.prev == nil or (owns node.prev and node.prev.next == node)
+
+proc insert_before:
+    requires owns list and owns node
+    requires before == nil ==> list.tail == nil or owns list.tail
+    requires before != nil ==> owns before and (before.prev == nil or owns before.prev)
+    ensures owns list and owns node and node.next == before
+    ensures node.prev == nil or (owns node.prev and node.prev.next == node)
+    ensures before != nil ==> owns before and before.prev == node
+
+proc insert_after:
+    requires owns list and owns node
+    requires after == nil ==> list.head == nil or owns list.head
+    requires after != nil ==> owns after and (after.next == nil or owns after.next)
+    ensures owns list and owns node and node.prev == after
+    ensures node.next == nil or (owns node.next and node.next.prev == node)
+    ensures after != nil ==> owns after and after.next == node
+
+// Calls `remove`, whose contract can't say what the neighbors of the node are after the call. The contract refuses all useful
+// calls.
+trusted proc move_before:
+    requires list == nil
+
+// The same as `move_before`.
+trusted proc move_after:
+    requires list == nil
+
+proc replace:
+    borrows owns list and owns old and owns new
+    borrows (old.prev == nil or owns old.prev) and (old.next == nil or owns old.next)
+    ensures new.prev == old.prev and new.next == old.next
+
+// The caller doesn't get the moved nodes back, because there is no name for them.
+proc splice_before:
+    requires owns list and owns other
+    requires other.head != nil ==> owns other.head and (other.tail == other.head or owns other.tail)
+    requires before == nil ==> list.tail == nil or owns list.tail
+    requires before != nil ==> owns before and (before.prev == nil or owns before.prev)
+    ensures owns list and owns other and other.head == nil
+    ensures before != nil ==> owns before
+
+proc splice_after:
+    requires owns list and owns other
+    requires other.head != nil ==> owns other.head and (other.tail == other.head or owns other.tail)
+    requires after == nil and list.head == nil ==> list.tail == nil or owns list.tail
+    requires after == nil and list.head != nil ==> owns list.head and (list.head.prev == nil or owns list.head.prev)
+    requires after != nil ==> owns after and (after.next == nil ==> list.tail == after)
+    requires after != nil and after.next != nil ==> owns after.next and after.next.prev == after
+    ensures owns list and owns other and other.head == nil
+
+proc split_before:
+    requires owns list
+    requires before == nil ==> list.tail == nil or owns list.tail
+    requires before != nil ==> owns before and (before.prev == nil or owns before.prev)
+    ensures owns list
+    ensures front.tail != nil ==> list.head == before
+    ensures before != nil ==> owns before and before.prev == nil
+    ensures front.tail == nil or (owns front.tail and front.tail.next == nil)
+
+proc split_after:
+    requires owns list
+    requires after == nil ==> list.head == nil or owns list.head
+    requires after != nil ==> owns after and (after.next == nil or owns after.next)
+    ensures owns list
+    ensures back.head != nil ==> list.tail == after
+    ensures after != nil ==> owns after and after.next == nil
+    ensures back.head == nil or (owns back.head and back.head.prev == nil)
+
+proc remove:
+    borrows owns list
+    borrows node != nil ==> owns node and (node.prev == nil or owns node.prev) and (node.next == nil or owns node.next)
+
+// Calls a pointer to a procedure and changes nodes which the contract can't describe, so it refuses all useful calls.
+// `to_erase` mustn't free the node, because `node.next` and `node.prev` are read after the call.
+trusted proc remove_by_proc:
+    requires list == nil
+
+// The same as `remove_by_proc`.
+trusted proc remove_by_proc_contextless:
+    requires list == nil
+
+proc is_empty:
+
+proc pop_front:
+    requires owns list
+    requires list.head != nil ==> owns list.head and list.head.prev == nil and (list.head.next == nil or owns list.head.next)
+    ensures owns list and (return == nil or owns return)
+    ensures return != nil and list.head != nil ==> owns list.head and list.head.prev == nil
+
+proc pop_back:
+    requires owns list
+    requires list.tail != nil ==> owns list.tail and list.tail.next == nil and (list.tail.prev == nil or owns list.tail.prev)
+    ensures owns list and (return == nil or owns return)
+    ensures return != nil and list.tail != nil ==> owns list.tail and list.tail.next == nil
+
+// The iterators are generic and calculate the address of the element from the address of its node. Nothing is promised about
+// their results.
+trusted proc iterator_head:
+trusted proc iterator_tail:
+trusted proc iterator_from_node:
+
+trusted proc iterate_next:
+    borrows owns it and live it^
+
+trusted proc iterate_prev:
+    borrows owns it and live it^

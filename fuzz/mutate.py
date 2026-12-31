@@ -9,9 +9,9 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil` and `impl` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl` and `kept` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
 # `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators`, `copies`,
-# `booleans`, `elements`, `dynamic`, `builders` (also `enum`) and `booleans`
+# `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`) and `booleans`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -268,6 +268,13 @@ M={
 'implor':('proof','if len(alternatives) > 1 || !is_condition {','if !is_condition {'),
 'implfirst':('proof','			parts := slice.clone_to_dynamic(conditions)\n','			parts := slice.clone_to_dynamic(conditions[:1])\n'),
 'impltext':('heap','				condition.kind, _ = opposite_kind(part.kind)\n',''),
+'keptcheck':('heap','is_kept && !proves(v, condition) {','false && is_kept && !proves(v, condition) {'),
+'keptcontext':('heap','			has_new := make_and(s, was_missing, make_equal(s, allocator, scope_context(v, scope)))\n','			has_new := was_missing\n'),
+'keptknown':('heap','					if proves(v, uses_allocator(v, value, v.chunks[index].allocator, current)) {\n','					if true {\n'),
+'keptcurrent':('heap','					} else if proves(v, uses_allocator(v, value, current, current)) {\n','					} else {\n'),
+'keptsource':('heap','					can_move &&= is_part_of(v, other, allocator)\n','					_ = other\n'),
+'keptblock':('heap','					can_move &&= is_movable\n','					_ = is_movable\n'),
+'keptmoved':('heap','				for id in reach.chunks if can_move else nil {\n','				for id in reach.chunks[:min(1, len(reach.chunks))] if can_move else nil {\n'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -283,7 +290,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

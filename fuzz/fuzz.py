@@ -1728,7 +1728,7 @@ def gen_builders(i):
         elif c<.9: L(ch(f'append(&{d}, "abc")',f"append(&{d}, 'c')"),ind)
         else: L(ch(f'strings.builder_reset({b})',f'_ = strings.pop_byte({b})',f'_, _ = strings.pop_rune({b})'),ind)
     def make(al): return f'strings.builder_make({ch("","0, 8, ","3, ","3, ")}{al})'
-    c=R.random(); p.role='make' if c<.2 or i<NP and c<.4 else 'write' if c<.35 or i<NP and c<.8 else 'node' if c<.45 or i<NP else 'use'; x=ch('err != nil','err != nil','err != nil','err == nil')
+    c=R.random(); p.role='make' if c<.2 or i<NP and c<.4 else 'write' if c<.35 or i<NP and c<.8 else 'node' if c<.42 or i<NP else 'text' if c<.6 else 'use'; x=ch('err != nil','err != nil','err != nil','err == nil')
     if p.role=='node':  # the error decides who owns the node
         p.ret='Y'; p.ens=[f'{x} or owns n from a',*ch([],['err == nil or n == nil'],['nil != err or n != nil'])]
         L(ch('n = new(Node, a) or_return','n, err = new(Node, a)','n = new(Node, a); if n == nil { err = .Out_Of_Memory }','n = new(Node, a)')); R.random()<.25 and L(ch('if k == 2 { free(n, a); err = .Invalid_Argument }','if k == 2 { err = .Invalid_Argument }','if k == 2 { free(n, a); return nil, .Out_Of_Memory }')); L('return'); return p
@@ -1737,6 +1737,51 @@ def gen_builders(i):
         if len(p.ens)==2 and ' or ' not in p.ens[0]: p.ens.pop()
         if R.random()<.3: L('context.allocator = b')
         L(ch('res = '+make('a')+' or_return','res, err = '+make('a'),'res = '+make('a'),'res, err = '+make(ch('a','b')))); R.random()<.4 and (L('if err == nil {'),write('&res',[],2),L('}')); L('return'); return p
+    if p.role in ('write','text') and R.random()<.2: p.role='pick' if p.role=='text' else 'swap'
+    if p.role=='use' and R.random()<.4: p.role='scene'
+    if p.role=='pick':  # one of the texts
+        p.params=[('s','S'),('t','S')]; p.ret='S'; p.ens=[ch('live return','live return','live return from s','live return from t')]; L(f'return {ch("s if len(s) > k else t","t if k > 2 else s","s","t[:len(t) / 2]")}'); return p
+    if p.role=='swap':  # the array may get another allocator
+        p.params=[('x','A'),('s','S')]; p.alloc=None; p.bor=['owns x and owns x.buf']
+        if R.random()<.5: L(f'context.allocator = {ch("a","b")}'); write('x',['s'])
+        else: L(f'delete(x.buf); x.buf = {ch("{}","make([dynamic]u8, a)","make([dynamic]u8, 3, b)")}')
+        R.random()<.3 and write('x',['s']); return p
+    if p.role=='scene':  # memory of a builder or a text may be from the arena which is reset, or from freed memory
+        u,o=ch(('a','b'),('b','a')); c=R.random(); wr=pool('write')+pool('swap')*2; pi=pool('pick')
+        L(f'context.allocator = {ch("a","b")}')
+        if c<.6:
+            p.arena[o]='borrows'; L(ch(f'x := strings.builder_make({ch("","3, ")}{u})','x: strings.Builder'))
+            if R.random()<.3: L('if x.buf == nil { _ = x }')
+            if R.random()<.4: L(f'context.allocator = {ch("a","b")}')
+            for _ in range(ch(1,1,2)):
+                if wr and R.random()<.8: q=R.choice(wr); p.calls.add(q.i); L(f'f{q.i}(&x, "abc", k, a, b)')
+                else: write('&x',[])
+            if R.random()<.25: p.loops.append(['owns x.buf',f'arena({o})']); L('for _ in 0 ..< 2 {'); L(f'delete(x.buf); x = strings.builder_make(3, {ch("a","b")})',2); L('}')
+            L(f'free_all({o})'); L(ch(f'_ = strings.clone(strings.to_string(x), {u})','if len(x.buf) > 0 { x.buf[0] = 1 }','strings.write_byte(&x, 1)')); return p
+        # a borrowed text is stored to memory which is `in` the arena, so everything from which it's borrowed must be there too
+        p.arena[o]='borrows'; L(f'x := strings.builder_make(3, {u})'); L(f'y := strings.builder_make(3, {ch(u,o,o)}); _ = y'); L(f's := strings.clone("abc", {ch(u,u,o)}); if s == "" {{ return }}')
+        t='strings.to_string(x)'; z=ch('strings.to_string(y)','s'); q=R.choice(pi) if pi else None
+        if q: p.calls.add(q.i); t=f'f{q.i}({", ".join(R.sample([t,z],2))}, k, a, b)'
+        L(f'names := make_one({u}); if len(names) == 0 {{ return }}'); L(f'names[0] = {t}')
+        L(ch(f'free_all({o})',f'free_all({o})',f'delete(s, {u})','strings.builder_destroy(&x)','strings.builder_destroy(&y)')); L(f'_ = strings.clone(names[0], {u})'); return p
+    if p.role=='text':  # the builder is moved to the arena with its text
+        p.params=[('s','S')]; p.ret='S'; p.ens=[ch('return in a','return in a','return in a','return in b','return in context.allocator')]; al=ch('a','a','a','b','context.allocator'); w=pool('write')
+        if R.random()<.3: L(f'context.allocator = {ch("a","b")}')
+        if R.random()<.2: p.req=['s in a']
+        if R.random()<.3: p.arena[ch('a','b')]='borrows'
+        L('x: strings.Builder' if R.random()<.25 else f'x := {make(al)}')
+        def fill(ind=1):
+            if w and R.random()<.5: q=R.choice(w); p.calls.add(q.i); L(f'f{q.i}(&x, s, k, a, b)',ind)
+            else: write('&x',['s'],ind)
+        for _ in range(ch(0,1,2)):
+            if R.random()<.7: fill()
+            else: p.loops.append(['owns x.buf'+ch('','','',f' from {al}')]); L('for _ in 0 ..< 3 {'); fill(2); R.random()<.15 and L(ch(f'delete(x.buf); x = {make(ch("a","b"))}','delete(x.buf); x = {}'),2); L('}')
+        if p.arena and R.random()<.5: L(f'free_all({list(p.arena)[0]})')
+        t=ch('strings.to_string(x)','strings.to_string(x)','string(x.buf[:])'); L(f't := {t}'); c=R.random()
+        if c<.15: L("strings.builder_destroy(&x)")
+        elif c<.25: fill()
+        L('if len(t) > 1 { return t[1:] }') if R.random()<.3 else None
+        L(ch('return t','return t','return t','return t if len(t) > 2 else s')); return p
     if p.role=='write':
         p.params=[('x','A'),('s','S')]; al=ch(None,None,'a','context.allocator'); w='owns x and owns x.buf'+(f' from {al}' if al else ''); p.bor=[w]; p.alloc=al
         if R.random()<.3: L('t := strings.to_string(x^); _ = t')
@@ -1744,6 +1789,7 @@ def gen_builders(i):
             if R.random()<.7: write('x',['s'])
             else: p.loops.append([ch(w,w,w+' and live s')]); L(f'for _ in 0 ..< {ch(2,3,"k")} {{'); write('x',['s'],2); L('}')
         if R.random()<.1: L('strings.builder_destroy(x)')
+        if R.random()<.1: L(f'delete(x.buf); x.buf = {ch("{}","make([dynamic]u8, a)","make([dynamic]u8, 3, b)","make([dynamic]u8, 3, x.buf.allocator)")}')
         if R.random()<.15: L(f'strings.builder_init(x, {ch("","3, ")}{ch("a","b")})')
         if 't := ' in p.lines[0] and R.random()<.5: L('_ = strings.clone(t, b)')
         return p
@@ -1767,7 +1813,9 @@ def gen_builders(i):
         else: L(f'{b} := {make(ch("a","a","b"))}')
         bs.append(b); L(f'_ = {b}')
     def fill(ind=1):
-        b=R.choice(bs); q=pool('write')
+        b=R.choice(bs); q=pool('write'); w=pool('text')
+        if ind==1 and w and R.random()<.35:
+            q=R.choice(w); p.calls.add(q.i); v=new('v'); L(f'{v} := f{q.i}({text([x for x in ss])}, k, a, b); _ = {v}'); ts.append(v); return
         if R.random()<.45 and q: q=R.choice(q); p.calls.add(q.i); L(f'f{q.i}(&{b}, {text(ss)}, k, a, b)',ind)
         else: write('&'+b,ss+ts[:1],ind)
     if R.random()<.5: v=new('s'); L(f'{v} := strings.clone("abc", a)'); L(f'if {v} == "" {{ return }}'); ss.append(v)

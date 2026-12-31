@@ -2179,7 +2179,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 
 	term := term
 	for chunk in v.chunks { // the block may be owned without some field
-		if kind == .Arena || len(chunk.split) == 0 || !proves(v, make_equal(v.solver, chunk.pointer, term)) {
+		if kind == .Arena || term < 0 || len(chunk.split) == 0 || !proves(v, make_equal(v.solver, chunk.pointer, term)) {
 			continue
 		}
 		for field in chunk.split {
@@ -2196,7 +2196,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 	}
 
 	b := strings.builder_make()
-	explain: for {
+	explain: for term >= 0 { // it's for structures and arrays, they can have several pointers
 		#reverse for lost in v.lost {
 			if mentions(v, lost.chunk, kind, term) {
 				fmt.sbprintf(&b, "\n\tlost at %d:%d: %s", lost.lost_pos.line, lost.lost_pos.column, lost.reason)

@@ -9,10 +9,10 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back` and `past`
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past` and `same`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
 # `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
-# `returned` and `previous`
+# `returned` and `previous` (also `same`)
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -300,6 +300,10 @@ M={
 'pastabout':('bind','path.is_old || root.root != x.root','root.root != x.root'),
 'pastorder':('verify','			if chunk.kind == .Block {\n				restore_allocator(v, &chunk)\n','			if false && chunk.kind == .Block {\n				restore_allocator(v, &chunk)\n'),
 'pastloop':('verify','	v.old = new_clone(scope)\n','	v.old = new(Scope)\n	v.old^ = {params = v.params}\n'),
+'samepath':('heap','	address := eval_path(v, scope, pointer) or_return\n','	pointer.is_old = true\n	address := eval_path(v, scope, pointer) or_return\n'),
+'sameblock':('heap','		if !is_same_type(v.p, owned.type, type) || !proves(v, make_equal(v.solver, owned.pointer, address.term)) {\n','		if !is_same_type(v.p, owned.type, type) {\n'),
+'samecheck':('heap','			if !proves(v, part.is_same) {\n','			if false && !proves(v, part.is_same) {\n'),
+'samefirst':('heap','		return result[:], true\n	}\n	fail(v, path.pos, "`%s` can\'t be used here','		return result[:1], true\n	}\n	fail(v, path.pos, "`%s` can\'t be used here'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -315,7 +319,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','same':'previous'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

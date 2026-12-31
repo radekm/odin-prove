@@ -40,8 +40,8 @@ Modes:
            return an error which decides whether the result is owned
   returned results of calls are in memory which the caller gets back or which is owned by another result, callers use them
            after they lose a part of it, variables behave like in `variables`
-  previous `old` in comparisons, conditions, predicates and after `owns`, procedures move and free nodes of a list, callers
-           then lose some of them and use the others under different names, variables behave like in `variables`
+  previous `old` in comparisons, conditions, predicates and after `owns`, `unchanged`, procedures move and free nodes of a
+           list, callers then lose some of them and use the others under different names, variables behave like in `variables`
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1938,6 +1938,9 @@ def gen_returned(i):  # variables are written like in `gen_variables`
     if rs: use(*R.choice(rs))
     if rs and R.random()<.3 and has_box: r,k=R.choice(rs); L(f'{"drop" if k=="N" else "delete"}({r}, a)')
     return p
+def shorten(x):  # writes some assertions about values from before the call as `unchanged`, the meaning is the same
+    x=re.sub(r'n\.next\.next == old\(x\.\w+\.next\)',lambda m: 'unchanged n.next.next' if R.random()<.6 else m[0],x)
+    return re.sub(r'(x\.\w+) == old\(\1\)',lambda m: f'unchanged {m[1]}' if R.random()<.6 else m[0],x)
 def gen_previous(i):  # variables are written like in `gen_variables`
     p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.bor=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None; p.kind='C'
     def L(x,ind=1): p.lines.append(chr(9)*ind+x)
@@ -1955,11 +1958,15 @@ def gen_previous(i):  # variables are written like in `gen_variables`
         elif kind==9: own=[f'row({E}, a)']; L(f'{ch("x.is_set = true",f"{G} = n","n.next = nil")}; {E} = nil'); p.ens=[n,f'row(old({E}), a)',f'{E} == nil']
         elif kind==10: L(f'for j in 0 ..< k {{ x.is_set = !x.is_set{ch("",f"; {E}, {G} = {G}, {E}")} }}'); p.loops.append([f'owns x and {E} == old({E})',f'{G} == old({G})']); p.ens=[n,can(E),f'{E} == old({E})',f'{G} == old({G})']
         else: L(f'if m := {E}; m != nil {{ {E} = m.next; m.next = n }}'); p.ens=[n,f'old({E}) != nil ==> owns old({E}) and {E} == old({E}.next)',f'old({E}) == nil ==> {E} == nil']
-        c=R.random(); e2=p.ens
+        e2=p.ens=[shorten(e) for e in p.ens]; p.loops=[[shorten(e) for e in l] for l in p.loops]; c=R.random()
+        if kind<2 or kind>9: e2+=R.sample([f'unchanged {E}',f'unchanged {G}','unchanged x^','unchanged n^','unchanged x.is_set'],R.choice((0,0,0,1,1,2)))
         if c<.4:  # one of the assertions is wrong, or it's true by chance
             j=R.randrange(len(e2)); refs=list(re.finditer(r'old\([^()]*\)|\bx\.\w+(?:\.\w+)*|\bn\.next\b(?:\.\w+)*',e2[j])); m=R.choice(refs) if refs else None
             def wrong(y): return y[4:-1] if y[:3]=='old' and R.random()<.6 else y.replace('first','?').replace('last','first').replace('?','last') if R.random()<.5 else y if y[:3]=='old' else f'old({y})'
-            if m: e2[j]=e2[j][:m.start()]+wrong(m[0])+e2[j][m.end():]
+            if m:
+                y=wrong(m[0])
+                if e2[j][:m.start()].endswith('unchanged '): y=y.replace('old(','').replace(')','')
+                e2[j]=e2[j][:m.start()]+y+e2[j][m.end():]
         elif c<.5: p.lines.insert(0,'\t'+ch(f'{E} = {G}','n.next = nil',f'{E} = n','x.is_set = !x.is_set'))
         elif c<.55: p.lines.insert(0,f'\tfree({ch(E,"n")}, a)')
         req=['owns x',n]+own
@@ -2233,7 +2240,7 @@ for rnd in range(ROUNDS):
     for m in re.finditer(r'a\.(odin|proof)\((\d+):\d+\) (Error|Unproved): (.*)',out):
         if 'is trusted' in m[4]: continue
         if m[1]=='proof':
-            if mode!='previous' or "can't be read here" not in m[4]: print(seed,'PROOF ERROR',m[0]); sys.exit(1)
+            if mode!='previous' or not re.search("can't be (read|used) here",m[4]): print(seed,'PROOF ERROR',m[0]); sys.exit(1)
             i=int(re.findall(r'^proc f(\d+):',''.join(open(W+'/v/a.proof').readlines()[:int(m[2])]),re.M)[-1]); bad|={i}|{q.i for q in procs if i in q.calls}; continue
         for x,y,i in where:
             if x<=int(m[2])<y: bad.add(i); kk=re.sub('`[^`]*`','_',m[4])[:70]; msgs[kk]=msgs.get(kk,0)+1

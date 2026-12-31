@@ -69,12 +69,21 @@ Builtin :: enum {
 	Append,
 	Clear,
 	Pop,
+	Pop_Safe,
+	Remove,
+	Remove_Range,
 	Reserve,
 	Resize,
+	Append_Nothing,
+	Inject,
+	Assign,
+	Shrink,
 }
 
 // They change a dynamic array through a pointer in the first argument.
-ARRAY_BUILTINS :: bit_set[Builtin]{.Append, .Clear, .Pop, .Reserve, .Resize}
+ARRAY_BUILTINS :: bit_set[Builtin] {
+	.Append, .Clear, .Pop, .Pop_Safe, .Remove, .Remove_Range, .Reserve, .Resize, .Append_Nothing, .Inject, .Assign, .Shrink,
+}
 
 Procedure :: struct {
 	name:    string,
@@ -86,6 +95,8 @@ Procedure :: struct {
 	builtin: Builtin,
 	proof:   ^Proc_Proof, // nil when there is none
 	failed:  bool, // something was reported, so it isn't proved
+
+	keeps_garbage: bool, // new elements aren't zeroed, only for some of `builtin`
 
 	returns_memory: bool, // some assertion in `ensures` has `returned`
 
@@ -719,29 +730,46 @@ make_procedure :: proc(
 			procedure.builtin = .Free
 		case "mem_free_all":
 			procedure.builtin = .Free_All
-		case "make_slice":
+		case "make_slice", "non_zero_make_slice":
 			procedure.builtin = .Make
 		case "delete_slice", "delete_string":
 			procedure.builtin = .Delete
 		case "copy_slice", "copy_from_string":
 			procedure.builtin = .Copy
-		case "make_dynamic_array", "make_dynamic_array_len", "make_dynamic_array_len_cap":
+		case "make_dynamic_array", "make_dynamic_array_len", "make_dynamic_array_len_cap", "non_zero_make_dynamic_array_len",
+		     "non_zero_make_dynamic_array_len_cap":
 			procedure.builtin = .Make_Dynamic
 		case "delete_dynamic_array":
 			procedure.builtin = .Delete_Dynamic
-		case "append_elem", "append_elems", "append_elem_string", "append_string":
+		case "append_elem", "append_elems", "append_elem_string", "append_string", "non_zero_append_elem",
+		     "non_zero_append_elems", "non_zero_append_elem_string":
 			procedure.builtin = .Append
+		case "append_nothing_dynamic_array":
+			procedure.builtin = .Append_Nothing
+		case "inject_at_elem", "inject_at_elems", "inject_at_elem_string":
+			procedure.builtin = .Inject
+		case "assign_at_elem", "assign_at_elems", "assign_at_elem_string":
+			procedure.builtin = .Assign
 		case "clear_dynamic_array":
 			procedure.builtin = .Clear
-		case "pop_dynamic_array":
+		case "pop_dynamic_array", "pop_front_dynamic_array":
 			procedure.builtin = .Pop
-		case "reserve_dynamic_array":
+		case "pop_safe_dynamic_array", "pop_front_safe_dynamic_array":
+			procedure.builtin = .Pop_Safe
+		case "ordered_remove_dynamic_array", "unordered_remove_dynamic_array":
+			procedure.builtin = .Remove
+		case "remove_range_dynamic_array":
+			procedure.builtin = .Remove_Range
+		case "reserve_dynamic_array", "non_zero_reserve_dynamic_array":
 			procedure.builtin = .Reserve
-		case "resize_dynamic_array":
+		case "resize_dynamic_array", "non_zero_resize_dynamic_array":
 			procedure.builtin = .Resize
+		case "shrink_dynamic_array":
+			procedure.builtin = .Shrink
 		case "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD":
 			procedure.builtin = .Temp_Guard
 		}
+		procedure.keeps_garbage = strings.has_prefix(e.name, "non_zero_") && procedure.builtin not_in bit_set[Builtin]{.Append, .Reserve}
 	}
 	if procedure.builtin == .None && strings.has_prefix(p.semantics.types[e.type], "proc(") { // others have no context
 		_, kind := resolve_type(p, "Allocator")
@@ -1281,6 +1309,27 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		return type if len(types) > 1 else "()"
 	}
 
+	// Elements which aren't zeroed must not contain pointers. A boolean could be neither `true` nor `false`.
+	check_garbage :: proc(b: ^Binder, call: ^ast.Call_Expr, callee: ^Procedure, element: string) -> bool {
+		contains_boolean :: proc(p: ^Program, type: string) -> bool {
+			_, kind := resolve_type(p, type)
+			if kind == .Array {
+				return contains_boolean(p, element_type(p, type))
+			}
+			for field in struct_fields(p, type) {
+				if contains_boolean(p, field.type) {
+					return true
+				}
+			}
+			return kind == .Boolean
+		}
+		if !callee.keeps_garbage || is_plain(b.p, element) && !contains_boolean(b.p, element) {
+			return true
+		}
+		reject(b, call, fmt.aprintf("elements of type `%s` which aren't zeroed aren't supported", element))
+		return false
+	}
+
 	// Binds arguments of a procedure from `ARRAY_BUILTINS` and returns the type of the call, empty after an error.
 	bind_array_call :: proc(b: ^Binder, call: ^ast.Call_Expr, callee: ^Procedure) -> string {
 		p := b.p
@@ -1310,13 +1359,16 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			reject(b, call, fmt.aprintf("type `%s` can't be told apart from another one with the same name", element))
 			return ""
 		}
+		if !check_garbage(b, call, callee, element) {
+			return ""
+		}
 		is_valid := true
-		for arg in call.args[1:] {
+		for arg, i in call.args[1:] {
 			if _, is_named := arg.derived_expr.(^ast.Field_Value); is_named {
 				reject(b, arg, "argument isn't supported yet")
 				return ""
 			}
-			if callee.builtin != .Append {
+			if callee.builtin != .Append && (i == 0 || callee.builtin != .Inject && callee.builtin != .Assign) {
 				is_valid &&= bind_index(b, arg)
 				continue
 			}
@@ -1332,7 +1384,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		if !is_valid {
 			return ""
 		}
-		if callee.builtin == .Pop {
+		if callee.builtin == .Pop || callee.builtin == .Pop_Safe {
 			return element
 		}
 		return callee.results[0].type if len(callee.results) > 0 else "()"
@@ -1632,8 +1684,14 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				return "int" if type != "" else ""
 			}
-			is_append := index >= 0 && p.semantics.entities[index].pkg == "runtime" && strings.has_prefix(name, "append")
-			if kind != .Procedure || e.ellipsis.kind == .Ellipsis && !is_append {
+			can_spread := index >= 0 && p.semantics.entities[index].pkg == "runtime"
+			switch name {
+			case "append", "append_elems", "non_zero_append", "non_zero_append_elems", "inject_at", "inject_at_elems", "assign_at",
+			     "assign_at_elems":
+			case:
+				can_spread = false
+			}
+			if kind != .Procedure || e.ellipsis.kind == .Ellipsis && !can_spread {
 				reject(b, e, "call isn't supported yet")
 				return ""
 			}
@@ -1701,7 +1759,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					} else if callee.builtin == .New {
 						result = strings.concatenate({"^", result})
 					} else {
-						ok &&= bind_elements(b, arg, result) != ""
+						element := bind_elements(b, arg, result)
+						ok &&= element != "" && check_garbage(b, e, callee, element)
 					}
 					continue
 				}

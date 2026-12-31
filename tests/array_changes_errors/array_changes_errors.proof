@@ -1,0 +1,97 @@
+proc pointer_after_inject:
+proc part_after_assign:
+proc copy_after_append_nothing:
+proc pointer_after_shrink:
+proc inject_itself:
+proc inject_copy_of_itself:
+proc inject_own_text:
+proc assign_itself:
+
+proc assign_freed_text:
+    requires owns text and owns text^ and owns word from a
+
+proc shrink_in_arena:
+    requires tree in a
+
+proc inject_in_arena:
+    requires tree in a
+
+proc move_pointers:
+proc remove_live:
+proc remove_after_delete:
+proc pop_after_delete:
+proc remove_from_empty:
+proc remove_outside:
+
+proc remove_negative:
+    borrows owns xs and owns xs^
+
+proc remove_wrong_range:
+    borrows owns xs and owns xs^
+
+proc remove_long_range:
+proc pop_front_empty:
+
+proc inject_negative:
+    borrows owns xs and owns xs^
+
+proc freed_after_remove:
+proc freed_after_pop:
+
+proc injected_words:
+    ensures owns xs from a and each x in xs: x via word
+
+proc first_of:
+    ensures return via xs
+
+proc borrowed_after_remove:
+    borrows owns xs and owns xs^ and each x in xs^: live x
+
+proc first_of_copy:
+    ensures return via xs
+
+proc borrowed_from_local:
+
+proc garbage_pointers:
+proc garbage_booleans:
+
+proc failed_inject:
+    requires owns n from a
+
+proc failed_append_nothing:
+    requires owns n from a
+
+proc shorter_after_shrink:
+    requires owns n from a
+
+proc lost_by_shrink:
+    requires owns n from a
+
+proc failed_pop_safe:
+    requires owns xs and owns xs^ and owns n from a
+
+proc remove_nothing:
+    requires owns xs and owns xs^ and owns n from a
+
+proc assign_through_nil:
+    requires xs == nil or (owns xs and owns xs^)
+    requires owns n from a
+
+proc assign_nothing_through_nil:
+    requires xs == nil or (owns xs and owns xs^)
+    requires owns n from a
+
+proc inject_through_nil:
+    requires xs == nil or (owns xs and owns xs^)
+    requires owns n from a
+
+proc inject_too_far:
+
+proc take:
+    requires owns xs from a
+
+proc shrunk_without_allocator:
+
+proc missing_invariant:
+
+proc index_with_remove:

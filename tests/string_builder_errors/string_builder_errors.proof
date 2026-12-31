@@ -1,0 +1,23 @@
+proc text_after_write:
+
+proc copy_after_write:
+
+proc text_after_destroy:
+    ensures return in a
+
+proc destroy_twice:
+
+proc write_own_text:
+
+proc write_after_reset:
+    borrows arena(context.temp_allocator)
+
+proc delete_text:
+
+proc make_unchecked:
+    ensures owns return.buf from a
+
+proc init_unchecked:
+    ensures owns return.buf from a
+
+proc write_unowned:

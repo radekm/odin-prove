@@ -91,8 +91,8 @@ test_examples :: proc(t: ^testing.T) {
 	expect_example(t, "slashpath", `17 of 17 procedures proved
 trusted: strings.clone, strings.contains, strings.join, strings.last_index, strings.split, utf8.decode_rune_in_string
 `)
-	expect_example(t, "text_match", `32 of 32 procedures proved
-trusted: gsub_allocator, gsub_builder, gsub_with, matcher_capture, matcher_capture_raw, matcher_find, matcher_match, pattern_case_insensitive_allocator, pattern_case_insensitive_builder, strings.index_byte, unicode.is_control, unicode.is_digit, unicode.is_graphic, unicode.is_letter, unicode.is_lower, unicode.is_punct, unicode.is_space, unicode.is_upper, unicode.to_lower, utf8.decode_rune_in_string
+	expect_example(t, "text_match", `34 of 34 procedures proved
+trusted: gsub_allocator, gsub_with, matcher_capture, matcher_capture_raw, matcher_find, matcher_match, pattern_case_insensitive_allocator, strings.index_byte, strings.to_string, strings.write_byte, strings.write_rune, strings.write_string, unicode.is_control, unicode.is_digit, unicode.is_graphic, unicode.is_letter, unicode.is_lower, unicode.is_punct, unicode.is_space, unicode.is_upper, unicode.to_lower, unicode.to_upper, utf8.decode_rune_in_string
 `)
 }
 

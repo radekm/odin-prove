@@ -74,6 +74,8 @@ What it means for proofs is described in [Loops](proofs.md#loops) and [Dynamic a
 - `append(&xs, x)` can free the old block, so pointers to it and copies of `xs` can't be used then. `xs = ys` frees nothing:
   pointers to the old block stay valid and the program must free it itself through another copy. `xs` and `ys` then share one
   block.
+- When `make([dynamic]T, 10, a)` fails, it returns an empty array with the allocator `a`. But `strings.builder_make(10, a)`
+  returns a builder without an allocator, so later writes to it succeed, they only use `context.allocator`.
 - `append(p, x)` does nothing when `p == nil` and the program continues.
 - `pop` of an empty array is checked only by `assert`, so with `-disable-assert` it reads outside of the array.
 

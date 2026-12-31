@@ -180,11 +180,11 @@ Tracing changes neither the result nor the queries.
 
 ## Larger examples
 
-[`examples/text_match`](../../examples/text_match) contains an unchanged copy of `core:text/match` with its proofs. 32 of its
-41 procedures are proved and the other 9 are `trusted`:
+[`examples/text_match`](../../examples/text_match) contains an unchanged copy of `core:text/match` with its proofs. 34 of its
+41 procedures are proved and the other 7 are `trusted`:
 
-- `gsub_allocator`, `gsub_builder`, `pattern_case_insensitive_allocator` and `pattern_case_insensitive_builder` use
-  `strings.Builder`,
+- `gsub_allocator` and `pattern_case_insensitive_allocator` use the text which `gsub_builder` and
+  `pattern_case_insensitive_builder` return from the builder of the caller. Contracts can't describe such a result yet,
 - `gsub_with` calls a pointer to a procedure,
 - `matcher_find`, `matcher_match`, `matcher_capture` and `matcher_capture_raw` have `#no_bounds_check`.
 
@@ -273,8 +273,8 @@ and only contracts of called library procedures are trusted. Some contracts say 
 - Ownership of single elements: a pointer to an owned block which was read from an array can't be used or freed.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
-- Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)`, `live` in `ensures` works
-  only for live parameters and values from `borrows live p^`.
+- Returning a pointer to memory which the procedure only borrows by `borrows list(first, a)` or `borrows owns b.buf`, `live` in
+  `ensures` works only for live parameters and values from `borrows live p^`.
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
 - Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and live n from first`.
   A loop therefore can't go through a list and store pointers to it or remove its nodes.

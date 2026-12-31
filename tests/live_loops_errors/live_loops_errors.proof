@@ -78,3 +78,8 @@ proc bad_takes_over:
 
 proc take:
     requires owns n from a
+
+proc bad_source_with_arena:
+    requires arena(a)
+    loop 1:
+        invariant live names from names and arena(a)

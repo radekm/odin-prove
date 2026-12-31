@@ -153,3 +153,10 @@ bad_takes_over :: proc(first: ^Node, a: Allocator) {
 take :: proc(n: ^Node, a: Allocator) {
 	free(n, a)
 }
+
+bad_source_with_arena :: proc(a: Allocator) {
+	names := [2]string{string(make([]u8, 3, a)), ""}
+	for _ in 0 ..< 3 { // ERROR: invariants own memory reachable from `names`, so nothing can be `live` from there
+		free_all(a)
+	}
+}

@@ -193,6 +193,18 @@ procedur a věří se jen kontraktům volaných knihovních procedur. Některé 
   `in allocator`.
 - `join` potřebuje `arena(context.temp_allocator)`, viz [stráže](proofs.md#stráže-dočasného-alokátoru).
 
+V [`examples/intrusive_list`](../../examples/intrusive_list) je nezměněný balíček `core:container/intrusive/list`, obousměrný
+seznam, jehož uzly jsou pole jiných struktur. Dokázaných je 13 z jeho 22 procedur a zbylých 9 je `trusted`:
+
+- `iterator_*` a `iterate_*` jsou generické,
+- `remove_by_proc` a `remove_by_proc_contextless` volají ukazatel na proceduru. Ta nesmí uzel uvolnit, protože ho seznam po volání
+  čte,
+- `move_before` a `move_after` používají seznam po `remove`, jejíž kontrakt ale neumí říct, jaké sousedy pak uzel má.
+
+Těla jsou dokázaná, ale většině volajících kontrakty nestačí. Po `push_back(&l, &two.node)` volající vlastní `two.node.prev`, ale
+neví, že je to předchozí `l.tail`, protože [`old`](proofs.md#jména) zatím nejde porovnávat. Uzly, které už v seznamu byly, tak
+ztratí a odmítne se i seznam ze dvou lokálních proměnných.
+
 ## Podporovaný kód
 
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo

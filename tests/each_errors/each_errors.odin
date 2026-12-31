@@ -85,7 +85,7 @@ other_source :: proc(s, other: string, a: Allocator) -> []string {
 	if len(parts) > 0 {
 		parts[0] = other
 	}
-	return parts // ERROR: `other_source` ensures `return == nil or (owns return from a and each x in return: live x from s)`
+	return parts // ERROR: `other_source` ensures `return == nil or (owns return from a and each x in return: x in s)`
 }
 
 owned_element :: proc(s: string, a: Allocator) -> []string {
@@ -133,7 +133,7 @@ unknown_argument :: proc(xs: []string) {
 
 bad_swap :: proc(xs: []string, other: string) {
 	xs[0] = other
-} // ERROR: `bad_swap` ensures `owns xs and each x in xs: live x`
+} // ERROR: `bad_swap` ensures `owns xs and each x in xs: x in other`
 
 reset_by_call :: proc(xs: []string, a: Allocator) {
 	with_arena(xs, a) // ERROR: `with_arena` needs live memory in `xs[_]`

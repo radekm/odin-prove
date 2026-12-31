@@ -70,27 +70,24 @@ proc many_fields:
     requires big.r == nil // ERROR: the type of `r` isn't known
 
 proc two_results:
-    ensures return == nil // ERROR: `return` needs exactly one result, there are 2
+    ensures return(2) == nil // ERROR: `return(2)` doesn't exist, the number of results is 2
 
 proc live_sources:
-    ensures live return from first // ERROR: `first` isn't a live parameter of `live_sources`, its field, or a value from `live`
-    ensures live return from a // ERROR: `a` isn't a live parameter
-    ensures live return from return // ERROR: `return` isn't a live parameter
-    ensures live return from second^ // ERROR: `second^` isn't a live parameter
-    ensures live return from second
+    ensures return in first // ERROR: `first` isn't a live parameter of `live_sources`, its field, or a value from `live`
+    ensures return in return // ERROR: `return` isn't a live parameter
+    ensures return in second
     requires first in a
 
 proc unknown_live_source:
-    ensures live return from third // ERROR: `third` isn't a parameter
+    ensures return in third // ERROR: `third` isn't a parameter
 
 proc live_sources_in_loop:
     loop 1:
-        invariant live n from a // ERROR: `a` has type `Allocator`, which contains no pointers
-        invariant live n from nil // ERROR: contains no pointers
-        invariant live n from first^ // ERROR: `first^` is read through a pointer
-        invariant live n from return // ERROR: `return`
-        invariant live n from n
-        invariant live n from first
+        invariant n in nil // ERROR: expected an allocator or a value with pointers, found type `untyped nil`
+        invariant n in old(first^) // ERROR: expected an allocator or a value with pointers, found type `Other`
+        invariant n in return // ERROR: `return`
+        invariant n in n
+        invariant n in first
 
 proc unnamed_result:
     loop 1:

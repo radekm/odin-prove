@@ -47,7 +47,7 @@ Loop_Proof :: struct {
 Assertion_Kind :: enum {
 	Owns, // `values` are the memory and its allocator, if any
 	In, // `values` are the memory and its allocator
-	Live, // memory which the caller keeps live during the call, `values[1]`, if any, is from where it came
+	Live, // memory which the caller keeps live during the call, or `p in x` for other values than allocators, then `x` is `values[1]`
 	Equal,
 	Not_Equal,
 	True, // `values[0]` is a boolean
@@ -95,10 +95,18 @@ Path_Root :: enum {
 	Element, // of `array`
 }
 
+Path_Qualifier :: enum {
+	None, // the name means the same as in the code
+	Param, // `param(name)`
+	Result, // `return(name)` or `return(0)`
+}
+
 Path :: struct {
-	pos:   tokenizer.Pos,
-	name:  string,
-	steps: []string, // names of fields or `^`
+	pos:       tokenizer.Pos,
+	name:      string,
+	qualifier: Path_Qualifier,
+	steps:     []string, // names of fields or `^`
+	is_old:    bool, // `old(...)`, the value from the beginning of the procedure
 
 	// set by `bind_assertion`
 	root:  Path_Root,
@@ -134,6 +142,9 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 		}
 		return is_name_byte(s[0])
 	}
+	is_qualifier :: proc(s: string) -> bool {
+		return s == "param" || s == "return" || s == "old"
+	}
 	peek :: proc(q: ^Parser, distance := 0) -> string {
 		return q.tokens[min(q.index + distance, len(q.tokens) - 1)].text
 	}
@@ -163,12 +174,46 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 		return next(q).text, true
 	}
 	parse_path :: proc(q: ^Parser) -> (path: Path, ok: bool) {
-		path.pos = q.tokens[q.index].pos
+		pos := q.tokens[q.index].pos
+		path.pos = pos
 		if peek(q) == `""` {
 			path.name = next(q).text
 			return path, true
 		}
 		path.name = expect_name(q, "a value") or_return
+		if peek(q) == "(" {
+			next(q)
+			switch path.name {
+			case "old":
+				path = parse_path(q) or_return
+				if path.is_old {
+					report(q.program, .Error, path.pos, "`old` is already used outside")
+					return
+				}
+				expect(q, ")") or_return
+				if peek(q) == "^" || peek(q) == "." {
+					report(q.program, .Error, q.tokens[q.index].pos, "`%s` must be inside `old`", peek(q))
+					return
+				}
+				path.pos, path.is_old = pos, true
+				return path, true
+			case "param":
+				path.qualifier = .Param
+				path.name = expect_name(q, "a name of a parameter") or_return
+			case "return":
+				path.qualifier = .Result
+				if text := peek(q); text != "" && '0' <= text[0] && text[0] <= '9' {
+					path.name = next(q).text
+				} else {
+					path.name = expect_name(q, "a name or a number of a result") or_return
+				}
+			case:
+				q.index -= 1
+				fail(q, "a value without arguments")
+				return
+			}
+			expect(q, ")") or_return
+		}
 		steps: [dynamic]string
 		for {
 			switch peek(q) {
@@ -259,8 +304,8 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			assertion.kind = .Live
 			append(&values, parse_path(q) or_return)
 			if peek(q) == "from" {
-				next(q)
-				append(&values, parse_path(q) or_return)
+				report(q.program, .Error, q.tokens[q.index].pos, "`from` can be used only with `owns`, write `p in x` here")
+				return
 			}
 
 		case peek(q) == "each" && is_name(peek(q, 1)) && peek(q, 2) == "in":
@@ -284,7 +329,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			assertion.kind = .False
 			append(&values, parse_path(q) or_return)
 
-		case is_name(peek(q)) && peek(q, 1) == "(":
+		case is_name(peek(q)) && peek(q, 1) == "(" && !is_qualifier(peek(q)):
 			assertion.predicate_name = next(q).text
 			assertion.kind = .Arena if assertion.predicate_name == "arena" else .Predicate
 			next(q)
@@ -384,6 +429,10 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			expect(q, ":") or_return
 			predicate.params = params[:]
 			predicate.body = parse_assertion(q) or_return
+			if is_qualifier(predicate.name) {
+				report(p, .Error, predicate.pos, "`%s` can't be a name of a predicate", predicate.name)
+				return false
+			}
 			if predicate.name == "arena" || predicate.name in proofs.predicates {
 				report(p, .Error, predicate.pos, "predicate `%s` already exists", predicate.name)
 				return false

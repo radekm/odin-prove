@@ -180,6 +180,7 @@ Scope :: struct {
 
 	context_allocator: Maybe(Term), // of a predicate, contracts have it in `params`
 
+	at_start:   bool, // it's for requirements of the verified procedure when its body starts
 	kept:       [dynamic]Kept_Allocator, // arrays which must keep their allocators
 	keeps_kept: bool, // the assertion is used again, so allocators are the same as in `kept`, otherwise they are added there
 }
@@ -198,7 +199,7 @@ Live_Argument :: struct {
 	value:     Value,
 }
 
-// `x` in invariants `live p from x`. It means the value from before the loop.
+// `x` in invariants `p in x`. The loop can't change it.
 Loop_Source :: struct {
 	path:    Path,
 	value:   Value,
@@ -242,7 +243,7 @@ clone_state :: proc(state: State) -> State {
 find_state :: proc(v: ^Verifier, state: State, contracts: []Contract = nil, with_ensures := false) -> Possibility {
 	// Predicates are unfolded only at the end, so a contradiction outside of them is found before unfolding without end.
 	try_path :: proc(v: ^Verifier, contracts: []Contract, with_ensures: bool) -> Possibility {
-		scope := Scope{params = v.params}
+		scope := Scope{params = v.params, at_start = true}
 		for contract in contracts {
 			if contract.kind != .Ensures && !produce(v, &scope, contract.assertion) {
 				return .Impossible if proves(v, FALSE) else .Possible
@@ -989,13 +990,24 @@ add_shared :: proc(v: ^Verifier, value: Value, type: string, allocator: Term, po
 		if kind == .String && allocator == v.forever {
 			allocator = v.static // strings can't be changed
 		}
-		for chunk in v.shared {
-			if chunk.pointer == pointer && chunk.allocator == allocator {
+		added := Chunk{kind = .Shared, pos = pos, pointer = pointer, allocator = allocator}
+		wider := -1
+		for chunk, i in v.shared {
+			if chunk.pointer != pointer {
+				continue
+			}
+			if chunk.allocator == allocator {
 				return
 			}
+			if wider < 0 && is_part_of(v, allocator, chunk.allocator) {
+				wider = i
+			}
 		}
-		append(&v.shared, Chunk{kind = .Shared, pos = pos, pointer = pointer, allocator = allocator})
-		trace_chunk(v, "+", v.shared[len(v.shared) - 1])
+		trace_chunk(v, "+", added)
+		if wider >= 0 { // `find_shared` returns the first one, the narrower one is lost less often
+			added, v.shared[wider] = v.shared[wider], added
+		}
+		append(&v.shared, added)
 	case .Struct:
 		for field, i in struct_fields(v.p, type) {
 			if i < len(value.fields) {
@@ -1361,7 +1373,7 @@ value_reach :: proc(
 	return reach, true
 }
 
-// Adds sources of all `live p from x` in the invariant. It must be called before the invariants are consumed.
+// Adds sources of all `p in x` in the invariant. It must be called before the invariants are consumed.
 add_loop_sources :: proc(
 	v: ^Verifier, scope: ^Scope, sources: ^[dynamic]Loop_Source, invariant: ^Assertion,
 ) -> (ok: bool) {
@@ -1399,8 +1411,8 @@ add_loop_sources :: proc(
 // Checks that no invariant took memory from the source.
 check_loop_source :: proc(v: ^Verifier, source: Loop_Source) -> (ok: bool) {
 	if source.is_loan && find_loan(v, source.region) < 0 {
-		fail(v, v.pos, "invariants own memory reachable from `%s`, so nothing can be `live` from there%s",
-		     path_text(source.path), explain_missing(v, .Block, data_pointer(source.value)))
+		fail(v, v.pos, "invariants own memory reachable from `%s`, so nothing can be `in %s`%s",
+		     path_text(source.path), path_text(source.path), explain_missing(v, .Block, data_pointer(source.value)))
 		return
 	}
 	return true
@@ -1676,20 +1688,16 @@ eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (
 	return make_not(v.solver, condition) if assertion.kind == .Not_Equal else condition, true
 }
 
-// Where the memory can be, if `live p from x` holds.
+// Where the memory can be, if `live p` or `p in x` holds.
 live_reach :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (reach: Reach) {
 	has_source := len(assertion.values) > 1
 	places := live_places(v.p, scope.callee) if scope.callee != nil else v.places
-	is_required := false // by the contract itself
-	for place in places {
-		is_required ||= place.assertion == assertion
-	}
-	if scope.callee == nil && !has_source && !is_required {
+	if scope.callee == nil && !has_source && !scope.at_start {
 		return reach_of(v, v.live)
 	}
 	for place, i in places {
 		is_source := !has_source || is_place_in(v.p, place, assertion.values[1])
-		if place.assertion == assertion if is_required else is_source {
+		if place.assertion == assertion if scope.at_start else is_source {
 			reach = join_reach(reach, v.loans[scope.loan + i].reach if scope.callee != nil else reach_of(v, v.regions[i]))
 		}
 	}
@@ -2521,7 +2529,16 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 		if chunk.allocator == v.static || is_region(v, chunk.allocator) {
 			index, is_param := slice.linear_search(v.regions, chunk.allocator)
 			if is_param && chunk.allocator != v.live {
-				return fmt.aprintf("live %s from %s", pointer, v.places[index].name)
+				place := v.places[index]
+				param := v.procedure.params[place.param]
+				name := place.name
+				for local in v.locals {
+					if local.name == param.name && local.entity != param.entity {
+						name = fmt.aprintf("param(%s)%s", param.name, place.name[len(param.name):])
+						break
+					}
+				}
+				return fmt.aprintf("%s in old(%s)" if place.assertion != nil else "%s in %s", pointer, name)
 			}
 			return fmt.aprintf("live %s", pointer)
 		}
@@ -2656,12 +2673,25 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 
 path_text :: proc(path: Path) -> string {
 	b := strings.builder_make()
-	strings.write_string(&b, path.name)
+	if path.is_old {
+		strings.write_string(&b, "old(")
+	}
+	switch path.qualifier {
+	case .None:
+		strings.write_string(&b, path.name)
+	case .Param:
+		fmt.sbprintf(&b, "param(%s)", path.name)
+	case .Result:
+		fmt.sbprintf(&b, "return(%s)", path.name)
+	}
 	for step in path.steps {
 		if step != "^" {
 			strings.write_string(&b, ".")
 		}
 		strings.write_string(&b, step)
+	}
+	if path.is_old {
+		strings.write_string(&b, ")")
 	}
 	return strings.to_string(b)
 }
@@ -2686,7 +2716,7 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 		return fmt.aprintf("%s in %s", path_text(values[0]), path_text(values[1]))
 	case .Live:
 		if len(values) > 1 {
-			return fmt.aprintf("live %s from %s", path_text(values[0]), path_text(values[1]))
+			return fmt.aprintf("%s in %s", path_text(values[0]), path_text(values[1]))
 		}
 		return fmt.aprintf("live %s", path_text(values[0]))
 	case .Equal:

@@ -107,7 +107,8 @@ in_loop :: proc(a: Allocator) {
 
 walked :: proc() {
 	last: ^Node
-	for n := &root; n != nil; n = n.next {
+	start := &root
+	for n := start; n != nil; n = n.next {
 		n.value += 1
 		last = n
 		first = n

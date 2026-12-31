@@ -1,6 +1,6 @@
 proc next_char:
     borrows owns rest and live rest^
-    ensures live return from rest^
+    ensures return in old(rest^)
 
 proc only_requires:
     borrows owns rest
@@ -8,15 +8,18 @@ proc only_requires:
 
 proc advance:
     borrows owns cursor and live cursor^
-    ensures live return from cursor^
+    ensures return in old(cursor^)
 
 proc next_match:
     borrows owns matcher and live matcher^
-    ensures live return from matcher^
+    ensures return in old(matcher^)
 
 proc split:
     borrows owns left and owns right and live left^ and live right^
-    ensures live return from left^
+    ensures return in old(left^) and left^ in old(left^) and right^ in old(right^)
+
+proc swap:
+    borrows owns left and owns right and live left^ and live right^
 
 proc with_owned:
     borrows owns cursor and live cursor^ and owns n from a
@@ -48,24 +51,30 @@ proc bad_store:
 
 proc bad_replaced:
     borrows owns cursor and live cursor^
+    ensures cursor^ in old(cursor^)
 
 proc bad_replaced_in_struct:
     borrows owns matcher and live matcher^
+    ensures matcher^ in old(matcher^)
 
 proc bad_local:
     borrows owns cursor and live cursor^
 
 proc bad_source:
     borrows owns left and owns right and live left^ and live right^
-    ensures live return from left^
+    ensures return in old(left^)
 
 proc bad_swapped:
     borrows owns left and owns right
-    borrows live left^ and live right^
+    requires live left^ and live right^
+    ensures left^ in old(left^) and right^ in old(right^)
+
+proc bad_after_swap:
+    requires owns left from a
 
 proc bad_new_value:
     requires owns rest and live rest^
-    ensures owns rest and live return from rest^
+    ensures owns rest and return in old(rest^)
 
 proc bad_borrowed_by_owned:
     requires owns first from a and first.next == nil
@@ -93,12 +102,12 @@ proc bad_loop:
 proc bad_loop_source:
     requires owns left and owns right and live left^ and live right^
     loop 1:
-        invariant live s from left^ and owns right
+        invariant s in old(left^) and owns right
 
 proc bad_freed_in_loop:
     requires owns s from a
     loop 1:
-        invariant live rest from s
+        invariant rest in s
 
 proc bad_cycle:
 

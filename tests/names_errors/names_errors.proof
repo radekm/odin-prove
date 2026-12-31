@@ -1,0 +1,48 @@
+proc look:
+
+proc change:
+    borrows owns list
+
+proc hidden_source:
+    loop 1:
+        invariant n in n
+
+proc changed_source:
+    loop 1:
+        invariant n in m
+
+proc changed_result:
+    loop 1:
+        invariant n in res
+
+proc changed_in_memory:
+    loop 1:
+        invariant n in list
+
+proc changed_by_call:
+    loop 1:
+        invariant n in list.first
+
+proc owned_source:
+    loop 1:
+        invariant owns p and n in list
+
+proc wrong_result:
+    ensures return(0) in a and return(1) in b
+
+proc wrong_plain_return:
+    ensures return in a
+
+proc wrong_after_start:
+    requires owns rest and live rest^
+    loop 1:
+        invariant owns rest and rest^ in old(rest^)
+
+proc wrong_param:
+    loop 1:
+        invariant n in param(n)
+
+proc skip:
+    borrows owns rest and live rest^
+
+proc kept_literal:

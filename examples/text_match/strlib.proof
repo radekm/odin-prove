@@ -30,12 +30,12 @@ proc find_aux:
 
 proc gmatch:
     borrows owns haystack and live haystack^
-    ensures live res from haystack^
+    ensures res in old(haystack^) and haystack^ in old(haystack^)
 
 proc gsub_builder:
     borrows owns builder and owns builder.buf
     loop 1:
-        invariant owns builder and owns builder.buf and live haystack from haystack
+        invariant owns builder and owns builder.buf and haystack in param(haystack)
 
 // Uses the result of `gsub_builder`, whose contract can't say that it's a part of `builder.buf`.
 trusted proc gsub_allocator:
@@ -46,19 +46,19 @@ trusted proc gsub_with:
 
 proc gfind:
     borrows owns haystack and live haystack^
-    ensures live res from haystack^
+    ensures res in old(haystack^) and haystack^ in old(haystack^)
 
 proc pattern_case_insensitive_builder:
     borrows owns builder and owns builder.buf
     loop 1:
-        invariant owns builder and owns builder.buf and live p from pattern
+        invariant owns builder and owns builder.buf and p in pattern
 
 // See `gsub_allocator`.
 trusted proc pattern_case_insensitive_allocator:
     ensures return == nil or owns return from allocator
 
 proc matcher_init:
-    ensures live res.haystack from haystack and live res.iter from haystack and live res.pattern from pattern
+    ensures res.haystack in haystack and res.iter in haystack and res.pattern in pattern
 
 // Has `#no_bounds_check`.
 trusted proc matcher_find:
@@ -76,7 +76,7 @@ trusted proc matcher_capture_raw:
 
 proc matcher_match_iter:
     borrows owns matcher and live matcher^
-    ensures live res from matcher^
+    ensures res in old(matcher^)
 
 proc matcher_captures_slice:
-    ensures live return from matcher
+    ensures return in matcher

@@ -93,10 +93,10 @@ proc store_to_live:
 proc store_to_live_part:
 
 proc element_of:
-    ensures live return from nodes
+    ensures return in nodes
 
 proc part_of:
-    ensures live return from nodes
+    ensures return in nodes
 
 proc borrowed_element_after_delete:
 

@@ -2,7 +2,7 @@ proc clone_bytes:
     ensures return == nil or owns return from a
 
 proc to_string:
-    ensures live return from bytes
+    ensures return in bytes
 
 proc owned_string:
 

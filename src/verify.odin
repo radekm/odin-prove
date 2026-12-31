@@ -271,7 +271,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	for place, i in v.places {
 		add_shared(v, live_value(v, procedure, v.params, place), place.type, v.regions[i], lit.pos)
 	}
-	scope := Scope{params = v.params}
+	scope := Scope{params = v.params, at_start = true}
 	for contract in contracts {
 		if contract.kind != .Ensures {
 			trace(v, "assume: `%s` requires `%s`", procedure.name, assertion_text(contract.assertion))
@@ -1576,7 +1576,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			trace(v, "check: %s", purpose)
 			if literal := slice_literal(v.p, arg, callee.params[place.param].type); literal != nil {
 				for contract in callee.proof.contracts {
-					is_returned := contract.kind == .Ensures && returns_from(v.p, contract.assertion, place)
+					is_returned := contract.kind != .Requires && returns_from(v.p, contract.assertion, place)
 					if len(literal.elems) > 0 && is_returned {
 						stop_unsupported(v, arg.pos, "borrowing from slice literal `%s`", expr_text(v, arg)) // it's on the stack
 						return
@@ -2297,6 +2297,30 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	if post != nil {
 		ast.walk(&visitor, post)
 	}
+	for source in sources { // invariants mean its current value, but `region` is from before the loop
+		entity := -1
+		#partial switch source.path.root {
+		case .Local:
+			entity = source.path.index
+		case .Result:
+			entity = v.procedure.results[source.path.index].entity
+		}
+		if entity < 0 {
+			continue
+		}
+		local := find_local(v, entity)
+		is_changed := slice.contains(finder.entities[:], entity)
+		if local.pointer != OPAQUE && (is_changed || finder.changes_memory) {
+			is_changed = find_variable(v, local, is_whole = false) < 0 || // it's owned by the invariants
+			             slice.contains(v.changed[:], Changed_Variable{stmt, entity})
+		}
+		if is_changed {
+			fail(v, v.pos, "the loop can change `%s`, but `p in x` in invariants needs `x` which stays the same, for example another " +
+			     "variable, or `param(x)` for a parameter `x`", local.name)
+			return
+		}
+	}
+
 	// Pointers in variables in memory are supposed to stay the same. When it isn't true, the variable is added to
 	// `v.changed` and the procedure is verified again.
 	unchanged_variables: [dynamic]Local // with values from the beginning of an iteration

@@ -97,29 +97,41 @@ bad_store :: proc(cursor: ^Cursor) {
 
 bad_replaced :: proc(cursor: ^Cursor, other: ^Node) {
 	cursor.node = other
-} // ERROR: `bad_replaced` ensures `owns cursor and live cursor^`
+} // ERROR: `bad_replaced` ensures `cursor^ in old(cursor^)`
 
 bad_replaced_in_struct :: proc(matcher: ^Matcher, other: string) {
 	matcher.captures[1] = other
-} // ERROR: `bad_replaced_in_struct` ensures `owns matcher and live matcher^`
+} // ERROR: `bad_replaced_in_struct` ensures `matcher^ in old(matcher^)`
 
 bad_local :: proc(cursor: ^Cursor) {
 	n: Node
 	cursor.node = &n
 } // ERROR: `bad_local` ensures `owns cursor and live cursor^`
 
+swap :: proc(left, right: ^string) {
+	left^, right^ = right^, left^
+}
+
 bad_source :: proc(left, right: ^string) -> string {
-	return next_char(right) // ERROR: `bad_source` ensures `live return from left^`
+	return next_char(right) // ERROR: `bad_source` ensures `return in old(left^)`
 }
 
 bad_swapped :: proc(left, right: ^string) {
 	left^, right^ = right^, left^
-} // ERROR: `bad_swapped` ensures `live left^ and live right^`
+} // ERROR: `bad_swapped` ensures `left^ in old(left^) and right^ in old(right^)`
+
+// Nothing says from which variable the new value is.
+bad_after_swap :: proc(left, right: string, a: Allocator) {
+	left_rest, right_rest := left, right
+	swap(&left_rest, &right_rest)
+	delete(left, a)
+	look(left_rest) // ERROR: `look` needs live memory in `s`
+}
 
 // The new value isn't from the old one, even though the caller keeps both of them live.
 bad_new_value :: proc(rest: ^string, other: string) -> string {
 	rest^ = other
-	return rest^ // ERROR: `bad_new_value` ensures `owns rest and live return from rest^`
+	return rest^ // ERROR: `bad_new_value` ensures `owns rest and return in old(rest^)`
 }
 
 bad_borrowed_by_owned :: proc(first: ^Node, a: Allocator) {
@@ -174,7 +186,7 @@ bad_loop :: proc(rest: ^string) -> string {
 
 bad_loop_source :: proc(left, right: ^string) {
 	s := left^
-	for len(s) > 0 { // ERROR: invariant `live s from left^ and owns right` must hold after each iteration
+	for len(s) > 0 { // ERROR: invariant `s in old(left^) and owns right` must hold after each iteration
 		s = right^
 	}
 }

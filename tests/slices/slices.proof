@@ -9,7 +9,7 @@ proc sort:
 
 proc create_and_delete:
     loop 1:
-        invariant live xs from xs
+        invariant xs in xs
 
 proc create:
     ensures return == nil or owns return from a
@@ -29,7 +29,7 @@ proc whole_slice:
     requires owns xs from a
 
 proc after_prefix:
-    ensures live return from s
+    ensures return in s
 
 proc borrowed_part:
 
@@ -37,7 +37,7 @@ proc static_part:
     ensures live return
 
 proc element_of:
-    ensures live return from nodes
+    ensures return in nodes
 
 proc borrowed_element:
 
@@ -58,12 +58,12 @@ proc known_elements:
 
 proc read_known_elements:
     loop 1:
-        invariant live nodes from nodes
+        invariant nodes in nodes
 
 proc slice_in_structure:
     borrows table(table, a)
     loop 1:
-        invariant live table from table and live sizes from sizes
+        invariant table in table and sizes in sizes
 
 proc slice_of_slices:
     requires arena(a)
@@ -75,7 +75,7 @@ proc share:
 proc owned_in_loop:
     requires owns xs from a
     loop 1:
-        invariant live rest from xs
+        invariant rest in xs
 
 proc walk_owned:
     requires owns xs from a
@@ -83,7 +83,7 @@ proc walk_owned:
         invariant owns xs from a
 
 proc find:
-    ensures live return from xs
+    ensures return in xs
 
 proc is_same_name:
     borrows owns n and owns n.name

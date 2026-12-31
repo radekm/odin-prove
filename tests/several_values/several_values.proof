@@ -1,7 +1,7 @@
 proc two_values:
 
 proc optional:
-    ensures live res from n
+    ensures res in n
 
 proc with_default:
     requires n == nil

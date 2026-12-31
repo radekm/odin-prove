@@ -7,6 +7,7 @@ import tool_format "core:odin/tool-format"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 
 Variable :: struct {
@@ -123,6 +124,47 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 		type := ""
 		switch {
+		case path.qualifier == .Param:
+			for param, i in names.params {
+				if param.name == path.name {
+					path.root, path.index, type = .Param, i, param.type
+				}
+			}
+			if path.root == .Unbound {
+				report(p, .Error, path.pos, "`%s` isn't a parameter", path.name)
+				return
+			}
+		case path.qualifier == .Result || path.name == "return":
+			if !names.has_results {
+				report(p, .Error, path.pos, "`return` can be used only in `ensures`")
+				return
+			}
+			index := 0
+			if is_number := path.name[0] <= '9'; is_number || path.qualifier == .None {
+				if is_number {
+					index = strconv.parse_int(path.name, 10) or_else max(int)
+				}
+				if index >= len(names.results) {
+					report(p, .Error, path.pos, "`%s` doesn't exist, the number of results is %d", path_text(path^), len(names.results))
+					return
+				}
+			} else {
+				index = -1
+				for result, i in names.results {
+					if result.name == path.name {
+						index = i
+					}
+				}
+				if index < 0 {
+					report(p, .Error, path.pos, "`%s` isn't a result", path.name)
+					return
+				}
+			}
+			if names.in_loop && names.results[index].name == "" {
+				report(p, .Error, path.pos, "`%s` isn't known in the loop yet", path_text(path^))
+				return
+			}
+			path.root, path.index, type = .Result, index, names.results[index].type
 		case names.each != nil && path.name == names.each.element_name:
 			path.root, path.array = .Element, &names.each.values[0]
 			type = element_type(p, path.array.types[len(path.array.steps)])
@@ -130,20 +172,6 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			path.root, type = .Empty_String, "untyped string"
 		case path.name == "nil":
 			path.root, type = .Nil, "untyped nil"
-		case path.name == "return":
-			if !names.has_results {
-				report(p, .Error, path.pos, "`return` can be used only in `ensures`")
-				return
-			}
-			if len(names.results) != 1 {
-				report(p, .Error, path.pos, "`return` needs exactly one result, there are %d", len(names.results))
-				return
-			}
-			if names.in_loop && names.results[0].name == "" {
-				report(p, .Error, path.pos, "`return` isn't known in the loop yet")
-				return
-			}
-			path.root, type = .Result, names.results[0].type
 		case:
 			#reverse for local in names.locals {
 				if local.name == path.name {
@@ -226,14 +254,35 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		if i == 1 {
 			visible.each = nil // all elements are in the same memory
 		}
-		if assertion.kind == .Live && i == 1 {
-			for param in names.params {
-				if param.name == value.name {
-					visible.locals = nil // the source is always a parameter, even when a local variable hides it
-				}
+		if value.is_old {
+			if !names.has_results || names.predicate != nil {
+				report(p, .Error, value.pos, "`old` can be used only in `ensures` and invariants")
+				return
+			}
+			if assertion.kind != .In || i != 1 {
+				report(p, .Error, value.pos, "`old` can be used only on the right side of `in` yet")
+				return
 			}
 		}
 		bind_path(p, &visible, &value) or_return
+		if value.is_old && value.root != .Param {
+			report(p, .Error, value.pos, "`%s` didn't exist at the beginning of the procedure, `old` can contain only parameters " +
+			       "and memory behind them, `param(x)` is the parameter hidden by a local variable", value.name)
+			return
+		}
+	}
+	if assertion.kind == .In && (path_kind(p, assertion.values[1]) != .Allocator || assertion.values[1].is_old) {
+		source := assertion.values[1]
+		if kind := path_kind(p, source); kind == .Nil || kind == .Allocator || source.root == .Empty_String ||
+		   is_plain(p, path_type(source)) {
+			report(p, .Error, source.pos, "expected an allocator or a value with pointers, found type `%s`", path_type(source))
+			return
+		}
+		if names.predicate != nil || !names.has_results {
+			report(p, .Error, source.pos, "expected an allocator, other values can be here only in `ensures` and invariants")
+			return
+		}
+		assertion.kind = .Live
 	}
 
 	values := assertion.values
@@ -284,10 +333,6 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			return
 		}
 		if assertion.kind == .Live && !names.has_results {
-			if len(values) > 1 {
-				report(p, .Error, values[1].pos, "`from` can't be used here, the caller chooses the memory")
-				return
-			}
 			if !slice.contains(full_steps(p, values[0]), "^") {
 				report(p, .Error, values[0].pos, "`live` is needed here only for values behind pointers from `owns`, like `live p^`")
 				return
@@ -453,8 +498,7 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 	return
 }
 
-// Checks `x` in all `live p from x`. In contracts it must be a `Live_Place`, invariants can borrow from any variable. It
-// must be called after all contracts are bound.
+// Checks `x` in all `p in x` where it isn't an allocator. It must be called after all contracts are bound.
 check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion, in_loop := false) -> (ok: bool) {
 	ok = true
 	for part in assertion.parts {
@@ -462,26 +506,19 @@ check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Asser
 	}
 	if assertion.kind == .Live && len(assertion.values) > 1 {
 		source := assertion.values[1]
+		reads_memory := slice.contains(full_steps(p, source), "^")
+		if reads_memory && !source.is_old {
+			report(p, .Error, source.pos, "`%s` is the current value, which isn't supported here yet, `old(%s)` is the one from the " +
+			       "beginning of the procedure", path_text(source), path_text(source))
+			return false
+		}
 		for place in live_places(p, procedure) {
 			if is_place_in(p, place, source) {
 				return
 			}
 		}
-		if in_loop {
-			for type in source.types[:len(source.steps)] {
-				if pointed_type(p, type) != "" {
-					report(p, .Error, source.pos, "`%s` is read through a pointer, `from` needs a variable or its field",
-					       path_text(source))
-					return false
-				}
-			}
-			type := source.types[len(source.steps)]
-			_, kind := resolve_type(p, type)
-			if kind == .Nil || kind == .Allocator || is_plain(p, type) {
-				report(p, .Error, source.pos, "`%s` has type `%s`, which contains no pointers", path_text(source), type)
-				return false
-			}
-			return
+		if in_loop && !reads_memory {
+			return // the loop can borrow from any variable
 		}
 		report(p, .Error, source.pos,
 		       "`%s` isn't a live parameter of `%s`, its field, or a value from `live` in `requires` or `borrows`",

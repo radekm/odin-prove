@@ -59,7 +59,7 @@ v `ensures` při návratu a v invariantu na začátku iterace. Když to nestač�
 - `return(x)` je pojmenovaný výsledek, `return(0)` první výsledek a `return(1)` druhý. Samotné `return` je zkratka za
   `return(0)`. Výsledky beze jména se v invariantech použít nedají.
 - `old(p^)` je hodnota, která za ukazatelem byla při zavolání procedury. Znamená to totéž v `ensures` i v invariantech, nikdy to
-  není hodnota před cyklem ani z předchozí iterace. Zatím smí být jen vpravo od `via`.
+  není hodnota před cyklem ani z předchozí iterace. Kde smí být, popisuje část [níže](#hodnoty-před-voláním).
 
 ```
 next_word :: proc(rest: ^string) -> string {
@@ -616,6 +616,56 @@ Volající má výsledek vypůjčený z `x` a platí pro něj totéž, jako kdy�
 - Když je `x` struktura, jejíž jedna část je vlastněná a jiná jen živá, může být výsledek z obou. Volající ho nesmí použít po
   ztrátě kterékoliv z nich.
 - Když je `x` jen živé díky `borrows live rest^`, musí se dál psát `old(rest^)`, viz [výše](#živé-hodnoty-za-vlastněným-ukazatelem).
+
+### Hodnoty před voláním
+
+```
+push :: proc(list: ^List, n: ^Node) {
+	n.next = list.first
+	list.first = n
+}
+
+two_variables :: proc() -> int {
+	list: List
+	a, b: Node
+	push(&list, &a)
+	push(&list, &b)
+	return a.value + b.value
+}
+
+clear_list :: proc(list: ^List) {
+	list.first = nil
+}
+```
+
+```
+proc push:
+    requires owns list and owns n and (list.first == nil or owns list.first)
+    ensures owns list and owns n and list.first == n and n.next == old(list.first)
+    ensures n.next != nil ==> owns n.next and n.next.next == old(list.first.next)
+
+proc two_variables:
+
+proc clear_list:
+    requires owns list and owns list.first
+    ensures owns list and owns old(list.first)
+```
+
+`n.next == old(list.first)` říká, že `n.next` je uzel, na který ukazovalo `list.first`, když se `push` zavolala. Bez toho by se
+`two_variables` odmítla: po druhém volání by vlastnila `b.next`, ale nevěděla by, že je to `&a`, takže by na konci chybělo
+vlastnictví `a`.
+
+- `old` smí být v porovnáních, jako `bool` (`old(list.is_shared) ==> ...`), za `owns`, v argumentech predikátů a vpravo od `via`,
+  ale jen v `ensures` a v invariantech.
+- `owns old(list.first)` vrátí paměť, kterou po volání nic jiného nepojmenuje, jako v `clear_list`.
+- Číst může jen paměť, kterou `requires` nebo `borrows` vlastní přímo pomocí `owns`. Po `requires nodes(list.first, a)` jde napsat
+  `old(list.first)`, ale ne `old(list.first.next)`.
+- Když se paměť vlastní jen někdy, potřebuje podmínku i `ensures`. Proto je před `old(list.first.next)` podmínka `n.next != nil`.
+- Je to jen hodnota. `return == old(list.first)` neříká, že je ta paměť ještě živá, k tomu je potřeba i `owns`.
+- `borrows owns n` o polích `n` po volání neříká nic, ani když je procedura nemění. Když je volající potřebují, musí být
+  v kontraktu `n.next == old(n.next)`.
+- Za `old(x)` nesmí být pole: `old(list.first.next)` je hodnota před voláním, současnou hodnotu pole původního uzlu zatím napsat
+  nejde. V `old` nesmí být ani alokátory.
 
 ### Rozporné předpoklady
 
@@ -1289,16 +1339,17 @@ loop      = "loop" ( NUMBER | LABEL ) ":" "invariant" assertion { "invariant" as
 
 assertion = conjunct { "or" conjunct } [ "==>" assertion ] .
 conjunct  = atom { "and" atom } .
-atom      = "owns" path [ "from" path ]
+atom      = "owns" operand [ "from" path ]
           | "live" path
           | path "in" path
-          | path "via" ( path | "old" "(" path ")" )
+          | path "via" operand
           | value ( "==" | "!=" ) value
-          | [ "!" ] path
+          | [ "!" ] operand
           | "each" NAME "in" path ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
-value     = path | '""' .
+value     = operand | '""' .
+operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
 root      = NAME | "nil" | "param" "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
 type      = { "^" } NAME [ "." NAME ] .

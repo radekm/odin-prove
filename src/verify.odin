@@ -166,8 +166,12 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 				text := expr_text(v, checkpoint.expr)
 				#partial switch e in checkpoint.expr.derived_expr {
 				case ^ast.Call_Expr:
-					if procedure.calls[e].callee.builtin == .Pop {
+					#partial switch procedure.calls[e].callee.builtin {
+					case .Pop:
 						add_diagnostic(v, .Error, e.pos, "`%s` always fails, because the array is empty", text)
+						continue
+					case .Remove, .Remove_Range, .Inject:
+						add_diagnostic(v, .Error, e.pos, "`%s` is always out of bounds", text)
 						continue
 					}
 					add_diagnostic(v, .Error, e.pos,
@@ -1507,7 +1511,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 		lose_chunk(v, index, fmt.aprintf("`%s`", expr_text(v, expr)))
 
-	case .Append, .Clear, .Pop, .Reserve, .Resize:
+	case .Append, .Clear, .Pop, .Pop_Safe, .Remove, .Remove_Range, .Reserve, .Resize, .Append_Nothing, .Inject, .Assign, .Shrink:
 		unreachable()
 
 	case .Free, .Delete:
@@ -1707,11 +1711,44 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 		results[i] = make_value(v, v.procedure.types[expr] if i == 0 else result.type)
 	}
 	v.called, v.results = call.callee, results
-	if operand == call.args[0] && builtin != .Pop && decide(v, is_null(v, place.pointer)) { // it does nothing
-		for result, i in call.callee.results {
-			results[i] = make_value(v, v.procedure.types[expr] if i == 0 else result.type, is_zero = true)
+
+	is_index :: proc(builtin: Builtin, arg: int) -> bool {
+		return arg == 1 && (builtin == .Inject || builtin == .Assign)
+	}
+	// Elements from the `arg` are added one by one, not the argument itself.
+	is_spread :: proc(v: ^Verifier, expr: ^ast.Call_Expr, arg: ^ast.Expr, element_kind: Type_Kind) -> bool {
+		_, kind := resolve_type(v.p, v.procedure.types[arg])
+		return expr.ellipsis.kind == .Ellipsis || kind == .String && element_kind != .String
+	}
+	// Bounds are checked before `nil` in `inject_at`, `assign_at` returns when the index is negative or nothing is assigned.
+	position, before_start := OPAQUE, FALSE
+	if builtin == .Inject || builtin == .Assign {
+		position = index_term(v, values[1], v.procedure.types[call.args[1]])
+		before_start = make_less(s, position, zero)
+	}
+	if builtin == .Inject {
+		check_bounds(v, expr, make_not(s, before_start)) or_return
+	}
+	if operand == call.args[0] {
+		reads_nil := TRUE // `nil` is an error
+		#partial switch builtin {
+		case .Assign:
+			reads_nil = make_not(s, before_start)
+			for arg, i in call.args[2:] {
+				if is_spread(v, expr, arg, element_kind) {
+					reads_nil = make_and(s, reads_nil, make_not(s, is_empty(v, values[i + 2])))
+				}
+			}
+		case .Append, .Append_Nothing, .Clear, .Inject, .Reserve, .Resize, .Shrink:
+			reads_nil = FALSE
 		}
-		return results, true
+		if reads_nil != TRUE && decide(v, is_null(v, place.pointer)) && !decide(v, reads_nil) { // it does nothing
+			for result, i in call.callee.results {
+				is_known := builtin != .Assign || i > 0
+				results[i] = make_value(v, v.procedure.types[expr] if i == 0 else result.type, is_zero = is_known)
+			}
+			return results, true
+		}
 	}
 	array := read_place(v, place, type) or_return
 	pointer, length := data_pointer(array), array.fields[1].term
@@ -1724,11 +1761,44 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 		changed.fields[1].term = zero
 		store(v, place, changed) or_return
 		return results, true
-	case .Pop:
-		check_bounds(v, expr, make_less(s, zero, length)) or_return
-		last := Place{entity = -1, pointer = pointer, type = memory, expr = place.expr, is_iterated = true}
-		last.fields = slice.clone([]Place_Field{{-1, element_type}})
-		results[0] = read_place(v, last, element_type) or_return
+	case .Pop, .Pop_Safe, .Remove, .Remove_Range:
+		#partial switch builtin {
+		case .Pop:
+			check_bounds(v, expr, make_less(s, zero, length)) or_return
+		case .Pop_Safe:
+			if decide(v, make_equal(s, length, zero)) {
+				results[0], results[1].term = make_value(v, element_type, is_zero = true), FALSE
+				return results, true
+			}
+			results[1].term = TRUE
+		case .Remove:
+			removed := index_term(v, values[1], v.procedure.types[call.args[1]])
+			check_bounds(v, expr, make_and(s, make_not(s, make_less(s, removed, zero)), make_less(s, removed, length))) or_return
+		case .Remove_Range:
+			low := index_term(v, values[1], v.procedure.types[call.args[1]])
+			high := index_term(v, values[2], v.procedure.types[call.args[2]])
+			is_ordered := make_and(s, make_not(s, make_less(s, low, zero)), make_not(s, make_less(s, high, low)))
+			check_bounds(v, expr, make_and(s, is_ordered, make_not(s, make_less(s, length, high)))) or_return
+			if decide(v, make_equal(s, low, high)) {
+				return results, true
+			}
+		}
+		any_element := Place{entity = -1, pointer = pointer, type = memory, expr = place.expr, is_iterated = true}
+		any_element.fields = slice.clone([]Place_Field{{-1, element_type}})
+		element := read_place(v, any_element, element_type) or_return
+		if builtin == .Pop || builtin == .Pop_Safe {
+			results[0] = element
+		}
+		if !strings.has_prefix(call.callee.name, "pop") || strings.has_prefix(call.callee.name, "pop_front") {
+			// Other elements move inside of the block, so everything known about them stays true. The last one could be removed
+			// too, but it isn't distinguished.
+			block, _ := access(v, any_element) or_return
+			if block.kind == .Shared {
+				store(v, any_element, element) or_return
+			} else if !is_plain(v.p, element_type) {
+				end_loans(v, block^, fmt.aprintf("`%s` moved elements", text))
+			}
+		}
 		new_length := make_symbol(s, .Int)
 		assume(v, make_and(s, make_not(s, make_less(s, new_length, zero)), make_less(s, new_length, length)))
 		changed.fields[1].term = new_length
@@ -1736,13 +1806,16 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 		return results, true
 	}
 
-	// The array grows. It isn't known whether the memory moves, so everything which refers to the old one is lost.
+	// The array grows or shrinks. It isn't known whether the memory moves, so everything which refers to the old one is lost.
 	new_elements: [dynamic]Value
-	is_longer := false // surely, unless the allocation fails
-	for arg, i in call.args[1:] if builtin == .Append else nil {
+	is_longer := builtin == .Append_Nothing // surely, unless the allocation fails
+	adds_elements := builtin == .Append || builtin == .Inject || builtin == .Assign
+	for arg, i in call.args[1:] if adds_elements else nil {
+		if is_index(builtin, i + 1) {
+			continue
+		}
 		value, arg_type := values[i + 1], v.procedure.types[arg]
-		_, kind := resolve_type(v.p, arg_type)
-		if expr.ellipsis.kind != .Ellipsis && (kind != .String || element_kind == .String) {
+		if !is_spread(v, expr, arg, element_kind) {
 			append(&new_elements, convert(v, value, arg_type, element_type))
 			is_longer = true
 			continue
@@ -1763,7 +1836,8 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 	if index < 0 && !proves(v, is_nil) {
 		reason := explain_missing(v, .Block, pointer)
 		if shared := find_shared(v, pointer); shared >= 0 {
-			reason = fmt.aprintf("\n\tonly `%s` is, and such arrays can't grow", describe_chunk(v, v.shared[shared]))
+			reason = fmt.aprintf("\n\tonly `%s` is, and such arrays can't %s", describe_chunk(v, v.shared[shared]),
+			                     "shrink" if builtin == .Shrink else "grow")
 		}
 		fail(v, expr.pos, "`%s` needs `owns %s`, which isn't proved%s", text, name, reason)
 		return
@@ -1797,19 +1871,45 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 	new_pointer, new_length, new_capacity := make_symbol(s, .Int), make_symbol(s, .Int), make_symbol(s, .Int)
 	has_error := make_not(s, is_null(v, results[len(results) - 1].term))
 	stays_nil := is_null(v, new_pointer)
-	assume(v, make_or(s, is_nil, make_not(s, stays_nil)))
+	if builtin == .Shrink { // it can lose the whole block
+		assume(v, make_or(s, make_not(s, is_nil), stays_nil))
+		assume(v, make_not(s, make_less(s, array.fields[2].term, new_capacity)))
+	} else {
+		assume(v, make_or(s, is_nil, make_not(s, stays_nil)))
+		assume(v, make_not(s, make_less(s, new_capacity, array.fields[2].term)))
+	}
 	assume(v, make_not(s, make_less(s, new_length, zero)))
-	assume(v, make_not(s, make_less(s, new_capacity, array.fields[2].term)))
 	changed.fields[0].term, changed.fields[1].term, changed.fields[2].term = new_pointer, new_length, new_capacity
 	is_enough := TRUE // it may not have been necessary to allocate
 	#partial switch builtin {
-	case .Append:
+	case .Append, .Append_Nothing:
 		assume(v, make_not(s, make_less(s, new_length, length)))
 		assume(v, make_not(s, make_less(s, results[0].term, zero)))
 		if is_longer {
+			count := i128(max(len(call.args) - 1, 1))
 			assume(v, make_or(s, has_error, make_and(s, make_less(s, length, new_length), make_not(s, stays_nil))))
-			assume(v, make_or(s, has_error, make_equal(s, results[0].term, make_integer(s, i128(len(call.args) - 1)))))
+			assume(v, make_or(s, has_error, make_equal(s, results[0].term, make_integer(s, count))))
 		}
+	case .Inject, .Assign:
+		is_done := results[0].term
+		assume(v, make_equal(s, is_done, make_and(s, make_not(s, has_error), make_not(s, before_start))))
+		assume(v, make_not(s, make_less(s, new_length, length)))
+		assume(v, make_or(s, is_done, make_equal(s, new_length, length)))
+		if is_longer {
+			assume(v, make_or(s, make_not(s, is_done), make_less(s, position, new_length)))
+			if builtin == .Inject {
+				assume(v, make_or(s, make_not(s, is_done), make_less(s, length, new_length)))
+			}
+			is_longer = false // the size can overflow, then not even the allocator is set
+		}
+	case .Shrink:
+		assume(v, make_not(s, make_less(s, length, new_length)))
+		is_cut := FALSE
+		if len(call.args) > 1 {
+			wanted := index_term(v, values[1], v.procedure.types[call.args[1]])
+			is_cut = make_and(s, make_less(s, wanted, length), make_not(s, make_less(s, wanted, zero)))
+		}
+		assume(v, make_or(s, is_cut, make_equal(s, new_length, length)))
 	case .Reserve:
 		capacity := index_term(v, values[1], v.procedure.types[call.args[1]])
 		is_enough = make_not(s, make_less(s, array.fields[2].term, capacity))
@@ -1836,6 +1936,12 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 	}
 	if index >= 0 {
 		lose_chunk(v, index, fmt.aprintf("`%s` may have moved it", text))
+	}
+	// `append` expects a part of the same array, these procedures read it after the old memory was freed.
+	for arg, i in call.args[1:] if builtin == .Inject || builtin == .Assign else nil {
+		if !is_index(builtin, i + 1) && is_spread(v, expr, arg, element_kind) {
+			check_readable(v, arg, values[i + 1]) or_return
+		}
 	}
 	block.pos, block.pointer = expr.pos, new_pointer
 	for element in new_elements {

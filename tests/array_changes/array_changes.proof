@@ -1,0 +1,56 @@
+proc numbers:
+    ensures owns return from a
+
+proc remove:
+    borrows owns xs and owns xs^
+
+proc keep_pointers:
+
+proc queue:
+    loop 1:
+        invariant owns xs from a and each x in xs: x via words
+    loop 2:
+        invariant owns xs from a and each x in xs: x via words
+    loop 3:
+        invariant owns xs from a and each x in xs: x via words
+
+proc last_or_zero:
+    borrows owns xs and owns xs^
+
+proc insert:
+    loop 1:
+        invariant owns xs from a
+
+proc insert_all:
+    requires owns xs and owns xs^ and owns text and owns text^
+    ensures owns xs and owns xs^ and owns text and owns text^
+
+proc checked:
+    ensures owns xs from a
+
+proc through_nil:
+    borrows xs == nil or (owns xs and owns xs^)
+
+proc shrink_all:
+
+proc zero_values:
+
+proc not_zeroed:
+
+proc remove_child:
+    requires tree in a
+    ensures return in a
+
+proc remove_in_loop:
+    borrows owns xs and owns xs^
+    loop 1:
+        invariant owns xs and owns xs^
+    loop 2:
+        invariant owns xs and owns xs^
+
+proc words:
+    ensures owns return from a and each x in return: x via s
+    loop 1:
+        invariant owns res from a and each x in res: x via s
+
+proc move_numbers:

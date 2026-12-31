@@ -2,7 +2,8 @@
 
 odin-prove ověřuje, že každý přístup programu v Odinu míří do živé paměti a že se nic neuvolní dvakrát ani špatným
 alokátorem. Neuvolněná paměť není chyba. `nil`, vlákna a výsledky procedur se nekontrolují. Meze řezů kontroluje program za
-běhu, proto nejde použít `#no_bounds_check` ani `-no-bounds-check`.
+běhu, proto nejde použít `#no_bounds_check` ani `-no-bounds-check`. `pop` na prázdném dynamickém poli hlídá `assert`, takže program,
+který `pop` volá, se nesmí přeložit s `-disable-assert`.
 
 Výsledek platí jen pro běhy, které nesáhnou na paměť přes `nil`. Ověřovač předpokládá, že tam program skončí, ale
 překladač může takový přístup vynechat nebo místo něj použít nesmyslnou hodnotu a pokračovat. Přístup, který vede přes
@@ -232,8 +233,8 @@ procedur a věří se jen kontraktům volaných knihovních procedur. Některé 
   `#caller_expression`, konstanty a oba alokátory z `context`. Argument s jinou výchozí hodnotou, například s globální
   proměnnou, ve které je ukazatel, se musí předat výslovně. U knihovních procedur se znají jen hodnoty zapsané přímo
   v deklaraci, ne konstanty.
-- Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy
-  a řetězce, `copy` a `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
+- Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy,
+  řetězce a dynamická pole, `append`, `pop`, `clear`, `reserve` a `resize` pro dynamická pole, `copy` a `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
   [`contracts`](../../contracts), další jde [doplnit](proofs.md#knihovní-procedury). Kontrakty balíčků, které nejsou
   součástí Odinu, zatím psát nejde.
 - Typy z jiných balíčků, i když je program nejmenuje: po `m := match.matcher_init(s, "%a+")` jdou číst pole `m` a psát
@@ -245,12 +246,14 @@ procedur a věří se jen kontraktům volaných knihovních procedur. Některé 
 
 ## Co se zatím neověřuje
 
-- Parametry jiných typů než ukazatel, řetězec, řez, číslo, `bool`, výčet, alokátor, pole pevné délky a struktura. Paměť, která obsahuje
+- Parametry jiných typů než ukazatel, řetězec, řez, dynamické pole, číslo, `bool`, výčet, alokátor, pole pevné délky a struktura. Paměť, která obsahuje
   jiné typy, například mapy nebo `any`, nejde předat jako [živý parametr](proofs.md#živé-parametry) a uložit je do
   paměti, která je `in a`, také nejde.
 - Pole struktur, jejichž typ ověřovač nedokáže zjistit, například `[size_of(T)]u8`: po `new`, deklaraci bez hodnoty nebo
   v literálu, který je neuvádí, se neví, že jsou nulová.
-- Dynamická pole, mapy, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
+- Ostatní procedury pro dynamická pole, například `shrink`, `inject_at` nebo `ordered_remove`, a literály `[dynamic]T{...}`
+  s prvky. Dynamické pole v globální proměnné nejde zvětšit.
+- Mapy, `[dynamic; N]T`, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
 - Ostatní převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
 - Literály řezů mimo volání a literály s poli dostupnými přes `using`.
 - Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.

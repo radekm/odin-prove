@@ -166,6 +166,10 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 				text := expr_text(v, checkpoint.expr)
 				#partial switch e in checkpoint.expr.derived_expr {
 				case ^ast.Call_Expr:
+					if procedure.calls[e].callee.builtin == .Pop {
+						add_diagnostic(v, .Error, e.pos, "`%s` always fails, because the array is empty", text)
+						continue
+					}
 					add_diagnostic(v, .Error, e.pos,
 					               "`%s` can never return, because `ensures` of `%s` contradict what is known here", text,
 					               procedure.calls[e].callee.name)
@@ -436,7 +440,7 @@ convert :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
 			#partial switch to_kind {
 			case .Pointer, .Boolean, .Number, .Enum:
 				return value
-			case .Slice: // from `nil`
+			case .Slice, .Dynamic: // from `nil`
 				return make_value(v, to, is_zero = true)
 			}
 		}
@@ -669,6 +673,16 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		} else {
 			value, source = eval_sliced(v, e.expr) or_return
 		}
+		whole := value
+		sliced_type := indexed_type(v.p, v.procedure.types[e.expr])
+		if _, kind := resolve_type(v.p, sliced_type); kind == .Dynamic { // even `xs[:]` is only a part, it can't grow
+			value = {OPAQUE, make([]Value, 2)}
+			base, base_type := data_pointer(whole), memory_type(v.p, sliced_type)
+			name := fmt.aprintf("%s[:]", expr_text(v, e.expr))
+			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name)
+			value.fields[1] = whole.fields[1]
+			assume(v, make_equal(s, is_null(v, value.fields[0].term), is_null(v, base)))
+		}
 		pointer, length := data_pointer(value), value.fields[1].term
 		low, high := make_integer(s, 0), length
 		if e.low != nil {
@@ -677,7 +691,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		if e.high != nil {
 			high = index_term(v, eval(v, e.high) or_return, v.procedure.types[e.high])
 		}
-		check_sliced(v, source, value, {e.low, e.high}) or_return
+		check_sliced(v, source, whole, {e.low, e.high}) or_return
 		is_ordered := make_and(s, make_not(s, make_less(s, low, make_integer(s, 0))), make_not(s, make_less(s, high, low)))
 		check_bounds(v, expr, make_and(s, is_ordered, make_not(s, make_less(s, length, high)))) or_return
 		starts_at_zero := proves(v, make_equal(s, low, make_integer(s, 0)))
@@ -713,8 +727,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 				return {term = make_integer(s, array_length(array))}, true // the compiler doesn't evaluate the argument
 			}
 			value, _ = eval_sliced(v, e.args[0]) or_return
-			assume(v, make_not(s, make_less(s, value.fields[1].term, make_integer(s, 0))))
-			return value.fields[1], true
+			size := value.fields[2 if name == "cap" else 1]
+			assume(v, make_not(s, make_less(s, size.term, make_integer(s, 0))))
+			return size, true
 		}
 		results := eval_call(v, e) or_return
 		return results[0] if len(results) > 0 else Value{term = OPAQUE}, true
@@ -865,8 +880,8 @@ uncopied_slice :: proc(v: ^Verifier, expr: ^ast.Expr) -> ^ast.Expr {
 	return whole
 }
 
-// Evaluates `xs` in `xs[i]`, `xs[i:j]` or `len(xs)`, it can also be a pointer to a slice or a string. `source` is where the
-// slice was read from, its `expr` is nil when it wasn't in memory.
+// Evaluates `xs` in `xs[i]`, `xs[i:j]` or `len(xs)`, it can also be a pointer to a slice, a dynamic array or a string. `source`
+// is where it was read from, its `expr` is nil when it can't change.
 eval_sliced :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, source: Place, ok: bool) {
 	operand := uncopied_slice(v, expr)
 	type := v.procedure.types[operand]
@@ -874,12 +889,18 @@ eval_sliced :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, source: Pla
 		pointer := eval(v, operand) or_return
 		source = {entity = -1, pointer = pointer.term, type = pointed, expr = operand}
 		type = pointed
-	} else if is_in_memory(v, operand) {
+	} else if is_in_memory(v, operand) || is_dynamic_variable(v, operand) {
 		source = eval_place(v, operand) or_return
 	} else {
 		return eval(v, operand) or_return, {}, true
 	}
 	return read_place(v, source, type) or_return, source, true
+}
+
+// Whether it's a dynamic array in a variable which isn't in memory. Calls like `append(&xs, x)` still change it.
+is_dynamic_variable :: proc(v: ^Verifier, expr: ^ast.Expr) -> bool {
+	_, kind := resolve_type(v.p, v.procedure.types[expr])
+	return kind == .Dynamic && root_entity(v, expr) >= 0
 }
 
 // After indices are evaluated, the compiler can read the length or the pointer again. They must be the same as in `value`.
@@ -915,9 +936,11 @@ check_sliced :: proc(v: ^Verifier, source: Place, value: Value, indices: []^ast.
 	if root := root_entity(v, source.expr); sliced == type && root in v.p.globals && root not_in v.p.changed_globals {
 		return true
 	}
-	block, _ := access(v, source) or_return
-	if block.kind == .Shared && is_region(v, block.allocator) {
-		return true // no pointers can be stored there
+	if source.entity < 0 {
+		block, _ := access(v, source) or_return
+		if block.kind == .Shared && is_region(v, block.allocator) {
+			return true // no pointers can be stored there
+		}
 	}
 	if !proves_same(v, value, read_place(v, source, sliced) or_return) {
 		fail(v, source.expr.pos,
@@ -1021,7 +1044,7 @@ add_element :: proc(v: ^Verifier, array: Value, type: string, element: Value) ->
 		switch kind {
 		case .Nil, .Boolean, .Number, .Enum, .Allocator:
 			return true
-		case .Pointer, .String, .Slice:
+		case .Pointer, .String, .Slice, .Dynamic:
 			return data_pointer(value) == v.static || data_pointer(value) == make_integer(v.solver, 0)
 		case .Array:
 			for element in value.fields {
@@ -1053,18 +1076,20 @@ check_compared_strings :: proc(v: ^Verifier, left, right: Value, left_expr, righ
 	if kind != .String || proves_no_memory(v, left) || proves_no_memory(v, right) {
 		return true
 	}
-	for value, i in ([]Value{left, right}) {
-		pointer := data_pointer(value)
-		if find_shared(v, pointer) >= 0 {
-			continue
-		}
-		index, _ := find_owned_array(v, pointer, ELEMENTS + "u8")
-		if index < 0 && find_shared(v, pointer) < 0 { // a predicate could have been unfolded
-			expr := left_expr if i == 0 else right_expr
-			fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr),
-			     explain_missing(v, .Block, pointer))
-			return
-		}
+	return check_readable(v, left_expr, left) && check_readable(v, right_expr, right)
+}
+
+// Checks that all elements of a string or a slice are live. Unlike `access` it doesn't say that there are some.
+check_readable :: proc(v: ^Verifier, expr: ^ast.Expr, value: Value) -> (ok: bool) {
+	pointer := data_pointer(value)
+	if proves_no_memory(v, value) || find_shared(v, pointer) >= 0 {
+		return true
+	}
+	index, _ := find_owned_array(v, pointer, memory_type(v.p, v.procedure.types[expr]))
+	if index < 0 && find_shared(v, pointer) < 0 { // a predicate could have been unfolded
+		fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr),
+		     explain_missing(v, .Block, pointer))
+		return
 	}
 	return true
 }
@@ -1084,7 +1109,7 @@ compare :: proc(
 		if is_float(v.p, type) {
 			return make_value(v, "bool") // NaN isn't equal to itself
 		}
-		if kind == .Slice && is_equality { // the other side is `nil`
+		if (kind == .Slice || kind == .Dynamic) && is_equality { // the other side is `nil`
 			assume_nil_is_empty(v, left, left_type)
 			assume_nil_is_empty(v, right, right_type)
 			return negate_if(s, make_equal(s, data_pointer(left), data_pointer(right)), operator == .Not_Eq)
@@ -1237,9 +1262,47 @@ eval_list :: proc(v: ^Verifier, exprs: []^ast.Expr, expected: int) -> (values: [
 	return value_list[:], type_list[:], true
 }
 
+// Checks that the call can allocate from the allocator. `text` is its name.
+check_allocator :: proc(
+	v: ^Verifier, expr: ^ast.Call_Expr, allocator: Term, text: string, pos: tokenizer.Pos,
+) -> (ok: bool) {
+	if is_usable(v, allocator) || find_arena(v, allocator) >= 0 {
+		return true
+	}
+	for own_param, i in v.procedure.params {
+		if !can_be_arena(v.procedure, i) || !proves(v, make_equal(v.solver, v.params[i].term, allocator)) {
+			continue
+		}
+		if len(v.missing) > 0 {
+			fail(v, expr.pos, "`%s` uses `%s`, which may be the same arena as `%s`, unless a contract of `%s` mentions `%s`",
+			     expr_text(v, expr), text, describe_term(v, v.missing[0]), v.procedure.name, own_param.name)
+			return
+		}
+		return true
+	}
+	is_known := false
+	for lost in v.lost {
+		is_known ||= lost.kind == .Arena && proves(v, make_equal(v.solver, lost.allocator, allocator))
+	}
+	for _, i in v.procedure.params {
+		is_known ||= v.params[i].term == allocator && requires_arena(v.procedure, i)
+	}
+	if is_known {
+		arena := describe_chunk(v, {kind = .Arena, allocator = allocator})
+		fail(v, expr.pos, "`%s` uses `%s`, but `%s` isn't owned here%s", expr_text(v, expr), text, arena,
+		     explain_missing(v, .Arena, allocator))
+		return
+	}
+	stop_unsupported(v, pos, "allocator `%s`, which isn't a parameter,", text)
+	return
+}
+
 eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: bool) {
 	call := v.procedure.calls[expr]
 	callee := call.callee
+	if callee.builtin in ARRAY_BUILTINS {
+		return eval_array_call(v, expr, call)
+	}
 	args := make([]Value, len(callee.params))
 	for param, i in callee.params {
 		if is_context(param) {
@@ -1257,7 +1320,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 		index, _ := slice.linear_search(call.args, value)
 		param_type := callee.params[index].type
-		if (callee.builtin == .New || callee.builtin == .Make) && index == 0 {
+		if (callee.builtin == .New || callee.builtin == .Make || callee.builtin == .Make_Dynamic) && index == 0 {
 			continue
 		}
 		if literal := slice_literal(v.p, value, param_type); literal != nil {
@@ -1287,47 +1350,12 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			   can_be_arena(call.callee, i) != is_before {
 				continue
 			}
-			allocator := args[i].term
-			if is_usable(v, allocator) || find_arena(v, allocator) >= 0 {
-				continue
-			}
 			text := param.name
+			arg := call.args[i]
 			if !is_context(param) {
-				arg := call.args[i]
 				text = expr_text(v, arg) if arg != nil else call.callee.file.src[param.default.pos.offset:param.default.end.offset]
 			}
-			is_same := false
-			for own_param, j in v.procedure.params {
-				if !can_be_arena(v.procedure, j) || !proves(v, make_equal(v.solver, v.params[j].term, allocator)) {
-					continue
-				}
-				if len(v.missing) > 0 {
-					fail(v, expr.pos, "`%s` uses `%s`, which may be the same arena as `%s`, unless a contract of `%s` mentions `%s`",
-					     expr_text(v, expr), text, describe_term(v, v.missing[0]), v.procedure.name, own_param.name)
-					return
-				}
-				is_same = true
-				break
-			}
-			if is_same {
-				continue
-			}
-			is_known := false
-			for lost in v.lost {
-				is_known ||= lost.kind == .Arena && proves(v, make_equal(v.solver, lost.allocator, allocator))
-			}
-			for _, j in v.procedure.params {
-				is_known ||= v.params[j].term == allocator && requires_arena(v.procedure, j)
-			}
-			if is_known {
-				arena := describe_chunk(v, {kind = .Arena, allocator = allocator})
-				fail(v, expr.pos, "`%s` uses `%s`, but `%s` isn't owned here%s", expr_text(v, expr), text, arena,
-				     explain_missing(v, .Arena, allocator))
-				return
-			}
-			pos := call.args[i].pos if call.args[i] != nil else expr.pos
-			stop_unsupported(v, pos, "allocator `%s`, which isn't a parameter,", text)
-			return
+			check_allocator(v, expr, args[i].term, text, arg.pos if arg != nil else expr.pos) or_return
 		}
 		return true
 	}
@@ -1375,6 +1403,67 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			block.value = make_value(v, block.type, is_zero = true)
 			add_block(v, block)
 		}
+
+	case .Make_Dynamic:
+		check_allocators(v, expr, call, args) or_return
+		s := v.solver
+		zero := make_integer(s, 0)
+		allocator, length := zero, zero
+		capacity := OPAQUE
+		for param, i in callee.params {
+			switch param.name {
+			case "len":
+				length = index_term(v, args[i], v.procedure.types[call.args[i]])
+			case "cap":
+				capacity = index_term(v, args[i], v.procedure.types[call.args[i]])
+			case "allocator":
+				allocator = args[i].term
+			}
+		}
+		if capacity == OPAQUE {
+			capacity = length
+		}
+		// Otherwise it panics.
+		assume(v, make_and(s, make_not(s, make_less(s, length, zero)), make_not(s, make_less(s, capacity, length))))
+		if capacity == zero {
+			results[0] = make_value(v, v.procedure.types[expr], is_zero = true)
+			results[0].fields[3].term = allocator
+			break
+		}
+		// The path isn't split, because it would be needed for each array.
+		array := make_value(v, v.procedure.types[expr])
+		array.fields[3].term = allocator
+		results[0] = array
+		block := Chunk{kind = .Block, pos = expr.pos, pointer = data_pointer(array), allocator = allocator}
+		block.type = memory_type(v.p, v.procedure.types[expr])
+		block.value = make_value(v, block.type, is_zero = true)
+		add_block(v, block)
+		has_memory := make_not(s, is_null(v, block.pointer))
+		has_memory = make_and(s, has_memory, make_not(s, make_equal(s, capacity, zero)))
+		has_memory = make_and(s, has_memory, make_equal(s, array.fields[1].term, length))
+		has_memory = make_and(s, has_memory, make_equal(s, array.fields[2].term, capacity))
+		has_memory = make_and(s, has_memory, is_null(v, results[1].term)) // there is no error
+		is_nil := make_and(s, is_null(v, block.pointer), is_empty(v, array))
+		is_nil = make_and(s, is_nil, make_equal(s, array.fields[2].term, zero))
+		is_nil = make_and(s, is_nil, make_or(s, make_equal(s, capacity, zero), make_not(s, is_null(v, results[1].term))))
+		assume(v, make_or(s, has_memory, is_nil))
+
+	case .Delete_Dynamic: // the allocator is a part of the value
+		array := args[0]
+		pointer := data_pointer(array)
+		if proves(v, is_null(v, pointer)) {
+			break
+		}
+		index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))
+		if index < 0 {
+			fail(v, expr.pos, "`%s` needs `owns %s`, which isn't proved%s", expr_text(v, expr), expr_text(v, call.args[0]),
+			     explain_missing(v, .Block, pointer))
+			return
+		}
+		lose_chunk(v, index, fmt.aprintf("`%s`", expr_text(v, expr)))
+
+	case .Append, .Clear, .Pop, .Reserve, .Resize:
+		unreachable()
 
 	case .Free, .Delete:
 		check_allocators(v, expr, call, args) or_return
@@ -1524,6 +1613,183 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 	return results, true
 }
 
+// Returns `xs` for the argument `&xs`, which isn't an ordinary use of the address, or nil for other pointers.
+changed_array :: proc(call: Call) -> ^ast.Expr {
+	unary, is_unary := ast.unparen_expr(call.args[0]).derived_expr.(^ast.Unary_Expr)
+	return ast.unparen_expr(unary.expr) if is_unary else nil
+}
+
+// Calls a procedure which changes the dynamic array in its first argument.
+eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (results: []Value, ok: bool) {
+	s := v.solver
+	zero := make_integer(s, 0)
+	builtin := call.callee.builtin
+	text := expr_text(v, expr)
+	type := pointed_type(v.p, v.procedure.types[call.args[0]])
+	element_type := element_type(v.p, type)
+	_, element_kind := resolve_type(v.p, element_type)
+	memory := memory_type(v.p, type)
+
+	place: Place // of the array
+	operand := changed_array(call)
+	if operand != nil {
+		place = eval_place(v, operand) or_return
+	} else {
+		operand = call.args[0]
+		place = {entity = -1, pointer = (eval(v, operand) or_return).term, type = type, expr = operand}
+	}
+	name := expr_text(v, place.expr)
+	if operand == call.args[0] {
+		name = fmt.aprintf("%s^", name)
+	}
+	values := make([]Value, len(call.args)) // the first one isn't used
+	for arg, i in call.args[1:] {
+		values[i + 1] = eval(v, arg) or_return
+	}
+	results = make([]Value, len(call.callee.results))
+	for result, i in call.callee.results {
+		results[i] = make_value(v, v.procedure.types[expr] if i == 0 else result.type)
+	}
+	v.called, v.results = call.callee, results
+	if operand == call.args[0] && builtin != .Pop && decide(v, is_null(v, place.pointer)) { // it does nothing
+		for result, i in call.callee.results {
+			results[i] = make_value(v, v.procedure.types[expr] if i == 0 else result.type, is_zero = true)
+		}
+		return results, true
+	}
+	array := read_place(v, place, type) or_return
+	pointer, length := data_pointer(array), array.fields[1].term
+	assume_nil_is_empty(v, array, type)
+	assume(v, make_not(s, make_less(s, length, zero)))
+	changed := Value{OPAQUE, slice.clone(array.fields)}
+
+	#partial switch builtin {
+	case .Clear:
+		changed.fields[1].term = zero
+		store(v, place, changed) or_return
+		return results, true
+	case .Pop:
+		check_bounds(v, expr, make_less(s, zero, length)) or_return
+		last := Place{entity = -1, pointer = pointer, type = memory, expr = place.expr, is_iterated = true}
+		last.fields = slice.clone([]Place_Field{{-1, element_type}})
+		results[0] = read_place(v, last, element_type) or_return
+		new_length := make_symbol(s, .Int)
+		assume(v, make_and(s, make_not(s, make_less(s, new_length, zero)), make_less(s, new_length, length)))
+		changed.fields[1].term = new_length
+		store(v, place, changed) or_return
+		return results, true
+	}
+
+	// The array grows. It isn't known whether the memory moves, so everything which refers to the old one is lost.
+	new_elements: [dynamic]Value
+	is_longer := false // surely, unless the allocation fails
+	for arg, i in call.args[1:] if builtin == .Append else nil {
+		value, arg_type := values[i + 1], v.procedure.types[arg]
+		_, kind := resolve_type(v.p, arg_type)
+		if expr.ellipsis.kind != .Ellipsis && (kind != .String || element_kind == .String) {
+			append(&new_elements, convert(v, value, arg_type, element_type))
+			is_longer = true
+			continue
+		}
+		// All elements of a slice or a string are appended.
+		if is_plain(v.p, element_type) {
+			check_readable(v, arg, value) or_return
+		} else if !decide(v, is_empty(v, value)) {
+			source := Place{entity = -1, pointer = data_pointer(value), expr = arg, is_iterated = true}
+			source.type = memory_type(v.p, arg_type)
+			source.fields = slice.clone([]Place_Field{{-1, element_type}})
+			append(&new_elements, read_place(v, source, element_type) or_return)
+		}
+	}
+	is_nil := is_null(v, pointer)
+	is_missing := misses_allocator(v, array)
+	index := -1 if proves(v, is_nil) else find_block(v, pointer, memory)
+	if index < 0 && !proves(v, is_nil) {
+		reason := explain_missing(v, .Block, pointer)
+		if shared := find_shared(v, pointer); shared >= 0 {
+			reason = fmt.aprintf("\n\tonly `%s` is, and such arrays can't grow", describe_chunk(v, v.shared[shared]))
+		}
+		fail(v, expr.pos, "`%s` needs `owns %s`, which isn't proved%s", text, name, reason)
+		return
+	}
+	block := Chunk{kind = .Block, pointer = pointer, type = memory, allocator = array_allocator(v, array)}
+	block.value = make_value(v, memory, is_zero = true)
+	if index >= 0 {
+		block = v.chunks[index]
+	}
+	if !proves(v, make_not(s, is_missing)) {
+		current := v.contexts[0].term // `context.allocator`
+		check_allocator(v, expr, current, "context.allocator", expr.pos) or_return
+		if index >= 0 && !block.is_unnamed && !proves(v, uses_allocator(v, array, block.allocator, current)) {
+			fail(v, expr.pos,
+			     "`%s` would allocate from the new `context.allocator` if `%s` has no allocator yet, but it was `%s`", text,
+			     name, describe_chunk(v, block))
+			return
+		}
+		if proves(v, is_missing) {
+			block.allocator = current
+		} else if index < 0 || block.is_unnamed {
+			block.allocator = make_symbol(s, .Int)
+			uses_own := make_and(s, make_not(s, is_missing), make_equal(s, block.allocator, array_allocator(v, array)))
+			uses_current := make_and(s, is_missing, make_equal(s, block.allocator, current))
+			assume(v, make_or(s, uses_own, uses_current))
+		}
+	} else if index < 0 {
+		check_allocator(v, expr, block.allocator, describe_term(v, block.allocator), expr.pos) or_return
+	}
+
+	new_pointer, new_length, new_capacity := make_symbol(s, .Int), make_symbol(s, .Int), make_symbol(s, .Int)
+	has_error := make_not(s, is_null(v, results[len(results) - 1].term))
+	stays_nil := is_null(v, new_pointer)
+	assume(v, make_or(s, is_nil, make_not(s, stays_nil)))
+	assume(v, make_not(s, make_less(s, new_length, zero)))
+	assume(v, make_not(s, make_less(s, new_capacity, array.fields[2].term)))
+	changed.fields[0].term, changed.fields[1].term, changed.fields[2].term = new_pointer, new_length, new_capacity
+	is_enough := TRUE // it may not have been necessary to allocate
+	#partial switch builtin {
+	case .Append:
+		assume(v, make_not(s, make_less(s, new_length, length)))
+		assume(v, make_not(s, make_less(s, results[0].term, zero)))
+		if is_longer {
+			assume(v, make_or(s, has_error, make_and(s, make_less(s, length, new_length), make_not(s, stays_nil))))
+			assume(v, make_or(s, has_error, make_equal(s, results[0].term, make_integer(s, i128(len(call.args) - 1)))))
+		}
+	case .Reserve:
+		capacity := index_term(v, values[1], v.procedure.types[call.args[1]])
+		is_enough = make_not(s, make_less(s, array.fields[2].term, capacity))
+		new_length = length
+		changed.fields[1].term = length
+		assume(v, make_or(s, has_error, make_not(s, make_less(s, new_capacity, capacity))))
+	case .Resize:
+		wanted := index_term(v, values[1], v.procedure.types[call.args[1]])
+		is_enough = make_not(s, make_less(s, array.fields[2].term, wanted))
+		is_negative := make_less(s, wanted, zero)
+		assume(v, make_or(s, has_error, make_equal(s, new_length, wanted) if is_negative == FALSE else
+		                                make_or(s, is_negative, make_equal(s, new_length, wanted))))
+		assume(v, make_or(s, make_not(s, has_error), make_equal(s, new_length, length)))
+	}
+	assume_nil_is_empty(v, changed, type)
+	if is_longer {
+		changed.fields[3].term = block.allocator
+	} else if !proves(v, make_not(s, is_missing)) { // it stays without an allocator when nothing was needed
+		new_allocator := make_symbol(s, .Int)
+		stays_missing := make_and(s, make_and(s, is_missing, stays_nil), make_equal(s, new_allocator, zero))
+		stays_missing = make_and(s, stays_missing, is_enough)
+		assume(v, make_or(s, make_equal(s, new_allocator, block.allocator), stays_missing))
+		changed.fields[3].term = new_allocator
+	}
+	if index >= 0 {
+		lose_chunk(v, index, fmt.aprintf("`%s` may have moved it", text))
+	}
+	block.pos, block.pointer = expr.pos, new_pointer
+	for element in new_elements {
+		block.value = add_element(v, block.value, element_type, element)
+	}
+	add_block(v, block)
+	store(v, place, changed) or_return
+	return results, true
+}
+
 // Returns an index to `chunks`. `text` says what needs it.
 find_owned_arena :: proc(v: ^Verifier, allocator: Term, pos: tokenizer.Pos, text: string) -> (index: int, ok: bool) {
 	index = find_arena(v, allocator)
@@ -1626,7 +1892,8 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 	if place.expr == nil {
 		return true
 	}
-	type := place.fields[len(place.fields) - 1].type if len(place.fields) > 0 else v.procedure.types[place.expr]
+	type := place.fields[len(place.fields) - 1].type if len(place.fields) > 0 else
+	        place.type if place.entity < 0 else v.procedure.types[place.expr]
 	text := fmt.aprintf("elements of `%s` are" if place.is_iterated else "`%s` is", expr_text(v, place.expr))
 	if place.entity < 0 {
 		block, fields := access(v, place) or_return
@@ -1989,7 +2256,13 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			case ^ast.Proc_Lit:
 				return nil
 			case ^ast.Call_Expr:
-				finder.changes_memory ||= n in finder.v.procedure.calls
+				call := finder.v.procedure.calls[n] or_break
+				finder.changes_memory = true
+				array := changed_array(call) if call.callee.builtin in ARRAY_BUILTINS else nil
+				entity := root_entity(finder.v, array) if array != nil else -1
+				if entity >= 0 && entity not_in finder.v.p.globals {
+					append(&finder.entities, entity)
+				}
 			case ^ast.Assign_Stmt:
 				for lhs in n.lhs {
 					if context_param(lhs) >= 0 {
@@ -2027,6 +2300,10 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		is_assigned := slice.contains(finder.entities[:], local.entity)
 		if is_assigned && local.pointer == OPAQUE {
 			local.value = make_value(v, local.type)
+			if _, kind := resolve_type(v.p, local.type); kind == .Dynamic { // for messages, invariants can still own it
+				reason := fmt.aprintf("the loop changes `%s`, so an invariant like `owns %s` is needed", local.name, local.name)
+				append(&v.lost, Lost_Chunk{{kind = .Block, pointer = data_pointer(local.value)}, stmt.pos, reason})
+			}
 		}
 		index := find_variable(v, &local, is_whole = false) if is_assigned || finder.changes_memory else -1
 		if index < 0 {
@@ -2095,6 +2372,12 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		}
 	} else if range != nil {
 		v.unfoldings = 0
+		if array.source.expr != nil {
+			type := v.procedure.types[range.expr]
+			value := read_place(v, array.source, type) or_return
+			assume_nil_is_empty(v, value, type)
+			array.element.pointer, array.length = data_pointer(value), value.fields[1].term
+		}
 		is_empty := make_equal(v.solver, array.length, make_integer(v.solver, 0))
 		is_entered = !proves(v, is_empty) && decide(v, make_symbol(v.solver, .Bool), "there is another element")
 		if is_entered {
@@ -2178,6 +2461,7 @@ Iterated_Array :: struct {
 	type:     string, // of elements
 	length:   Term,
 	element:  Place, // any of them, when the array is in memory or in a variable
+	source:   Place, // of a dynamic array, it's read again before each iteration, `expr` is nil when it can't change
 	value:    Value, // of other arrays, such as results of calls
 }
 
@@ -2185,8 +2469,16 @@ eval_iterated :: proc(v: ^Verifier, expr: ^ast.Expr) -> (array: Iterated_Array, 
 	type := v.procedure.types[expr]
 	definition := array_type(v.p, type)
 	if definition == "" {
-		value := eval(v, expr) or_return
-		array.is_slice, array.type, array.length = true, element_type(v.p, type), value.fields[1].term
+		value: Value
+		_, kind := resolve_type(v.p, type)
+		if kind == .Dynamic && (is_in_memory(v, expr) || is_dynamic_variable(v, expr)) {
+			array.source = eval_place(v, expr) or_return
+			value = make_value(v, type) // it's read later
+		} else {
+			value = eval(v, expr) or_return
+		}
+		array.is_slice = array.source.expr == nil
+		array.type, array.length = element_type(v.p, type), value.fields[1].term
 		array.element = {entity = -1, pointer = data_pointer(value), type = memory_type(v.p, type)}
 	} else {
 		array.type = element_type(v.p, definition)

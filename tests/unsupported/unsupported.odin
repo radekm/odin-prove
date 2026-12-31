@@ -57,8 +57,8 @@ pointers :: proc(xs: []int, p: rawptr) {
 	q := &pair.empty // ERROR: address of a value with type `Empty` isn't supported yet: `&pair.empty`
 	empty: []Empty
 	r := &empty[0] // ERROR: elements with type `Empty` aren't supported yet: `empty[0]`
-	pointer_to_dynamic: ^[dynamic]int
-	y := pointer_to_dynamic[0] // ERROR: elements of type `^[dynamic]int` aren't supported yet: `pointer_to_dynamic[0]`
+	pointer_to_fixed: ^[dynamic; 4]int
+	y := pointer_to_fixed[0] // ERROR: elements of type `^[dynamic; 4]int` aren't supported yet: `pointer_to_fixed[0]`
 	n := (^Node)(p) // ERROR: call isn't supported yet: `(^Node)(p)`
 	m := cast(^Node)p // ERROR: conversion from type `rawptr` to `^Node` isn't supported yet
 	_, _, _, _, _ = q, r, y, n, m
@@ -137,7 +137,7 @@ no_allocator :: proc() {
 calls :: proc(f: proc(), a: Allocator, s: string) {
 	f() // ERROR: call isn't supported yet
 	x_is_used(1) // ERROR: `x_is_used` has no contract
-	xs := make([dynamic]int, 3, a) // ERROR: has no contract
+	xs := make(map[int]int, a) // ERROR: has no contract
 	maps := make([]map[int]int, 3, a) // ERROR: allocating this type isn't supported yet
 	empty := make([]Empty, 3, a) // ERROR: elements with type `Empty` aren't supported yet
 	t := strings.to_upper(s, a) // ERROR: `strings.to_upper` has no contract

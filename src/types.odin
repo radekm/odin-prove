@@ -19,6 +19,7 @@ Type_Kind :: enum {
 	String,
 	Pointer,
 	Slice,
+	Dynamic, // `[dynamic]int`
 	Array, // `[4]int`, also `[..]int`, see `ELEMENTS`
 	Allocator,
 	Struct,
@@ -587,6 +588,8 @@ resolve_type :: proc(p: ^Program, type: string) -> (definition: string, kind: Ty
 			return t, .Pointer
 		case strings.has_prefix(t, "[]"):
 			return t, .Slice
+		case strings.has_prefix(t, "[dynamic]"):
+			return t, .Dynamic
 		case is_elements(t):
 			return t, .Array
 		case strings.has_prefix(t, "[") && '0' <= t[1] && t[1] <= '9':
@@ -634,11 +637,11 @@ struct_fields :: proc(p: ^Program, type: string) -> []Variable {
 	return fields[:]
 }
 
-// The type of elements of an array, a slice or a string, empty for other types.
+// The type of elements of an array, a dynamic array, a slice or a string, empty for other types.
 element_type :: proc(p: ^Program, type: string) -> string {
 	definition, kind := resolve_type(p, type)
 	#partial switch kind {
-	case .Slice, .Array:
+	case .Slice, .Dynamic, .Array:
 		return definition[strings.index_byte(definition, ']') + 1:]
 	case .String:
 		return "u8"
@@ -655,11 +658,12 @@ array_type :: proc(p: ^Program, type: string) -> string {
 	return definition if kind == .Array else ""
 }
 
-// Pointers to arrays, slices and strings can be indexed directly, the result is then the type to which they point.
+// Pointers to arrays, dynamic arrays, slices and strings can be indexed directly, the result is then the type to which they
+// point.
 indexed_type :: proc(p: ^Program, type: string) -> string {
 	if definition, kind := resolve_type(p, type); kind == .Pointer {
 		#partial switch _, pointed_kind := resolve_type(p, definition[1:]); pointed_kind {
-		case .Array, .Slice, .String:
+		case .Array, .Dynamic, .Slice, .String:
 			return definition[1:]
 		}
 	}
@@ -779,7 +783,7 @@ is_same_type :: proc(p: ^Program, a, b: string, depth := 16) -> bool {
 		return is_same_type(p, a_definition[1:], b_definition[1:], depth - 1)
 	case .Slice:
 		return is_same_type(p, a_definition[2:], b_definition[2:], depth - 1)
-	case .Array:
+	case .Dynamic, .Array:
 		a_end, b_end := strings.index_byte(a_definition, ']') + 1, strings.index_byte(b_definition, ']') + 1
 		return a_definition[:a_end] == b_definition[:b_end] &&
 		       is_same_type(p, a_definition[a_end:], b_definition[b_end:], depth - 1)
@@ -787,11 +791,13 @@ is_same_type :: proc(p: ^Program, a, b: string, depth := 16) -> bool {
 	return a_definition == b_definition
 }
 
-// Memory of a slice or a string has a type like `[..]int`, it's an array with an unknown length.
+// Memory of a slice or a string has a type like `[..]int`, it's an array with an unknown length. Memory of a dynamic array
+// has another type, because only the dynamic array can free it.
 ELEMENTS :: "[..]"
+DYNAMIC_ELEMENTS :: "[..dynamic]"
 
 is_elements :: proc(type: string) -> bool {
-	return strings.has_prefix(type, ELEMENTS)
+	return strings.has_prefix(type, ELEMENTS) || strings.has_prefix(type, DYNAMIC_ELEMENTS)
 }
 
 // Parameters and results of a procedure type.

@@ -1,0 +1,115 @@
+predicate state(s: State, a: Allocator):
+    owns s.items from a and owns s.names from a
+
+proc push:
+    borrows owns xs and owns xs^ from a
+
+proc push_unknown:
+    borrows owns xs and owns xs^
+
+proc push_context:
+    borrows owns xs and owns xs^ from context.allocator
+
+proc numbers:
+    ensures owns return from a
+    loop 1:
+        invariant owns xs from a
+
+proc with_length:
+    ensures owns xs from a
+
+proc use:
+    loop 1:
+        invariant owns xs from a
+    loop 2:
+        invariant owns xs from a
+    loop 3:
+        invariant owns xs from a
+
+proc zero_value:
+
+proc return_zero_value:
+    ensures owns return from context.allocator
+
+proc delete_unknown:
+
+proc check_nil:
+
+proc maybe_push:
+    borrows xs == nil or (owns xs and owns xs^)
+
+proc add_item:
+    requires owns s and owns s.items from context.allocator
+    requires owns s.names from context.allocator and each x in s.names: live x
+    ensures owns s and owns s.items from context.allocator
+    ensures owns s.names from context.allocator and each x in s.names: live x
+
+proc use_state:
+
+proc grow_while_iterating:
+    loop 1:
+        invariant owns xs from a
+    loop 2:
+        invariant owns xs from a
+
+proc grow_field:
+    borrows owns s and owns s.items
+    loop 1:
+        invariant owns s and owns s.items
+    loop 2:
+        invariant owns s and owns s.items
+
+proc join:
+    ensures return in a
+    loop 1:
+        invariant owns b from a
+
+proc words:
+    ensures owns return from a and each x in return: live x from s
+    loop 1:
+        invariant owns res from a and each x in res: live x from s
+
+proc copy_words:
+
+proc make_tree:
+    requires name in a
+    ensures return in a
+    loop 1:
+        invariant owns children from a and each x in children: x in a
+
+proc count_tree:
+
+proc rename_tree:
+    requires tree in a
+
+proc last:
+    ensures live return from xs
+
+proc last_of_pointer:
+    ensures live return from xs
+
+proc new_state:
+    ensures state(return, a)
+
+proc destroy_state:
+    requires owns s and owns s.items and owns s.names
+    ensures owns s
+
+proc use_predicate:
+
+proc fill_state:
+    borrows owns s and state(s^, a)
+    loop 1:
+        invariant owns s and state(s^, a)
+
+proc zero_predicate:
+
+proc changed_context:
+    borrows owns xs and owns xs^ from context.allocator
+
+proc reuse_after_reset:
+    borrows arena(scratch)
+    loop 1:
+        invariant arena(scratch) and owns xs from scratch
+
+proc arrays_of_slices:

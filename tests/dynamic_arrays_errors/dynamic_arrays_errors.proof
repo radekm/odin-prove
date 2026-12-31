@@ -1,0 +1,158 @@
+predicate state(s: State, a: Allocator):
+    owns s.items from a and owns s.other from a
+
+proc push:
+    borrows owns xs and owns xs^
+
+proc push_from:
+    borrows owns xs and owns xs^ from a
+
+proc take:
+    requires owns xs
+
+proc take_slice:
+    requires owns xs from a
+
+proc read:
+
+proc element_after_append:
+proc part_after_reserve:
+proc copy_after_resize:
+proc append_to_copy:
+proc delete_twice:
+proc append_after_delete:
+proc delete_part:
+proc string_after_append:
+
+proc append_freed_string:
+    requires owns s from a
+    borrows owns b and owns b^
+
+proc append_freed_slice:
+    requires owns rows from a and each x in rows: live x
+    borrows owns b and owns b^
+
+proc append_unowned:
+proc clear_live:
+proc append_to_parameter:
+proc append_in_arena:
+proc append_to_global:
+
+proc changed_context:
+    borrows owns xs and owns xs^ from context.allocator
+
+proc changed_context_zero:
+    ensures owns xs from context.allocator
+
+proc pass_with_changed_context:
+    requires nil in context.temp_allocator
+
+proc wrong_allocator:
+    ensures owns return from context.allocator
+
+proc zero_value_from_other:
+    ensures owns return from a
+
+proc forgotten_allocator:
+    ensures owns xs from a
+
+proc after_reset:
+    borrows arena(scratch)
+
+proc unknown_after_reset:
+    requires owns xs and arena(scratch)
+    ensures arena(scratch)
+
+proc context_after_reset:
+    borrows arena(scratch)
+
+proc keep_arena:
+    requires arena(scratch)
+
+proc give_arena:
+    requires arena(scratch)
+
+proc always_empty:
+proc out_of_bounds:
+proc index_with_pop:
+proc part_with_append:
+proc store_to_old_element:
+
+proc reference_in_loop:
+    loop 1:
+        invariant owns xs from a
+
+proc delete_in_loop:
+
+proc missing_invariant:
+
+proc freed_element:
+
+proc appended_from_other:
+    requires owns names and owns names^ and each x in names^: live x
+    ensures owns names and owns names^ and each x in names^: live x from name
+
+proc freed_word:
+    requires owns word from a
+
+proc look:
+    requires xs in a
+
+proc empty_copy:
+
+proc need_slice:
+    requires owns xs from a
+
+proc nil_slice:
+
+proc need_two:
+    requires owns xs and owns ys
+
+proc same_twice:
+
+proc need_state:
+    borrows owns s and state(s^, a)
+
+proc predicate_context:
+    borrows owns s and state(s^, a)
+
+proc predicate_other_context:
+    borrows owns s and state(s^, a)
+
+proc need_nil:
+    borrows xs == nil or (owns xs and owns xs^)
+
+proc append_arena_pointer:
+    requires tree in a and owns xs and owns xs^ from context.allocator
+
+proc result_after_append:
+    borrows owns s and owns s.items and owns s.other
+
+proc borrowed_after_append:
+
+proc first_of:
+    ensures live return from xs
+
+proc failed_append:
+    requires owns n from a
+
+proc failed_make:
+    requires owns n from a
+
+proc failed_resize:
+    requires owns n from a
+
+proc failed_reserve:
+    requires owns n from a
+
+proc reserve_in_arena:
+    borrows arena(scratch)
+
+proc append_empty_part:
+    requires owns n from a
+
+proc appended_slice_elements:
+    requires owns word from a
+
+proc append_nil_slice:
+    requires owns n from a

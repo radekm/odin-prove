@@ -3,7 +3,8 @@
 odin-prove verifies that every access of an Odin program goes to live memory and that nothing is freed twice or with a
 wrong allocator. Memory which is never freed is not an error. `nil`, threads and results of procedures are not
 checked. Bounds of slices are checked by the program when it runs, so `#no_bounds_check` and `-no-bounds-check` can't be
-used.
+used. `pop` of an empty dynamic array is checked by `assert`, so a program which calls `pop` can't be compiled with
+`-disable-assert`.
 
 The result holds only for runs which don't access memory through `nil`. The verifier assumes that the program ends there,
 but the compiler can omit such an access or continue with a garbage value instead. An access which always goes through
@@ -239,8 +240,8 @@ and only contracts of called library procedures are trusted. Some contracts say 
   global variable with a pointer, must be passed explicitly. In library procedures only values written directly in the
   declaration are known, not constants.
 - A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
-  for slices and strings, `copy` and `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate statement in a
-  block. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
+  for slices, strings and dynamic arrays, `append`, `pop`, `clear`, `reserve` and `resize` for dynamic arrays,
+  `copy` and `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate statement in a block. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
   the directory [`contracts`](../../contracts), others can be [added](proofs.md#library-procedures). Contracts of packages
   which aren't a part of Odin can't be written yet.
 - Types from other packages, even if the program never names them: after `m := match.matcher_init(s, "%a+")` fields of `m`
@@ -254,12 +255,14 @@ and only contracts of called library procedures are trusted. Some contracts say 
 
 ## What isn't verified yet
 
-- Parameters of other types than pointers, strings, slices, numbers, booleans, enumerations, allocators, fixed arrays and
-  structures. Memory which contains other types, such as maps or `any`, can't be passed as a
+- Parameters of other types than pointers, strings, slices, dynamic arrays, numbers, booleans, enumerations, allocators, fixed
+  arrays and structures. Memory which contains other types, such as maps or `any`, can't be passed as a
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
 - Fields whose type the verifier can't find out, for example `[size_of(T)]u8`: they aren't known to be zero after `new`,
   a declaration without a value or in a literal which doesn't mention them.
-- Dynamic arrays, maps, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
+- Other procedures for dynamic arrays, for example `shrink`, `inject_at` or `ordered_remove`, and literals `[dynamic]T{...}` with
+  elements. A dynamic array in a global variable can't grow.
+- Maps, `[dynamic; N]T`, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
 - Other conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
 - Slice literals outside of calls and literals with fields found through `using`.
 - Fields of constants whose type is a structure: the constant can be used, but nothing is known about its pointers and

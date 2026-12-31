@@ -16,7 +16,7 @@ proc list_destroy:
 
 - `owns p from a`: `p` isn't `nil`, was allocated from `a` and nobody else owns it. It can be freed with `free(p, a)`.
   A string or a slice is freed by `delete(p, a)`. It isn't empty and it's the whole block, not a
-  [part](#slices-and-strings) of it.
+  [part](#slices-and-strings) of it. It's a bit different for [dynamic arrays](#dynamic-arrays).
 - `owns p`: the same from an unknown allocator, so `p` can't be freed. It can also be the address of a
   [local variable](#addresses-of-variables) or of a [field](#addresses-of-fields).
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
@@ -30,11 +30,11 @@ proc list_destroy:
   behind an owned pointer, such as `live p^`, see [below](#live-values-behind-an-owned-pointer). `p` can also be
   a structure or an array, then it holds for all pointers in it.
 - `each x in xs: A`: `A` holds for every element `x` of the slice or the array `xs`. `A` can be only `live`, `in`, or several of
-  them connected by `and` in parentheses, see [below](#assertions-about-elements).
+  them connected by `and` in parentheses. `xs` can also be a dynamic array, see [below](#assertions-about-elements).
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison or a boolean, see [below](#or).
-- `==`, `!=`: a pointer, a slice or a string with `nil`, two pointers of the same type, or a string with `""`. An empty slice
+- `==`, `!=`: a pointer, a slice, a dynamic array or a string with `nil`, two pointers of the same type, or a string with `""`. An empty slice
   doesn't have to be `nil`.
 - `x`, `!x`: the boolean `x` is `true` or `false`.
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
@@ -295,8 +295,8 @@ something, and for every call:
 - It doesn't reset any arena, not even `context.temp_allocator`.
 
 `owns res from allocator` promises that `res` is a whole block. It isn't true for `strings.split_n`, because it can return
-only a part of the allocated slice. Procedures with `^strings.Builder` can't be described yet: after `b := a` both builders
-use the same memory and when one of them grows, the other one refers to freed memory.
+only a part of the allocated slice. Procedures which write to `^strings.Builder` need `borrows owns b and owns b.buf`, because
+a builder contains a [dynamic array](#dynamic-arrays).
 
 ### Live parameters
 
@@ -796,6 +796,116 @@ and parts of slices holds for it too:
 An array in a parameter can contain only pointers which the caller keeps [live](#live-parameters), or those for which the
 contract says `each x in xs: x in a`.
 
+## Dynamic arrays
+
+```
+push :: proc(xs: ^[dynamic]int, x: int, a: Allocator) {
+	append(xs, x)
+}
+
+numbers :: proc(count: int, a: Allocator) -> [dynamic]int {
+	xs := make([dynamic]int, a)
+	for i in 0 ..< count {
+		push(&xs, i, a)
+	}
+	return xs
+}
+
+total :: proc(a: Allocator) -> int {
+	xs := numbers(5, a)
+	defer delete(xs)
+	append(&xs, 5, 6)
+	sum := 0
+	for x in xs {
+		sum += x
+	}
+	return sum
+}
+```
+
+```
+proc push:
+    borrows owns xs and owns xs^ from a
+
+proc numbers:
+    ensures owns return from a
+    loop 1:
+        invariant owns xs from a
+
+proc total:
+    loop 1:
+        invariant owns xs from a
+```
+
+`owns xs from a` means that `xs` uses the allocator `a` and nobody else owns its whole block. It allows the array to grow and
+to be freed by `delete(xs)`. Unlike a slice, the array can be empty, even without any block, so `xs == nil or` isn't needed.
+For `xs: ^[dynamic]int`, `owns xs` is ownership of the variable and `owns xs^` is ownership of the elements, `append` needs both.
+
+`owns xs` without `from` says the same, only the allocator isn't known. The array remembers it itself, so it can grow and be
+freed, but it's lost after `free_all` of any arena, and after `borrows owns xs^` the caller doesn't know that the array is from
+`a`.
+
+An array which grows can get a new block and free the old one. It depends on its free capacity, which the verifier doesn't
+track. So after each `append`, `reserve` and `resize` nothing which pointed to the old block can be used: neither `&xs[i]`, nor
+`xs[i:j]`, nor copies of `xs`.
+
+```
+bad_append :: proc(a: Allocator) {
+	xs := make([dynamic]int, 3, a)
+	first, old := &xs[0], xs
+	append(&xs, 1)
+	first^ = 1 // error
+	old[0] = 1 // error
+}
+```
+
+- `pop` and `clear` change only the length, so pointers and copies stay live. It's enough for them when the array is live.
+- `xs[:]` is only a part, as with slices: it can't be freed, it can't grow and it isn't owned separately.
+- An array which is `in a` can be read, its elements can be replaced and it can be shortened, but it can't grow. The verifier
+  wouldn't find other pointers to the old block, and when `a` isn't an arena, `append` frees that block. An array for a structure
+  in an arena must therefore be completed in a variable with `owns xs from a` and then stored to the structure, which turns it to
+  `in a`.
+- [Pointers in elements](#pointers-in-elements) and [`each`](#assertions-about-elements) work as for slices. Growing keeps what is
+  known about the elements and `append` adds the stored values.
+- A loop which makes the array grow needs an invariant like `owns xs from a`. `for x in xs` reads the array again before each
+  iteration, so it can contain `append(&xs, x)`. `for x in xs[:]` goes through the original elements.
+- `append(xs, x)` does nothing when `xs == nil`, `pop(&xs)` ends the program when the array is empty.
+
+### Arrays without an allocator
+
+```
+Lines :: struct {
+	starts: [dynamic]int,
+}
+
+add_line :: proc(lines: ^Lines, start: int) {
+	append(&lines.starts, start)
+}
+
+two_lines :: proc() -> int {
+	lines: Lines
+	defer delete(lines.starts)
+	add_line(&lines, 0)
+	add_line(&lines, 10)
+	return len(lines.starts)
+}
+```
+
+```
+proc add_line:
+    borrows owns lines and owns lines.starts from context.allocator
+
+proc two_lines:
+```
+
+An array declared without a value has no allocator. It takes `context.allocator` when it grows for the first time. So
+`owns xs from a` holds for it only when `a` is the same allocator as `context.allocator`. Another allocator needs
+`make([dynamic]int, a)`, which allocates nothing and only sets it.
+
+A procedure which gets `owns xs from context.allocator` doesn't know whether the array already has an allocator. When it changes
+`context.allocator`, `append` is an error, because it could allocate from the new one. In a predicate `context.allocator` means
+the one from the time when the predicate was created.
+
 ## Global variables
 
 Any procedure can change a global variable, so the verifier doesn't remember its value. Checks should use a local copy:
@@ -830,7 +940,8 @@ slice up to the old length, possibly behind its end. That's why it's an error to
 loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
 through pointers. The same is true when the address of `xs` is used or when `xs` is a global variable which something in
 the package changes. Otherwise iterate over a copy: `xs := p.xs`. A part as in
-`for x in p.xs[1:]` is a copy, `p.xs[:]` and `p.xs[0:]` aren't.
+`for x in p.xs[1:]` is a copy, `p.xs[:]` and `p.xs[0:]` aren't. It isn't true for [dynamic arrays](#dynamic-arrays), Odin
+reads their length again before each iteration too.
 
 In `for i in low ..< high` `low` is evaluated once and `high` before each iteration, after the invariants. So `high` can
 use only the same memory as the body. With `..=` it isn't evaluated again after the last iteration.

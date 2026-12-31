@@ -63,7 +63,17 @@ Builtin :: enum {
 	Delete,
 	Copy,
 	Temp_Guard,
+	Make_Dynamic,
+	Delete_Dynamic,
+	Append,
+	Clear,
+	Pop,
+	Reserve,
+	Resize,
 }
+
+// They change a dynamic array through a pointer in the first argument.
+ARRAY_BUILTINS :: bit_set[Builtin]{.Append, .Clear, .Pop, .Reserve, .Resize}
 
 Procedure :: struct {
 	name:    string,
@@ -246,7 +256,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			report(p, .Error, assertion.pos, "`each` can't be used in predicates yet")
 			return
 		}
-		if kind := path_kind(p, values[0]); kind != .Slice && kind != .Array {
+		if kind := path_kind(p, values[0]); kind != .Slice && kind != .Dynamic && kind != .Array {
 			report(p, .Error, values[0].pos, "expected a slice or an array, found type `%s`", path_type(values[0]))
 			return
 		}
@@ -284,7 +294,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			}
 		}
 		#partial switch path_kind(p, values[0]) {
-		case .Pointer, .Slice, .String:
+		case .Pointer, .Slice, .Dynamic, .String:
 		case .Struct, .Array:
 			if assertion.kind != .Live || is_plain(p, path_type(values[0])) {
 				report(p, .Error, values[0].pos, "expected a pointer, a slice or a string, found type `%s`", path_type(values[0]))
@@ -306,7 +316,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 
 	case .Equal, .Not_Equal:
 		a, b := path_kind(p, values[0]), path_kind(p, values[1])
-		CAN_BE_NIL :: bit_set[Type_Kind]{.Pointer, .Slice, .String}
+		CAN_BE_NIL :: bit_set[Type_Kind]{.Pointer, .Slice, .Dynamic, .String}
 		is_nil_comparison := a == .Nil && b in CAN_BE_NIL || b == .Nil && a in CAN_BE_NIL
 		is_pointer_comparison := a == .Pointer && b == .Pointer &&
 		                         is_same_type(p, path_type(values[0]), path_type(values[1]))
@@ -354,8 +364,8 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			param := predicate.params[i]
 			_, param_kind := resolve_type(p, param.type)
 			value_kind := path_kind(p, value)
-			is_literal := value_kind == .Nil && (param_kind == .Pointer || param_kind == .Slice) ||
-			              value.root == .Empty_String && param_kind == .String
+			can_be_nil := param_kind == .Pointer || param_kind == .Slice || param_kind == .Dynamic
+			is_literal := value_kind == .Nil && can_be_nil || value.root == .Empty_String && param_kind == .String
 			if !is_literal && !is_same_type(p, path_type(value), param.type) {
 				report(p, .Error, value.pos, "parameter `%s` of predicate `%s` has type `%s`, found `%s`", param.name,
 				       predicate.name, param.type, path_type(value))
@@ -562,6 +572,20 @@ make_procedure :: proc(
 			procedure.builtin = .Delete
 		case "copy_slice", "copy_from_string":
 			procedure.builtin = .Copy
+		case "make_dynamic_array", "make_dynamic_array_len", "make_dynamic_array_len_cap":
+			procedure.builtin = .Make_Dynamic
+		case "delete_dynamic_array":
+			procedure.builtin = .Delete_Dynamic
+		case "append_elem", "append_elems", "append_elem_string", "append_string":
+			procedure.builtin = .Append
+		case "clear_dynamic_array":
+			procedure.builtin = .Clear
+		case "pop_dynamic_array":
+			procedure.builtin = .Pop
+		case "reserve_dynamic_array":
+			procedure.builtin = .Reserve
+		case "resize_dynamic_array":
+			procedure.builtin = .Resize
 		case "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD":
 			procedure.builtin = .Temp_Guard
 		}
@@ -713,7 +737,7 @@ find_changed_globals :: proc(p: ^Program) {
 			return false
 		}
 		_, kind := resolve_type(f.p, f.p.semantics.types[f.p.semantics.entities[entity].type])
-		return kind == .Pointer || kind == .Slice
+		return kind == .Pointer || kind == .Slice || kind == .Dynamic
 	}
 	// `place` is assigned or its address is used.
 	add_place :: proc(f: ^Finder, place: ^ast.Expr) {
@@ -839,7 +863,7 @@ default_kind :: proc(p: ^Program, file: ^ast.File, variable: Variable) -> (kind:
 }
 
 NUMBER_KINDS :: bit_set[Type_Kind]{.Boolean, .Number, .Enum}
-COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice, .Allocator}
+COMPARABLE_KINDS :: bit_set[Type_Kind]{.Nil, .Boolean, .Number, .Enum, .String, .Pointer, .Slice, .Dynamic, .Allocator}
 
 // Where an element of a literal belongs. Returns false when it isn't a direct field of the structure. `part_type` is
 // empty when it isn't exported.
@@ -971,10 +995,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		return element
 	}
 
-	// Rejects `(a if c else b).field` when it's an array. The compiler doesn't copy it, so it could change before its
-	// elements are read.
+	// Rejects `(a if c else b).field` when it's an array or a dynamic array. The compiler doesn't copy it, so it could change
+	// before its elements are read.
 	check_array_operand :: proc(b: ^Binder, expr: ^ast.Expr) -> bool {
-		if _, kind := resolve_type(b.p, b.procedure.types[expr]); kind != .Array {
+		if _, kind := resolve_type(b.p, b.procedure.types[expr]); kind != .Array && kind != .Dynamic {
 			return true
 		}
 		operand := ast.unparen_expr(expr)
@@ -1102,6 +1126,63 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return ""
 		}
 		return type if len(types) > 1 else "()"
+	}
+
+	// Binds arguments of a procedure from `ARRAY_BUILTINS` and returns the type of the call, empty after an error.
+	bind_array_call :: proc(b: ^Binder, call: ^ast.Call_Expr, callee: ^Procedure) -> string {
+		p := b.p
+		pointer := ast.unparen_expr(call.args[0])
+		type := ""
+		if unary, is_unary := pointer.derived_expr.(^ast.Unary_Expr); is_unary { // it doesn't use the address otherwise
+			#partial switch _ in ast.unparen_expr(unary.expr).derived_expr {
+			case ^ast.Ident, ^ast.Selector_Expr, ^ast.Index_Expr, ^ast.Deref_Expr:
+				type = bind_expr(b, unary.expr)
+			case:
+				reject(b, pointer, "this address isn't supported yet")
+			}
+			b.procedure.types[pointer] = strings.concatenate({"^", type})
+			b.procedure.types[call.args[0]] = b.procedure.types[pointer]
+		} else {
+			type = pointed_type(p, bind_expr(b, pointer))
+			b.procedure.types[call.args[0]] = b.procedure.types[pointer]
+		}
+		if type == "" {
+			return ""
+		}
+		element := bind_elements(b, call.args[0], type)
+		if element == "" {
+			return ""
+		}
+		if is_qualified(element) {
+			reject(b, call, fmt.aprintf("type `%s` can't be told apart from another one with the same name", element))
+			return ""
+		}
+		is_valid := true
+		for arg in call.args[1:] {
+			if _, is_named := arg.derived_expr.(^ast.Field_Value); is_named {
+				reject(b, arg, "argument isn't supported yet")
+				return ""
+			}
+			if callee.builtin != .Append {
+				is_valid &&= bind_index(b, arg)
+				continue
+			}
+			is_spread := call.ellipsis.kind == .Ellipsis
+			arg_type := bind_expr(b, arg, strings.concatenate({"[]", element}) if is_spread else element)
+			_, kind := resolve_type(p, arg_type)
+			is_spread &&= kind != .String && !(kind == .Slice && is_same_type(p, element_type(p, arg_type), element))
+			if arg_type != "" && is_spread {
+				reject(b, arg, fmt.aprintf("appending `%s` to `%s` isn't supported yet", arg_type, type))
+			}
+			is_valid &&= arg_type != "" && !is_spread
+		}
+		if !is_valid {
+			return ""
+		}
+		if callee.builtin == .Pop {
+			return element
+		}
+		return callee.results[0].type if len(callee.results) > 0 else "()"
 	}
 
 	bind_expr_type :: proc(b: ^Binder, expr: ^ast.Expr, expected: string) -> string {
@@ -1238,7 +1319,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				return strings.concatenate({"[]", element_type(p, array)})
 			}
-			return "" if !is_valid else "string" if type == "untyped string" else indexed_type(p, type)
+			sliced := indexed_type(p, type)
+			if _, kind := resolve_type(p, sliced); is_valid && kind == .Dynamic {
+				return strings.concatenate({"[]", element_type(p, sliced)}) if check_array_operand(b, e.expr) else ""
+			}
+			return "" if !is_valid else "string" if type == "untyped string" else sliced
 
 		case ^ast.Comp_Lit:
 			type := expected
@@ -1384,16 +1469,18 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				return result if is_valid else ""
 			}
-			if kind == .Builtin && name == "len" && len(e.args) == 1 {
+			if kind == .Builtin && (name == "len" || name == "cap") && len(e.args) == 1 {
 				type := bind_expr(b, e.args[0])
 				_, type_kind := resolve_type(p, indexed_type(p, type))
-				if type != "" && type_kind != .Slice && type_kind != .String && type_kind != .Array {
-					reject(b, e, fmt.aprintf("`len` of type `%s` isn't supported yet", type))
+				is_supported := type_kind == .Slice || type_kind == .String || type_kind == .Array
+				if type != "" && type_kind != .Dynamic && (name == "cap" || !is_supported) {
+					reject(b, e, fmt.aprintf("`%s` of type `%s` isn't supported yet", name, type))
 					return ""
 				}
 				return "int" if type != "" else ""
 			}
-			if kind != .Procedure || e.ellipsis.kind == .Ellipsis {
+			is_append := index >= 0 && p.semantics.entities[index].pkg == "runtime" && strings.has_prefix(name, "append")
+			if kind != .Procedure || e.ellipsis.kind == .Ellipsis && !is_append {
 				reject(b, e, "call isn't supported yet")
 				return ""
 			}
@@ -1409,7 +1496,10 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 
 			args := make([]^ast.Expr, len(callee.params))
-			for arg, i in e.args {
+			if callee.builtin in ARRAY_BUILTINS {
+				args = e.args
+			}
+			for arg, i in e.args if !(callee.builtin in ARRAY_BUILTINS) else nil {
 				param_index, value := i, arg
 				if named, is_named := arg.derived_expr.(^ast.Field_Value); is_named {
 					value = named.value
@@ -1430,7 +1520,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 			result := callee.results[0].type if len(callee.results) > 0 else "()"
 			ok := true
-			for param, i in callee.params {
+			if callee.builtin in ARRAY_BUILTINS {
+				result = bind_array_call(b, e, callee)
+				ok = result != ""
+			}
+			for param, i in callee.params if !(callee.builtin in ARRAY_BUILTINS) else nil {
 				if is_context(param) {
 					continue
 				}
@@ -1446,7 +1540,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					}
 					continue
 				}
-				if (callee.builtin == .New || callee.builtin == .Make) && i == 0 {
+				if (callee.builtin == .New || callee.builtin == .Make || callee.builtin == .Make_Dynamic) && i == 0 {
 					result = type_from_ast(b.p, b.procedure.file, arg)
 					if result == "" {
 						reject(b, arg, "allocating this type isn't supported yet")
@@ -1458,7 +1552,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					}
 					continue
 				}
-				if callee.builtin == .Delete && i == 0 || callee.builtin == .Copy {
+				if (callee.builtin == .Delete || callee.builtin == .Delete_Dynamic) && i == 0 || callee.builtin == .Copy {
 					ok &&= bind_elements(b, arg, bind_expr(b, arg)) != ""
 					continue
 				}
@@ -1749,7 +1843,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					is_supported &&= condition_kind == .Boolean
 				} else {
 					array := array_type(b.p, type)
-					is_supported &&= !is_bound || kind == .Slice || array != ""
+					is_supported &&= !is_bound || kind == .Slice || kind == .Dynamic || array != ""
 					types = slice.clone([]string{element_type(b.p, array if array != "" else type)})
 				}
 				for variable_type in types {
@@ -1758,7 +1852,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 						is_bound = false
 					}
 				}
-				if is_reference && is_supported && is_bound {
+				if (is_reference || kind == .Dynamic) && is_supported && is_bound {
 					is_bound = bind_elements(b, s, type) != ""
 					if is_bound && kind == .Array {
 						is_bound = bind_address(b, s, s.expr, type)

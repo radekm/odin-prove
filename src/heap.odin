@@ -179,6 +179,17 @@ Scope :: struct {
 	purpose: string, // for messages, it says what the assertion is for
 
 	context_allocator: Maybe(Term), // of a predicate, contracts have it in `params`
+
+	kept:       [dynamic]Kept_Allocator, // arrays which must keep their allocators
+	keeps_kept: bool, // the assertion is used again, so allocators are the same as in `kept`, otherwise they are added there
+}
+
+// `borrows owns xs` and `invariant owns xs` without `from` say that the dynamic array still has the same allocator as at the
+// beginning, or `context.allocator` when it had none.
+Kept_Allocator :: struct {
+	assertion: ^Assertion,
+	allocator: Term, // the one stored in the array
+	known:     Maybe(Term), // the array is owned from this allocator
 }
 
 // `callee` needs live memory in the value, which was behind an owned pointer when the assertion was consumed.
@@ -1043,6 +1054,36 @@ check_shared :: proc(
 			if proves_no_memory(v, value) || find_shared(v, pointer, allocator) >= 0 {
 				return true
 			}
+			// Everything from which it's borrowed can be moved instead.
+			if shared := find_shared(v, pointer); shared >= 0 && find_loan(v, v.shared[shared].allocator) >= 0 {
+				reach := reach_of(v, v.shared[shared].allocator)
+				can_move := true
+				for other in reach.allocators {
+					can_move &&= is_part_of(v, other, allocator)
+				}
+				for id in reach.chunks {
+					is_movable := false
+					for chunk in v.chunks {
+						is_movable ||= chunk.id == id && chunk.kind == .Block &&
+						               proves(v, make_equal(v.solver, chunk.allocator, allocator))
+					}
+					can_move &&= is_movable
+				}
+				for id in reach.chunks if can_move else nil {
+					for chunk in v.chunks { // it's missing when it was moved with another one
+						if chunk.id == id {
+							base, base_type := pointer_to_block(v, chunk)
+							base_purpose := fmt.aprintf("`%s` needs the same for all memory from which it's borrowed", wanted)
+							check_shared(v, base, base_type, allocator, pos, base_purpose) or_return
+							break
+						}
+					}
+				}
+				if can_move {
+					add_shared(v, value, type, allocator, pos)
+					return true
+				}
+			}
 			fail(v, pos, "%s, but `%s` isn't proved%s", purpose, wanted, explain_missing(v, .Shared, pointer))
 			return
 		}
@@ -1788,6 +1829,26 @@ uses_allocator :: proc(v: ^Verifier, array: Value, allocator, context_allocator:
 	return make_or(s, make_and(s, make_not(s, is_missing), is_same), make_and(s, is_missing, is_context))
 }
 
+// Whether the dynamic array still uses the allocator from the time when the assertion was used first. Fails when it wasn't
+// used, for example because the other side of `or` held.
+keeps_allocator :: proc(
+	v: ^Verifier, scope: ^Scope, assertion: ^Assertion, array: Value,
+) -> (condition: Term, kept: Kept_Allocator, ok: bool) {
+	if !scope.keeps_kept {
+		return
+	}
+	s := v.solver
+	for other in scope.kept {
+		if other.assertion == assertion {
+			allocator := array_allocator(v, array)
+			was_missing := make_equal(s, other.allocator, make_integer(s, 0))
+			has_new := make_and(s, was_missing, make_equal(s, allocator, scope_context(v, scope)))
+			return make_or(s, make_equal(s, allocator, other.allocator), has_new), other, true
+		}
+	}
+	return
+}
+
 // Adds what the assertion says to the state.
 produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool) {
 	switch assertion.kind {
@@ -1815,6 +1876,14 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		if strings.has_prefix(block.type, DYNAMIC_ELEMENTS) {
 			path := assertion.values[0]
 			assume_nil_is_empty(v, value, path.types[len(path.steps)])
+			if condition, kept, is_kept := keeps_allocator(v, scope, assertion, value); is_kept {
+				assume(v, condition)
+				if allocator, is_known := kept.known.?; is_known {
+					block.allocator, block.is_unnamed = allocator, false
+				}
+			} else if block.is_unnamed && !scope.keeps_kept {
+				append(&scope.kept, Kept_Allocator{assertion = assertion, allocator = array_allocator(v, value)})
+			}
 			assume(v, make_or(v.solver, make_not(v.solver, misses_allocator(v, value)), is_null(v, block.pointer)))
 			if !block.is_unnamed {
 				assume(v, uses_allocator(v, value, block.allocator, scope_context(v, scope)))
@@ -1935,6 +2004,27 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 				fail(v, v.pos, "%s, but it isn't proved that `%s` uses allocator `%s`%s", scope.purpose,
 				     path_text(assertion.values[0]), path_text(assertion.values[1]), reason)
 				return
+			}
+			if condition, _, is_kept := keeps_allocator(v, scope, assertion, value); is_kept && !proves(v, condition) {
+				fail(v, v.pos, "%s, but it isn't proved that `%s` still uses the same allocator, `from` can say which one it uses",
+				     scope.purpose, path_text(assertion.values[0]))
+				return
+			}
+			if wanted.is_unnamed && !scope.keeps_kept {
+				kept := Kept_Allocator{assertion = assertion, allocator = array_allocator(v, value)}
+				is_missing, current := misses_allocator(v, value), scope_context(v, scope)
+				if index := find_block(v, wanted.pointer, wanted.type); index >= 0 && !v.chunks[index].is_unnamed {
+					if proves(v, uses_allocator(v, value, v.chunks[index].allocator, current)) {
+						kept.known = v.chunks[index].allocator
+					}
+				} else if proves(v, is_null(v, wanted.pointer)) {
+					if proves(v, make_not(v.solver, is_missing)) {
+						kept.known = kept.allocator
+					} else if proves(v, uses_allocator(v, value, current, current)) {
+						kept.known = current
+					}
+				}
+				append(&scope.kept, kept)
 			}
 			if proves(v, is_null(v, wanted.pointer)) {
 				wanted.value = make_value(v, wanted.type, is_zero = true)

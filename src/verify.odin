@@ -286,7 +286,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 		flow.results = named_results(v)
 	}
 	end_locals(v, 0) or_return
-	scope = {params = v.params, results = flow.results}
+	scope = {params = v.params, results = flow.results, kept = scope.kept, keeps_kept = true}
 	for contract in contracts {
 		if contract.kind != .Requires {
 			v.unfoldings = 0
@@ -1591,7 +1591,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			value := live_value(v, callee, args, place)
 			check_live(v, &visited, value, place.type, arg.pos, purpose) or_return
 		}
-		scope = {params = args, results = results, callee = callee, loan = first_loan}
+		scope = {params = args, results = results, callee = callee, loan = first_loan, kept = scope.kept, keeps_kept = true}
 		for contract in callee.proof.contracts {
 			if contract.kind != .Requires {
 				trace(v, "assume: `%s` ensures `%s`", callee.name, assertion_text(contract.assertion))
@@ -2195,26 +2195,30 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	params := slice.clone(v.params) // invariants mean the current values of `context`
 	copy(params[len(params) - len(v.contexts):], v.contexts)
 	consume_invariants :: proc(
-		v: ^Verifier, invariants: []^Assertion, params: []Value, sources: []Loop_Source, place: string,
+		v: ^Verifier, invariants: []^Assertion, params: []Value, sources: []Loop_Source, kept: ^[dynamic]Kept_Allocator,
+		is_first: bool,
 	) -> (ok: bool) {
-		scope := Scope{params = params, results = named_results(v), sources = sources}
+		scope := Scope{params = params, results = named_results(v), sources = sources, kept = kept^, keeps_kept = !is_first}
+		place := "before the loop" if is_first else "after each iteration"
 		for invariant in invariants {
 			v.unfoldings = 0
 			scope.purpose = fmt.aprintf("invariant `%s` must hold %s", assertion_text(invariant), place)
 			trace(v, "check: %s", scope.purpose)
 			consume(v, &scope, invariant) or_return
 		}
+		kept^ = scope.kept
 		return true
 	}
 
 	v.pos = stmt.pos
 	sources: [dynamic]Loop_Source
+	kept: [dynamic]Kept_Allocator
 	scope := Scope{params = params, results = named_results(v)}
 	for invariant in invariants {
 		v.unfoldings = 0
 		add_loop_sources(v, &scope, &sources, invariant) or_return
 	}
-	consume_invariants(v, invariants, params, sources[:], "before the loop") or_return
+	consume_invariants(v, invariants, params, sources[:], &kept, is_first = true) or_return
 	invalidate(v, "invariants own `arena`, so an iteration can reset it")
 	for source in sources {
 		check_loop_source(v, source) or_return
@@ -2319,7 +2323,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		append(&unchanged_variables, Local{entity = local.entity, value = block.value})
 	}
 
-	scope = {params = params, results = named_results(v), sources = sources[:]}
+	scope = {params = params, results = named_results(v), sources = sources[:], kept = kept, keeps_kept = true}
 	for invariant in invariants {
 		trace(v, "assume: invariant `%s` holds", assertion_text(invariant))
 		produce(v, &scope, invariant) or_return
@@ -2391,7 +2395,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		if flow.kind == .Next || flow.kind == .Continue && is_own {
 			exec_stmt(v, post) or_return
 			v.pos = stmt.pos
-			consume_invariants(v, invariants, params, sources[:], "after each iteration") or_return
+			consume_invariants(v, invariants, params, sources[:], &kept, is_first = false) or_return
 			for variable in variables_in_memory {
 				is_kept := find_block(v, variable.pointer, variable.type) >= 0
 				if !is_kept && len(variable.split) > 0 { // the same fields can be missing

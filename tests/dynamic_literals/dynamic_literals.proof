@@ -1,0 +1,18 @@
+proc numbers:
+    ensures owns return from context.allocator
+
+proc use:
+
+proc words:
+    ensures owns return from context.allocator
+    ensures each x in return: live x
+
+proc state:
+
+proc exact_length:
+
+proc in_arena:
+    requires n in a
+    ensures return in a
+
+proc live_nodes:

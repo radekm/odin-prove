@@ -68,6 +68,16 @@ Assertion :: struct {
 	predicate:      ^Predicate, // set by `bind_assertion`
 	element_name:   string, // for `Each`
 	is_implication: bool, // `Or` written as `A and B ==> C`, the parts are `!A`, `!B` and `C`
+	returned:       ^Returned_Memory, // set by `check_live_sources`
+}
+
+// For `p in x` in `ensures`, where the caller gets some memory of `x` back. It depends only on the contract, so the procedure
+// and its callers use the same one. The procedure proves that `p` is in this memory and the caller borrows all of it. It
+// isn't enough to look for memory reachable from `x` on both sides, because they know different things about `x`.
+Returned_Memory :: struct {
+	assertions: []^Assertion, // from `ensures` and `borrows`, they say something about `x` or pointers in it
+	allocators: []Path, // from `x in a` in `requires`
+	places:     []int, // live parameters in `x`, indices to the result of `live_places`
 }
 
 // Fails for assertions other than comparisons and booleans.

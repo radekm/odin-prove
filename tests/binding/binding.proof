@@ -73,8 +73,7 @@ proc two_results:
     ensures return(2) == nil // ERROR: `return(2)` doesn't exist, the number of results is 2
 
 proc live_sources:
-    ensures return in first // ERROR: `first` isn't a live parameter of `live_sources`, its field, or a value from `live`
-    ensures return in return // ERROR: `return` isn't a live parameter
+    ensures return in first
     ensures return in second
     requires first in a
 

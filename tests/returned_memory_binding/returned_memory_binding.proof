@@ -1,0 +1,17 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc bad_binding:
+    requires nodes(p, a) and nodes(q, a)
+    ensures return in p // ERROR: `p` isn't a live parameter of `bad_binding`
+
+proc bad_live_pointer:
+    borrows owns rest and live rest^
+    ensures return in rest^ // ERROR: `rest^` is the current value
+
+proc bad_itself:
+    ensures return in return // ERROR: `return` isn't a live parameter
+
+proc bad_cycle:
+    ensures return(0) in return(1) // ERROR: `return(1)` isn't a live parameter
+    ensures return(1) in return(0) // ERROR: `return(0)` isn't a live parameter

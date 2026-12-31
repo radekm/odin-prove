@@ -1,0 +1,120 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+predicate pair(p: ^Node, q: ^Node, a: Allocator):
+    (p == nil or (owns p from a and p.next == nil)) and owns q from a and q.next == nil
+
+proc add_name:
+    borrows owns b and owns b.bytes
+    ensures return in b.bytes
+
+proc bad_after_growth:
+    borrows owns b and owns b.bytes
+
+proc bad_after_delete:
+
+proc bad_result:
+    ensures return in a
+
+proc bad_other_source:
+    borrows owns b and owns b.bytes
+    ensures return in b.bytes
+
+proc bad_before_growth:
+    borrows owns b and owns b.bytes
+    ensures return in b.bytes
+
+proc bad_wrong_list:
+    borrows nodes(p, a) and nodes(q, a)
+    ensures return in p
+
+proc bad_split_pair:
+    requires pair(p, q, a) and p != nil
+    ensures owns p from a and owns q from a
+    ensures return in p
+
+proc pair_part:
+    borrows pair(p, q, a)
+    ensures return in p
+
+proc bad_nil_argument:
+    requires owns q from a and q.next == nil
+
+proc bad_lost:
+    borrows owns list and nodes(list.first, a) and nodes(list.other, a)
+    ensures return in list
+
+proc bad_dangling:
+    requires owns list and nodes(list.first, a) and nodes(list.other, a)
+    ensures owns list and nodes(list.other, a) and return in list
+
+proc get:
+    borrows owns list and nodes(list.first, a)
+    ensures return in list
+
+proc bad_free:
+    requires owns list and nodes(list.first, a)
+
+proc bad_store:
+    requires owns list and nodes(list.first, a)
+
+proc bad_after_change:
+    requires owns list and nodes(list.first, a)
+
+proc create:
+    ensures ok ==> owns n from a and n.next == nil
+    ensures value in n
+
+proc bad_created:
+
+proc pick:
+    borrows view.bytes == nil or owns view.bytes
+    ensures return in view
+
+proc bad_pick:
+
+proc bad_pick_name:
+    requires owns name from a and owns bytes
+
+proc first_word:
+    ensures words == nil or (owns words from a and each x in words: x in s)
+    ensures first in words
+
+proc bad_word:
+    requires owns s from b
+
+proc find_shared:
+    requires n in a
+    ensures return in n
+
+proc bad_shared:
+    borrows arena(a)
+
+proc chain:
+    ensures middle in end and end in nodes
+    ensures nodes == nil or owns nodes from a and nodes.next == nil
+
+proc bad_chain:
+
+proc bad_order:
+    ensures return in list.first // ERROR: `list.first` can't be read here
+    borrows owns list and nodes(list.first, a)
+
+proc bad_unknown:
+    borrows owns rest
+    ensures return in rest
+
+proc pick_other:
+    requires other in a
+    borrows each x in xs: x in a
+    ensures return in xs
+
+proc bad_zero_array:
+    borrows arena(a)
+
+proc get_name:
+    borrows owns view and view.name in a and view.bytes == nil
+    ensures return in view
+
+proc bad_reset:
+    borrows arena(a)

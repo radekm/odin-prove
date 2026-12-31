@@ -34,11 +34,11 @@ proc gmatch:
 
 proc gsub_builder:
     borrows owns builder and owns builder.buf
+    ensures return in builder.buf
     loop 1:
         invariant owns builder and owns builder.buf and haystack in param(haystack)
 
-// Uses the result of `gsub_builder`, whose contract can't say that it's a part of `builder.buf`.
-trusted proc gsub_allocator:
+proc gsub_allocator:
     ensures return == nil or owns return from allocator
 
 // Calls a pointer to a procedure.
@@ -50,11 +50,11 @@ proc gfind:
 
 proc pattern_case_insensitive_builder:
     borrows owns builder and owns builder.buf
+    ensures return in builder.buf
     loop 1:
         invariant owns builder and owns builder.buf and p in pattern
 
-// See `gsub_allocator`.
-trusted proc pattern_case_insensitive_allocator:
+proc pattern_case_insensitive_allocator:
     ensures return == nil or owns return from allocator
 
 proc matcher_init:

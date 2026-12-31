@@ -144,6 +144,7 @@ State :: struct {
 	nesting:    int, // indentation of the trace
 	called:     ^Procedure, // the last one, for the trace
 	results:    []Value, // of `called`
+	is_ending:  bool, // the caller is getting memory from `ensures`, nothing can happen to it anymore, so loans don't end
 	guard:      Maybe(Term), // a call of `DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD` for this allocator was just executed
 	jump:       Maybe(Flow), // `or_return` or a similar expression leaves the statement, `exec_block` continues from here
 }
@@ -183,6 +184,16 @@ Scope :: struct {
 	at_start:   bool, // it's for requirements of the verified procedure when its body starts
 	kept:       [dynamic]Kept_Allocator, // arrays which must keep their allocators
 	keeps_kept: bool, // the assertion is used again, so allocators are the same as in `kept`, otherwise they are added there
+
+	has_returned: bool, // `described` is needed
+	described:    [dynamic]Described_Memory,
+	returned:     [dynamic]Live_Argument, // values of `p` in `p in x` with `returned`, for the time after all `ensures`
+}
+
+// Memory which the assertion gave to the caller. There can be several of them for one assertion.
+Described_Memory :: struct {
+	assertion: ^Assertion,
+	reach:     Reach,
 }
 
 // `borrows owns xs` and `invariant owns xs` without `from` say that the dynamic array still has the same allocator as at the
@@ -193,7 +204,8 @@ Kept_Allocator :: struct {
 	known:     Maybe(Term), // the array is owned from this allocator
 }
 
-// `callee` needs live memory in the value, which was behind an owned pointer when the assertion was consumed.
+// The value is from the time when the assertion was used. For `Scope.live` it was behind an owned pointer and `callee` needs
+// live memory in it.
 Live_Argument :: struct {
 	assertion: ^Assertion,
 	value:     Value,
@@ -578,7 +590,9 @@ add_chunk :: proc(v: ^Verifier, chunk: Chunk) {
 
 lose_chunk :: proc(v: ^Verifier, index: int, reason: string) {
 	chunk := v.chunks[index]
-	end_loans(v, chunk, reason) // first, because messages prefer what was lost last
+	if !v.is_ending {
+		end_loans(v, chunk, reason) // first, because messages prefer what was lost last
+	}
 	append(&v.lost, Lost_Chunk{chunk, v.pos, reason})
 	trace_chunk(v, "-", chunk, reason)
 	ordered_remove(&v.chunks, index)
@@ -805,6 +819,51 @@ return_arena :: proc(v: ^Verifier, allocator: Term) {
 			i += 1
 		}
 	}
+}
+
+// Whether the predicate says about some memory that it's `in` the allocator in its parameter.
+shares_from :: proc(predicate: ^Predicate, param: int) -> bool {
+	Visited :: struct {
+		predicate: ^Predicate,
+		param:     int,
+	}
+	search :: proc(visited: ^[dynamic]Visited, assertion: ^Assertion, param: int) -> bool {
+		for part in assertion.parts {
+			if search(visited, part, param) {
+				return true
+			}
+		}
+		#partial switch assertion.kind {
+		case .In:
+			return assertion.values[1].index == param
+		case .Predicate:
+			for value, i in assertion.values {
+				inner := Visited{assertion.predicate, i}
+				is_param := value.root == .Param && value.index == param && len(value.steps) == 0
+				if is_param && !slice.contains(visited[:], inner) {
+					append(visited, inner)
+					if search(visited, assertion.predicate.body, i) {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+	visited: [dynamic]Visited
+	return search(&visited, predicate.body, param)
+}
+
+// The predicate can also describe memory which is `in` allocators from its arguments. They must be there even before it's
+// unfolded, because the loan stays when there is nothing to own.
+predicate_reach :: proc(chunk: Chunk) -> Reach {
+	allocators: [dynamic]Term
+	for arg, i in chunk.args {
+		if shares_from(chunk.predicate, i) {
+			append(&allocators, arg.term)
+		}
+	}
+	return {slice.clone([]int{chunk.id}), allocators[:]}
 }
 
 // Whether the predicate, or another one which it uses, contains `owns` without `from`. With `is_dynamic` it looks for
@@ -1277,7 +1336,7 @@ check_live :: proc(
 	}
 	add_owned_reach :: proc(v: ^Verifier, visited: ^Live_Visited, chunk: Chunk) {
 		loan := &v.loans[visited.loan]
-		loan.reach = join_reach(loan.reach, {chunks = {chunk.id}})
+		loan.reach = join_reach(loan.reach, predicate_reach(chunk))
 	}
 
 	_, kind := resolve_type(v.p, type)
@@ -1857,6 +1916,49 @@ keeps_allocator :: proc(
 	return
 }
 
+// Remembers memory which the assertion describes, `chunks` are owned by it. Inside `each` it's called without elements too,
+// because the caller can know that the array has none when the procedure doesn't.
+describe_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion, chunks: []int = nil) -> (ok: bool) {
+	if !scope.has_returned {
+		return true
+	}
+	reach := Reach{chunks = slice.clone(chunks)}
+	#partial switch assertion.kind {
+	case .And:
+		for part in assertion.parts {
+			describe_memory(v, scope, part) or_return
+		}
+		return true
+	case .Predicate:
+		chunk := eval_predicate(v, scope, assertion) or_return
+		reach.allocators = predicate_reach(chunk).allocators
+	case .In:
+		reach.allocators = slice.clone([]Term{(eval_path(v, scope, assertion.values[1]) or_return).term})
+	case .Live:
+		if assertion.returned == nil { // otherwise there are more assertions about the same memory
+			reach = live_reach(v, scope, assertion)
+		}
+	}
+	append(&scope.described, Described_Memory{assertion, reach})
+	return true
+}
+
+// Where `p` can be when `p in x` has `returned`. It must be called after all `ensures`.
+returned_reach :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (reach: Reach, ok: bool) {
+	for memory in scope.described {
+		if slice.contains(assertion.returned.assertions, memory.assertion) {
+			reach = join_reach(reach, memory.reach)
+		}
+	}
+	for path in assertion.returned.allocators {
+		reach = join_reach(reach, {allocators = {(eval_path(v, scope, path) or_return).term}})
+	}
+	for i in assertion.returned.places {
+		reach = join_reach(reach, v.loans[scope.loan + i].reach if scope.callee != nil else reach_of(v, v.regions[i]))
+	}
+	return reach, true
+}
+
 // Adds what the assertion says to the state.
 produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool) {
 	switch assertion.kind {
@@ -1865,6 +1967,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			produce(v, scope, part) or_return
 		}
 	case .Each:
+		describe_memory(v, scope, assertion.parts[0]) or_return
 		for element in eval_elements(v, scope, assertion) or_return {
 			scope.element = element
 			produce(v, scope, assertion.parts[0]) or_return
@@ -1939,6 +2042,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		}
 		add_block(v, block)
 		append(&scope.owned, block)
+		describe_memory(v, scope, assertion, {v.last_id}) or_return
 	case .Predicate:
 		chunk := eval_predicate(v, scope, assertion) or_return
 		for arg, i in chunk.args {
@@ -1947,15 +2051,23 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			}
 		}
 		add_chunk(v, chunk)
+		describe_memory(v, scope, assertion, {v.last_id}) or_return
 	case .In:
 		shared, _ := eval_memory(v, scope, assertion) or_return
 		if shared.pointer != make_integer(v.solver, 0) {
 			append(&v.shared, shared)
 			trace_chunk(v, "+", shared)
 		}
+		describe_memory(v, scope, assertion) or_return
 	case .Live:
 		path := assertion.values[0]
 		value := eval_path(v, scope, path) or_return
+		describe_memory(v, scope, assertion) or_return
+		if assertion.returned != nil {
+			eval_path(v, scope, assertion.values[1]) or_return // reports when it can't be read
+			append(&scope.returned, Live_Argument{assertion, value})
+			return true
+		}
 		add_shared(v, value, path.types[len(path.steps)], live_region(v, scope, assertion), v.pos)
 	case .Arena:
 		arena := eval_arena(v, scope, assertion) or_return
@@ -1970,12 +2082,23 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 
 // Checks that the assertion holds and removes memory which it owns. If the path continues, `invalidate` must follow.
 consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool) {
+	first_lost := len(v.lost)
+	defer if ok && scope.has_returned && (assertion.kind == .Owns || assertion.kind == .Predicate || assertion.kind == .In) {
+		chunks: [dynamic]int
+		for lost in v.lost[first_lost:] {
+			if lost.kind != .Shared {
+				append(&chunks, lost.id)
+			}
+		}
+		ok = describe_memory(v, scope, assertion, chunks[:])
+	}
 	switch assertion.kind {
 	case .And:
 		for part in assertion.parts {
 			consume(v, scope, part) or_return
 		}
 	case .Each:
+		describe_memory(v, scope, assertion.parts[0]) or_return
 		for element in eval_elements(v, scope, assertion) or_return {
 			scope.element = element
 			consume(v, scope, assertion.parts[0]) or_return
@@ -2095,6 +2218,12 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		value := eval_path(v, scope, path) or_return
 		if scope.callee != nil { // it's checked when only memory which the callee can't free is left
 			append(&scope.live, Live_Argument{assertion, value})
+			return true
+		}
+		describe_memory(v, scope, assertion) or_return
+		if assertion.returned != nil {
+			eval_path(v, scope, assertion.values[1]) or_return // reports when it can't be read
+			append(&scope.returned, Live_Argument{assertion, value})
 			return true
 		}
 		loan_count := len(v.loans)

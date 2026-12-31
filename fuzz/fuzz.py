@@ -97,10 +97,10 @@ ITERATORS='''predicate chain(n: ^Node, a: Allocator):
     n == nil or (owns n from a and chain(n.next, a))
 proc next_node:
     borrows owns c and live c^
-    ensures n in old(c^)
+    ensures n via old(c^)
 proc next_text:
     borrows owns t and live t^
-    ensures s in old(t^)
+    ensures s via old(t^)
 proc pop_node:
     borrows owns c and chain(c.n, a)
     ensures n == nil or owns n from a
@@ -112,10 +112,10 @@ proc reset_node:
     ensures n in a
 proc next_row:
     borrows owns c
-    ensures row in xs
+    ensures row via xs
 proc peek:
     borrows owns c
-    ensures s in n
+    ensures s via n
 '''
 if mode=='copies': HEAD+='''use_N :: proc(n: ^Node) { if n != nil { n.value += 1; if m := n.next; m != nil { m.value += 1 } } }
 own_N :: proc(n: ^Node) { n.value += 1; n.next = nil }
@@ -1860,7 +1860,7 @@ def gen_returned(i):  # variables are written like in `gen_variables`
     if p.role=='box':  # `x` and memory in its fields are borrowed
         p.params=[('x','U'),('s','S')]; p.ret=ch('N','N','S'); parts=['owns x','chain(x.first, a)',ch('chain(x.other, a)','chain(x.other, a)','chain(x.other, b)'),'owns x.text',ch('x.name in a','x.name == ""')]
         p.bor=[' and '.join(parts)]
-        p.ens=['return in '+(ch('x','x','x.first','x.first','x.other') if p.ret=='N' else ch('x','x.text','x.text','x.name' if 'x.name in a' in parts else 'x','x.first'))]
+        p.ens=['return via '+(ch('x','x','x.first','x.first','x.other') if p.ret=='N' else ch('x','x.text','x.text','x.name' if 'x.name in a' in parts else 'x','x.first'))]
         for _ in range(ch(0,1,1,2)):
             c=R.random(); q=[q for q in pool('box') if q.ret=='N']
             if c<.25: L('n := new(Node, a); if n != nil { n.next = x.first; x.first = n }' if 'n :=' not in ''.join(p.lines) else 'x.name = "l"')
@@ -1869,7 +1869,7 @@ def gen_returned(i):  # variables are written like in `gen_variables`
             elif c<.65: L('append(&x.text, s)')
             elif c<.75: L(ch('x.name = s','x.name = ""','x.name = strings.clone(s, a)'))
             elif c<.85 and q: L(f'if w := {call(R.choice(q),["x","s"])}; w != nil {{ {ch("w.value += 1","return w") if p.ret=="N" else "w.value += 1"} }}')
-            elif c<.95 and p.ret=='N' and not p.loops: y=ch('x','x','y'); y=='y' and L('y := x.first; _ = y'); p.loops.append([f'e in {y}'] if y=='x' else ['e in y']); L(f'for e := {"y" if y=="y" else ch("x.first","x.other")}; e != nil; e = e.next {{ if e.value == k {{ return e }} }}')
+            elif c<.95 and p.ret=='N' and not p.loops: y=ch('x','x','y'); y=='y' and L('y := x.first; _ = y'); p.loops.append([f'e via {y}'] if y=='x' else ['e via y']); L(f'for e := {"y" if y=="y" else ch("x.first","x.other")}; e != nil; e = e.next {{ if e.value == k {{ return e }} }}')
         if p.ret=='N': res=['x.first','x.first','x.other','m']+(['n'] if 'n := ' in ''.join(p.lines) else ['nil']); L('m := x.first; if m != nil { m = m.next }')
         else: res=['string(x.text[:])','string(x.text[:])','x.name','x.name','s','"l"','m']; L('m := ""; if x.first != nil { m = x.first.name }')
         L('_ = m'); r=R.choice(res)
@@ -1883,17 +1883,17 @@ def gen_returned(i):  # variables are written like in `gen_variables`
         elif c<.85: p.bor=[f'chain(p, a) and chain(q, {other})']
         elif c<.92: p.bor=['chain(p, a)']
         else: p.req=['p in a','q in b']
-        p.ens.insert(ch(0,len(p.ens)),f'return in {ch("p","p","q")}'); q=pool('pair'); L('m := p; if m != nil { m = m.next }; _ = m')
+        p.ens.insert(ch(0,len(p.ens)),f'return via {ch("p","p","q")}'); q=pool('pair'); L('m := p; if m != nil { m = m.next }; _ = m')
         res=['p','p','q','q','m','nil']
         if q and R.random()<.4: L(f'w := {call(R.choice(q),R.sample(["p","q"],2))}'); res+=['w']*4
         L(f'return {R.choice(res)}'+(f' if k > 2 else {R.choice(res)}' if R.random()<.4 else '')); return p
     if p.role=='make':  # the first result owns the second one
         x,y=ch(('first','last'),('first','last'),('last','first')); p.ret='J'; p.ens=[ch(f'chain({x}, a)',f'{x} == nil or owns {x} from a and {x}.next == nil',f'{x} == nil or (owns {x} from a and chain({x}.next, a))')]
-        p.ens.insert(ch(0,1),f'{y} in {x}'); L('first = new(Node, a)'); L('if first == nil { return }')
+        p.ens.insert(ch(0,1),f'{y} via {x}'); L('first = new(Node, a)'); L('if first == nil { return }')
         c=R.random(); L('last = new(Node, a)' if c<.6 else 'last = first' if c<.9 else ''); R.random()<.7 and L('first.next = last' if c<.6 else 'first.value = 1'); R.random()<.1 and L('free(first, a)'); L('return'); return p
     if p.role=='value':  # `v` is a structure with owned and live fields
         p.params=[('v','j')]; p.ret=ch('N','S'); own=R.sample(['chain(v.first, a)','chain(v.other, a)','owns v.text','v.name in a'],ch(1,2,2,3)); p.bor=[' and '.join(own)]
-        p.ens=[f'return in {ch("v","v","v.first","v.text","v.name","v.other")}']; res=['v.first','v.other','v.first','nil'] if p.ret=='N' else ['v.name','string(v.text[:])','"l"']
+        p.ens=[f'return via {ch("v","v","v.first","v.text","v.name","v.other")}']; res=['v.first','v.other','v.first','nil'] if p.ret=='N' else ['v.name','string(v.text[:])','"l"']
         L(f'return {R.choice(res)}'+(f' if k > 2 else {R.choice(res)}' if R.random()<.4 else '')); return p
     if R.random()<.35: p.arena['b']='borrows'
     ns=[]; rs=[]; has_box=False
@@ -2115,21 +2115,21 @@ def implication(x):  # half of the disjunctions are written in the other way, pr
     if not m or random.Random(f'{seed} {x}').random()<.5: return x
     c=m[1]; c=c.replace('==','!=') if '==' in c else c.replace('!=','==') if '!=' in c else c[1:] if c[0]=='!' else '!'+c
     return f'{c} ==> {x[m.end():]}'
-def spell(p,x,is_loop=False):  # `live p from x` in the generators is `p in x`, names are sometimes qualified, programs stay the same
+def spell(p,x,is_loop=False):  # `live p from x` in the generators is `p via x`, names are sometimes qualified, programs stay the same
     S=random.Random(f'{seed} {p.i} {is_loop} {x}'); types=dict(p.params)
     def source(m):
         v,y=m[1],m[2]; root=re.match(r'\w+',y)[0]
-        if '^' in y or types.get(root,'') in tuple('CTQ') and y!=root: return f'{v} in old({y})'
+        if '^' in y or types.get(root,'') in tuple('CTQ') and y!=root: return f'{v} via old({y})'
         if is_loop and re.match(r'\w+',v)[0]==root:  # the loop mostly changes it
-            if root in types and S.random()<.8: return f'{v} in param({root}){y[len(root):]}'
+            if root in types and S.random()<.8: return f'{v} via param({root}){y[len(root):]}'
             text=re.sub('[<>&]','','\n'.join(p.lines)); names=set(re.findall(r'(\w+) :=',text))|set(types)
             start=[n for r in re.findall(rf'^\t*{root} :?= (.*)',text,re.M)[:1] for n in re.findall(r'\b[a-z]\w*',r) if n in names and n!=root]
             w=S.random()
-            if start and w<.75: return f'{v} in {S.choice(start)}'
+            if start and w<.75: return f'{v} via {S.choice(start)}'
             if w<.95: return f'live {v}'
-        return f'{v} in {y}'
+        return f'{v} via {y}'
     x=re.sub(r'live (\S+) from ([\w.^]+)',source,implication(x))
-    if types and S.random()<.15: n=S.choice(list(types)); x=re.sub(rf'(?<![\w.(]){n}\b(?! in )',f'param({n})',x) if not x.startswith('each') else x
+    if types and S.random()<.15: n=S.choice(list(types)); x=re.sub(rf'(?<![\w.(]){n}\b(?! (?:in|via) )',f'param({n})',x) if not x.startswith('each') else x
     if S.random()<.2: x=re.sub(r'\breturn\b','return(0)',x)
     return x
 def proof(p):
@@ -2137,7 +2137,7 @@ def proof(p):
     for k,al in getattr(p,'arena_list',[(k,al) for al,k in p.arena.items()]): s+=f'    {k} arena({al})\n'
     for r in getattr(p,'bor',[]):  # first, `requires live p^` needs `owns p`
         w=S.random() if r.startswith('live ') and ' from ' not in r else 1
-        if w<.6: kept.append(f'{r[5:]} in old({r[5:]})')
+        if w<.6: kept.append(f'{r[5:]} via old({r[5:]})')
         s+=f'    {"requires" if w<.3 else "borrows"} {spell(p,r)}\n'
     for r in p.req: s+=f'    requires {spell(p,r)}\n'
     for r in p.ens+kept: s+=f'    ensures {spell(p,r)}\n'

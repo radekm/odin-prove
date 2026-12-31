@@ -187,7 +187,7 @@ Scope :: struct {
 
 	has_returned: bool, // `described` is needed
 	described:    [dynamic]Described_Memory,
-	returned:     [dynamic]Live_Argument, // values of `p` in `p in x` with `returned`, for the time after all `ensures`
+	returned:     [dynamic]Live_Argument, // values of `p` in `p via x` with `returned`, for the time after all `ensures`
 }
 
 // Memory which the assertion gave to the caller. There can be several of them for one assertion.
@@ -211,7 +211,7 @@ Live_Argument :: struct {
 	value:     Value,
 }
 
-// `x` in invariants `p in x`. The loop can't change it.
+// `x` in invariants `p via x`. The loop can't change it.
 Loop_Source :: struct {
 	path:    Path,
 	value:   Value,
@@ -1432,7 +1432,7 @@ value_reach :: proc(
 	return reach, true
 }
 
-// Adds sources of all `p in x` in the invariant. It must be called before the invariants are consumed.
+// Adds sources of all `p via x` in the invariant. It must be called before the invariants are consumed.
 add_loop_sources :: proc(
 	v: ^Verifier, scope: ^Scope, sources: ^[dynamic]Loop_Source, invariant: ^Assertion,
 ) -> (ok: bool) {
@@ -1470,7 +1470,7 @@ add_loop_sources :: proc(
 // Checks that no invariant took memory from the source.
 check_loop_source :: proc(v: ^Verifier, source: Loop_Source) -> (ok: bool) {
 	if source.is_loan && find_loan(v, source.region) < 0 {
-		fail(v, v.pos, "invariants own memory reachable from `%s`, so nothing can be `in %s`%s",
+		fail(v, v.pos, "invariants own memory reachable from `%s`, so nothing can be `via %s`%s",
 		     path_text(source.path), path_text(source.path), explain_missing(v, .Block, data_pointer(source.value)))
 		return
 	}
@@ -1747,7 +1747,7 @@ eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (
 	return make_not(v.solver, condition) if assertion.kind == .Not_Equal else condition, true
 }
 
-// Where the memory can be, if `live p` or `p in x` holds.
+// Where the memory can be, if `live p` or `p via x` holds.
 live_reach :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (reach: Reach) {
 	has_source := len(assertion.values) > 1
 	places := live_places(v.p, scope.callee) if scope.callee != nil else v.places
@@ -1943,7 +1943,7 @@ describe_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion, chun
 	return true
 }
 
-// Where `p` can be when `p in x` has `returned`. It must be called after all `ensures`.
+// Where `p` can be when `p via x` has `returned`. It must be called after all `ensures`.
 returned_reach :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (reach: Reach, ok: bool) {
 	for memory in scope.described {
 		if slice.contains(assertion.returned.assertions, memory.assertion) {
@@ -2667,7 +2667,7 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 						break
 					}
 				}
-				return fmt.aprintf("%s in old(%s)" if place.assertion != nil else "%s in %s", pointer, name)
+				return fmt.aprintf("%s via old(%s)" if place.assertion != nil else "%s via %s", pointer, name)
 			}
 			return fmt.aprintf("live %s", pointer)
 		}
@@ -2845,7 +2845,7 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 		return fmt.aprintf("%s in %s", path_text(values[0]), path_text(values[1]))
 	case .Live:
 		if len(values) > 1 {
-			return fmt.aprintf("%s in %s", path_text(values[0]), path_text(values[1]))
+			return fmt.aprintf("%s via %s", path_text(values[0]), path_text(values[1]))
 		}
 		return fmt.aprintf("live %s", path_text(values[0]))
 	case .Equal:

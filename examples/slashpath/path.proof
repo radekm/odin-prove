@@ -5,29 +5,29 @@ proc is_separator:
 proc is_abs:
 
 proc base:
-    ensures !new ==> last_element in path
+    ensures !new ==> last_element via path
     ensures new ==> last_element == nil or owns last_element from allocator
     loop 1:
-        invariant path in param(path)
+        invariant path via param(path)
 
 proc dir:
     ensures return in allocator
 
 proc split:
-    ensures dir in path and file in path
+    ensures dir via path and file via path
 
 proc split_elements:
-    ensures return == nil or (owns return from allocator and each x in return: x in path)
+    ensures return == nil or (owns return from allocator and each x in return: x via path)
 
 // The result can be just the beginning of an allocated block, so it can't be owned.
 proc clean:
     ensures return in allocator
     loop 1:
-        invariant owns out and out.s in path and (out.b == nil or owns out.b from context.allocator)
+        invariant owns out and out.s via path and (out.b == nil or owns out.b from context.allocator)
     loop 2:
-        invariant owns out and out.s in path and (out.b == nil or owns out.b from context.allocator)
+        invariant owns out and out.s via path and (out.b == nil or owns out.b from context.allocator)
     loop 3:
-        invariant owns out and out.s in path and (out.b == nil or owns out.b from context.allocator)
+        invariant owns out and out.s via path and (out.b == nil or owns out.b from context.allocator)
 
 // `allocator` must not get its memory from the temporary one, because the result would be freed.
 proc join:
@@ -37,14 +37,14 @@ proc join:
         invariant arena(context.temp_allocator)
 
 proc ext:
-    ensures !new ==> return in path
+    ensures !new ==> return via path
     ensures new ==> return == nil or owns return from allocator
 
 proc name:
-    ensures !new ==> name in path
+    ensures !new ==> name via path
     ensures new ==> name == nil or owns name from allocator
     loop 1:
-        invariant name in path
+        invariant name via path
 
 proc lazy_buffer_index:
 

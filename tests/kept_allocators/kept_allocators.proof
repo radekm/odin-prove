@@ -28,7 +28,7 @@ proc keep_after_reset:
     ensures owns return from a
 
 proc text:
-    ensures return in b
+    ensures return via b
 
 proc return_text:
     ensures return in a
@@ -40,7 +40,7 @@ proc store_text:
     requires n in a
 
 proc last:
-    ensures return in first
+    ensures return via first
 
 proc return_last:
     ensures return in a

@@ -69,10 +69,10 @@ trusted proc pop_rune:
     borrows owns b and owns b.buf
 
 trusted proc split:
-    ensures res == nil or (owns res from allocator and each x in res: x in s)
+    ensures res == nil or (owns res from allocator and each x in res: x via s)
 
 trusted proc to_string:
-    ensures res in b
+    ensures res via b
 
 trusted proc write_byte:
     borrows owns b and owns b.buf

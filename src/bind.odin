@@ -261,8 +261,8 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				report(p, .Error, value.pos, "`old` can be used only in `ensures` and invariants")
 				return
 			}
-			if assertion.kind != .In || i != 1 {
-				report(p, .Error, value.pos, "`old` can be used only on the right side of `in` yet")
+			if assertion.kind != .Live || i != 1 {
+				report(p, .Error, value.pos, "`old` can be used only on the right side of `via` yet")
 				return
 			}
 		}
@@ -273,18 +273,19 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			return
 		}
 	}
-	if assertion.kind == .In && (path_kind(p, assertion.values[1]) != .Allocator || assertion.values[1].is_old) {
+	if assertion.kind == .Live && len(assertion.values) > 1 {
 		source := assertion.values[1]
-		if kind := path_kind(p, source); kind == .Nil || kind == .Allocator || source.root == .Empty_String ||
-		   is_plain(p, path_type(source)) {
-			report(p, .Error, source.pos, "expected an allocator or a value with pointers, found type `%s`", path_type(source))
-			return
-		}
 		if names.predicate != nil || !names.has_results {
-			report(p, .Error, source.pos, "expected an allocator, other values can be here only in `ensures` and invariants")
+			report(p, .Error, assertion.pos, "`via` can be used only in `ensures` and invariants")
 			return
 		}
-		assertion.kind = .Live
+		if kind := path_kind(p, source); kind == .Allocator {
+			report(p, .Error, source.pos, "`via` can't be used with allocators, write `p in a` here")
+			return
+		} else if kind == .Nil || source.root == .Empty_String || is_plain(p, path_type(source)) {
+			report(p, .Error, source.pos, "expected a value with pointers, found type `%s`", path_type(source))
+			return
+		}
 	}
 
 	values := assertion.values
@@ -427,7 +428,8 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 
 	if allocator != nil {
 		if path_kind(p, allocator^) != .Allocator {
-			report(p, .Error, allocator.pos, "expected an allocator, found type `%s`", path_type(allocator^))
+			report(p, .Error, allocator.pos, "expected an allocator, found type `%s`%s", path_type(allocator^),
+			       ", memory reachable from a value is written as `p via x`" if assertion.kind == .In else "")
 			return
 		}
 		if names.predicate != nil && (allocator.root != .Param || len(allocator.steps) > 0) {
@@ -588,7 +590,7 @@ find_returned :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion)
 	return new_clone(Returned_Memory{found[1:], allocators[:], places[:]})
 }
 
-// Checks `x` in all `p in x` where it isn't an allocator. It must be called after all contracts are bound.
+// Checks `x` in all `p via x`. It must be called after all contracts are bound.
 check_live_sources :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion, in_loop := false) -> (ok: bool) {
 	ok = true
 	for part in assertion.parts {

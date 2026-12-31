@@ -3,7 +3,7 @@ proc look:
 proc look_at_all:
 
 proc first:
-    ensures return in xs
+    ensures return via xs
 
 proc swap:
     borrows owns xs and each x in xs: live x
@@ -30,24 +30,24 @@ proc freed_element:
 proc freed_in_loop:
     requires owns s from a
     loop 1:
-        invariant parts in parts
+        invariant parts via parts
 
 proc borrowed_from_slice:
 
 proc other_source:
-    ensures return == nil or (owns return from a and each x in return: x in s)
+    ensures return == nil or (owns return from a and each x in return: x via s)
 
 proc owned_element:
-    ensures return == nil or (owns return from a and each x in return: x in s)
+    ensures return == nil or (owns return from a and each x in return: x via s)
 
 proc stored_in_loop:
     loop 1:
-        invariant parts == nil or (owns parts from a and each x in parts: x in s)
+        invariant parts == nil or (owns parts from a and each x in parts: x via s)
 
 proc unknown_before_loop:
     requires owns xs
     loop 1:
-        invariant owns xs and each x in xs: x in s
+        invariant owns xs and each x in xs: x via s
 
 proc changed_by_call:
 
@@ -59,7 +59,7 @@ proc unknown_argument:
 
 proc bad_swap:
     requires owns xs and each x in xs: live x
-    ensures owns xs and each x in xs: x in other
+    ensures owns xs and each x in xs: x via other
 
 proc reset_by_call:
     requires owns xs and arena(a) and each x in xs: x in a
@@ -119,4 +119,4 @@ proc second_node:
 
 proc one_stored:
     requires owns xs
-    ensures owns xs and each x in xs: x in s
+    ensures owns xs and each x in xs: x via s

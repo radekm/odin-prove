@@ -50,14 +50,14 @@ bad_result :: proc(a: Allocator) -> string {
 
 // It isn't a part of the buffer.
 bad_other_source :: proc(b: ^Buffer, name: string) -> string {
-	return name // ERROR: `bad_other_source` ensures `return in b.bytes`, but it isn't proved
+	return name // ERROR: `bad_other_source` ensures `return via b.bytes`, but it isn't proved
 }
 
 // The text was in the old block.
 bad_before_growth :: proc(b: ^Buffer) -> string {
 	res := string(b.bytes[:])
 	append(&b.bytes, 1)
-	return res // ERROR: `bad_before_growth` ensures `return in b.bytes`, but
+	return res // ERROR: `bad_before_growth` ensures `return via b.bytes`, but
 }
 
 bad_wrong_list :: proc(p, q: ^Node, a: Allocator) -> ^Node {
@@ -91,7 +91,7 @@ bad_lost :: proc(list: ^List, a: Allocator) -> ^Node {
 // The result refers to a freed node.
 bad_dangling :: proc(list: ^List, a: Allocator) -> ^List {
 	free(list.first, a)
-	return list // ERROR: `bad_dangling` ensures `return in list`, but `list.first` isn't proved to be in live memory
+	return list // ERROR: `bad_dangling` ensures `return via list`, but `list.first` isn't proved to be in live memory
 }
 
 get :: proc(list: ^List, a: Allocator) -> ^Node {
@@ -201,7 +201,7 @@ bad_order :: proc(list: ^List, a: Allocator) -> ^Node {
 
 // Nothing is known about the text.
 bad_unknown :: proc(rest: ^string) -> string {
-	return rest^ // ERROR: `bad_unknown` ensures `return in rest`, but
+	return rest^ // ERROR: `bad_unknown` ensures `return via rest`, but
 }
 
 pick_other :: proc(xs: [2]string, other: string, a: Allocator) -> string {

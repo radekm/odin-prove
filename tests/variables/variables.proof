@@ -40,9 +40,9 @@ proc read_by_others:
 
 proc borrowed_in_loop:
     loop 1:
-        invariant list.first in list
+        invariant list.first via list
     loop 2:
-        invariant n in list
+        invariant n via list
 
 proc numbers:
     requires owns p from a

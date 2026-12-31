@@ -20,7 +20,7 @@ proc set_all:
 proc fill_local:
 
 proc last:
-    ensures return in xs
+    ensures return via xs
 
 proc sum_pointed:
 
@@ -32,16 +32,16 @@ proc use_buffer:
 
 proc allocate_arrays:
     loop 1:
-        invariant pairs in pairs
+        invariant pairs via pairs
     loop 2:
-        invariant pairs in pairs
+        invariant pairs via pairs
 
 proc by_value:
 
 proc copies:
 
 proc first_name:
-    ensures return in names
+    ensures return via names
 
 proc pass_names:
 
@@ -64,7 +64,7 @@ proc use_tree:
 proc borrowed_child:
 
 proc find_child:
-    ensures return in n
+    ensures return via n
 
 proc intervals:
 
@@ -81,11 +81,11 @@ proc change_nodes:
 proc owned_elements:
     requires owns xs from a
     loop 1:
-        invariant xs in xs
+        invariant xs via xs
 
 proc unrolled:
 
 proc only_indices:
 
 proc copied_elements:
-    ensures return in name
+    ensures return via name

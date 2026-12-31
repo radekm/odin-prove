@@ -71,7 +71,7 @@ get_or_insert :: proc(list: ^List, value: int, a: Allocator) -> ^Node {
 	return n
 }
 
-// Unlike with `in list` the result can't be the structure itself.
+// Unlike with `via list` the result can't be the structure itself.
 get_node :: proc(list: ^List, value: int, a: Allocator) -> ^Node {
 	first := list.first
 	for n := first; n != nil; n = n.next {

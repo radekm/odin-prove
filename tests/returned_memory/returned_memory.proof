@@ -9,7 +9,7 @@ proc write:
 
 proc add_name:
     borrows owns b and owns b.bytes
-    ensures return in b.bytes
+    ensures return via b.bytes
 
 proc use_names:
 
@@ -17,26 +17,26 @@ proc to_arena:
     ensures return in a
 
 proc pass_on:
-    ensures return in b
+    ensures return via b
     borrows owns b and owns b.bytes
 
 proc get_or_insert:
     borrows owns list and nodes(list.first, a)
-    ensures return in list
+    ensures return via list
     loop 1:
-        invariant n in list
+        invariant n via list
 
 proc get_node:
     borrows owns list and nodes(list.first, a)
-    ensures return in list.first
+    ensures return via list.first
     loop 1:
-        invariant n in first
+        invariant n via first
 
 proc count_values:
     loop 1:
         invariant nodes(list.first, a)
     loop 2:
-        invariant n in list
+        invariant n via list
 
 proc destroy:
     borrows owns list and nodes(list.first, a)
@@ -44,7 +44,7 @@ proc destroy:
         invariant owns list and nodes(list.first, a)
 
 proc two_nodes:
-    ensures nodes(first, a) and last in first
+    ensures nodes(first, a) and last via first
 
 proc use_two_nodes:
 
@@ -54,33 +54,33 @@ proc destroy_nodes:
         invariant nodes(n, a)
 
 proc three_nodes:
-    ensures middle in end and end in nodes
+    ensures middle via end and end via nodes
     ensures nodes(nodes, a)
 
 proc create:
     ensures ok ==> owns n from a and n.next == nil and n.name == nil
-    ensures value in n
+    ensures value via n
 
 proc use_created:
 
 proc pick:
     borrows view.bytes == nil or owns view.bytes
-    ensures return in view
+    ensures return via view
 
 proc use_pick:
 
 proc find_words:
-    ensures words == nil or (owns words from a and each x in words: x in s)
-    ensures first in words
+    ensures words == nil or (owns words from a and each x in words: x via s)
+    ensures first via words
 
 proc use_words:
 
 proc find_name:
     borrows owns list and named(list.first, a, names)
-    ensures return in list
+    ensures return via list
 
 proc use_find_name:
     borrows owns list and named(list.first, a, names)
 
 proc make_buffer:
-    ensures owns b.bytes from a and start in b
+    ensures owns b.bytes from a and start via b

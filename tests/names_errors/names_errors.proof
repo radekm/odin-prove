@@ -5,42 +5,42 @@ proc change:
 
 proc hidden_source:
     loop 1:
-        invariant n in n
+        invariant n via n
 
 proc changed_source:
     loop 1:
-        invariant n in m
+        invariant n via m
 
 proc changed_result:
     loop 1:
-        invariant n in res
+        invariant n via res
 
 proc changed_in_memory:
     loop 1:
-        invariant n in list
+        invariant n via list
 
 proc changed_by_call:
     loop 1:
-        invariant n in list.first
+        invariant n via list.first
 
 proc owned_source:
     loop 1:
-        invariant owns p and n in list
+        invariant owns p and n via list
 
 proc wrong_result:
-    ensures return(0) in a and return(1) in b
+    ensures return(0) via a and return(1) via b
 
 proc wrong_plain_return:
-    ensures return in a
+    ensures return via a
 
 proc wrong_after_start:
     requires owns rest and live rest^
     loop 1:
-        invariant owns rest and rest^ in old(rest^)
+        invariant owns rest and rest^ via old(rest^)
 
 proc wrong_param:
     loop 1:
-        invariant n in param(n)
+        invariant n via param(n)
 
 proc skip:
     borrows owns rest and live rest^

@@ -1,5 +1,5 @@
 proc find:
-    ensures n in first
+    ensures n via first
 
 proc make_node:
     ensures n == nil or owns n from a

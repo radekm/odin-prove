@@ -73,20 +73,20 @@ proc two_results:
     ensures return(2) == nil // ERROR: `return(2)` doesn't exist, the number of results is 2
 
 proc live_sources:
-    ensures return in first
-    ensures return in second
+    ensures return via first
+    ensures return via second
     requires first in a
 
 proc unknown_live_source:
-    ensures return in third // ERROR: `third` isn't a parameter
+    ensures return via third // ERROR: `third` isn't a parameter
 
 proc live_sources_in_loop:
     loop 1:
-        invariant n in nil // ERROR: expected an allocator or a value with pointers, found type `untyped nil`
-        invariant n in old(first^) // ERROR: expected an allocator or a value with pointers, found type `Other`
-        invariant n in return // ERROR: `return`
-        invariant n in n
-        invariant n in first
+        invariant n via nil // ERROR: expected a value with pointers, found type `untyped nil`
+        invariant n via old(first^) // ERROR: expected a value with pointers, found type `Other`
+        invariant n via return // ERROR: `return`
+        invariant n via n
+        invariant n via first
 
 proc unnamed_result:
     loop 1:

@@ -37,7 +37,7 @@ proc three_results:
     ensures two.x == nil
 
 proc named_result:
-    ensures result.x == nil and result.y in n
+    ensures result.x == nil and result.y via n
 
 proc use_results:
     requires owns p from a

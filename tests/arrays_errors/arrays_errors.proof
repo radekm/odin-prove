@@ -82,7 +82,7 @@ proc limit_after_free:
 proc limit_after_last:
     requires owns n from a
     loop 1:
-        invariant m in first
+        invariant m via first
 
 proc change_iterated:
 

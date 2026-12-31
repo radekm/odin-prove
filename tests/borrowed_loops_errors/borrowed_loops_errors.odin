@@ -144,28 +144,28 @@ bad_reset_name :: proc(first: ^Node, scratch, a: Allocator) {
 
 bad_other_list :: proc(first, other: ^Node, a: Allocator) {
 	n := first
-	for n != nil { // ERROR: `n in first` must hold after each iteration, but `n` isn't proved
+	for n != nil { // ERROR: `n via first` must hold after each iteration, but `n` isn't proved
 		n = other
 	}
 }
 
 bad_other_list_before :: proc(first, other: ^Node, a: Allocator) {
 	n := other
-	for n != nil { // ERROR: `n in first` must hold before the loop, but `n in first` isn't proved
+	for n != nil { // ERROR: `n via first` must hold before the loop, but `n via first` isn't proved
 		n = n.next
 	}
 }
 
 bad_other_source :: proc(first, other: ^Node, a: Allocator) {
 	n, m := first, other
-	for n != nil && m != nil { // ERROR: must hold after each iteration, but `n in first` isn't proved
+	for n != nil && m != nil { // ERROR: must hold after each iteration, but `n via first` isn't proved
 		n, m = m, n
 	}
 }
 
 bad_new :: proc(first: ^Node, a: Allocator) {
 	n := first
-	for n != nil { // ERROR: `n in first` must hold after each iteration, but `n in first` isn't proved
+	for n != nil { // ERROR: `n via first` must hold after each iteration, but `n via first` isn't proved
 		n = new(Node, a)
 		if n != nil {
 			n.name = ""
@@ -175,7 +175,7 @@ bad_new :: proc(first: ^Node, a: Allocator) {
 
 bad_new_when_empty :: proc(a: Allocator) {
 	first, n: ^Node
-	for i := 0; i < 3; i += 1 { // ERROR: `n in first` must hold after each iteration
+	for i := 0; i < 3; i += 1 { // ERROR: `n via first` must hold after each iteration
 		n = new(Node, a)
 	}
 }

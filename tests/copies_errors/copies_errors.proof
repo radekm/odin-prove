@@ -31,7 +31,7 @@ proc empty:
 proc borrowed:
 
 proc first:
-    ensures return in xs
+    ensures return via xs
 
 proc lose:
     borrows owns buffer and (buffer.bytes == nil or owns buffer.bytes from a)

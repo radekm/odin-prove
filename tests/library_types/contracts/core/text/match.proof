@@ -1,9 +1,9 @@
 trusted proc matcher_init:
-    ensures res.haystack in haystack and res.iter in haystack and res.pattern in pattern
+    ensures res.haystack via haystack and res.iter via haystack and res.pattern via pattern
 
 trusted proc matcher_match_iter:
     borrows owns matcher and live matcher^
-    ensures res in old(matcher^)
+    ensures res via old(matcher^)
 
 trusted proc matcher_captures_slice:
-    ensures return in matcher
+    ensures return via matcher

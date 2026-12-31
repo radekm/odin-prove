@@ -1,2 +1,2 @@
 proc g:
-    requires p < nil // ERROR: expected `in`, `==` or `!=`, found `<`
+    requires p < nil // ERROR: expected `in`, `via`, `==` or `!=`, found `<`

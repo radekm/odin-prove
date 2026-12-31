@@ -1,20 +1,20 @@
 proc match:
     loop pattern_loop:
-        invariant pattern in param(pattern) and name in param(name)
+        invariant pattern via param(pattern) and name via param(name)
     loop 2:
-        invariant name in param(name)
+        invariant name via param(name)
 
 proc scan_chunk:
-    ensures chunk in pattern and rest in pattern
+    ensures chunk via pattern and rest via pattern
     loop 1:
         invariant live pattern
 
 proc match_chunk:
-    ensures rest in s
+    ensures rest via s
     loop 1:
-        invariant chunk in param(chunk) and s in param(s)
+        invariant chunk via param(chunk) and s via param(s)
     loop 2:
-        invariant chunk in param(chunk)
+        invariant chunk via param(chunk)
 
 proc get_escape:
-    ensures next_chunk in chunk
+    ensures next_chunk via chunk

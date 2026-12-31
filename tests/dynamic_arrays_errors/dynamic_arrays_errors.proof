@@ -94,7 +94,7 @@ proc freed_element:
 
 proc appended_from_other:
     requires owns names and owns names^ and each x in names^: live x
-    ensures owns names and owns names^ and each x in names^: x in name
+    ensures owns names and owns names^ and each x in names^: x via name
 
 proc freed_word:
     requires owns word from a
@@ -135,7 +135,7 @@ proc result_after_append:
 proc borrowed_after_append:
 
 proc first_of:
-    ensures return in xs
+    ensures return via xs
 
 proc failed_append:
     requires owns n from a

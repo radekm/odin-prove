@@ -97,11 +97,11 @@ bad_store :: proc(cursor: ^Cursor) {
 
 bad_replaced :: proc(cursor: ^Cursor, other: ^Node) {
 	cursor.node = other
-} // ERROR: `bad_replaced` ensures `cursor^ in old(cursor^)`
+} // ERROR: `bad_replaced` ensures `cursor^ via old(cursor^)`
 
 bad_replaced_in_struct :: proc(matcher: ^Matcher, other: string) {
 	matcher.captures[1] = other
-} // ERROR: `bad_replaced_in_struct` ensures `matcher^ in old(matcher^)`
+} // ERROR: `bad_replaced_in_struct` ensures `matcher^ via old(matcher^)`
 
 bad_local :: proc(cursor: ^Cursor) {
 	n: Node
@@ -113,12 +113,12 @@ swap :: proc(left, right: ^string) {
 }
 
 bad_source :: proc(left, right: ^string) -> string {
-	return next_char(right) // ERROR: `bad_source` ensures `return in old(left^)`
+	return next_char(right) // ERROR: `bad_source` ensures `return via old(left^)`
 }
 
 bad_swapped :: proc(left, right: ^string) {
 	left^, right^ = right^, left^
-} // ERROR: `bad_swapped` ensures `left^ in old(left^) and right^ in old(right^)`
+} // ERROR: `bad_swapped` ensures `left^ via old(left^) and right^ via old(right^)`
 
 // Nothing says from which variable the new value is.
 bad_after_swap :: proc(left, right: string, a: Allocator) {
@@ -131,7 +131,7 @@ bad_after_swap :: proc(left, right: string, a: Allocator) {
 // The new value isn't from the old one, even though the caller keeps both of them live.
 bad_new_value :: proc(rest: ^string, other: string) -> string {
 	rest^ = other
-	return rest^ // ERROR: `bad_new_value` ensures `owns rest and return in old(rest^)`
+	return rest^ // ERROR: `bad_new_value` ensures `owns rest and return via old(rest^)`
 }
 
 bad_borrowed_by_owned :: proc(first: ^Node, a: Allocator) {
@@ -186,7 +186,7 @@ bad_loop :: proc(rest: ^string) -> string {
 
 bad_loop_source :: proc(left, right: ^string) {
 	s := left^
-	for len(s) > 0 { // ERROR: invariant `s in old(left^) and owns right` must hold after each iteration
+	for len(s) > 0 { // ERROR: invariant `s via old(left^) and owns right` must hold after each iteration
 		s = right^
 	}
 }

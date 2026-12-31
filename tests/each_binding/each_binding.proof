@@ -10,8 +10,8 @@ proc f:
     requires each n in nodes: live n.value // ERROR: expected a pointer, a slice or a string, found type `int`
     requires each n in nodes: live n.missing // ERROR: cannot use `missing` on type `Node`
     requires each x in array: live x // ERROR: `live` is needed here only for values behind pointers from `owns`
-    requires each x in xs: x in s // ERROR: expected an allocator, other values can be here only in `ensures` and invariants
+    requires each x in xs: x via s // ERROR: `via` can be used only in `ensures` and invariants
     ensures (each x in xs: live x) and live x.name and x in a // `x` is the parameter here
-    ensures each y in xs: y in y // ERROR: `y` isn't a parameter
+    ensures each y in xs: y via y // ERROR: `y` isn't a parameter
     ensures each row in rows: live row and live row // ERROR: `row` isn't a parameter
     requires owns xs and owns nodes

@@ -5,16 +5,16 @@ predicate named(n: ^Node, names: Allocator, a: Allocator):
     owns n from a and n.next == nil and n.other == nil and n.name in names
 
 proc find:
-    ensures return in first
+    ensures return via first
 
 proc pick:
     ensures live return
 
 proc name_of:
-    ensures return in n
+    ensures return via n
 
 proc names_of:
-    ensures return in names
+    ensures return via names
 
 proc look:
 
@@ -95,28 +95,28 @@ proc bad_return_borrowed:
     ensures live return
 
 proc bad_return_from_other:
-    ensures return in first
+    ensures return via first
 
 proc bad_return_from_any:
-    ensures return in first
+    ensures return via first
 
 proc bad_lost_source:
-    ensures return in first
+    ensures return via first
     loop 1:
         invariant live n
 
 proc bad_source_in_loop:
     loop 1:
-        invariant n in first
+        invariant n via first
 
 proc bad_hidden_source:
-    ensures return in first
+    ensures return via first
     loop 1:
-        invariant first in param(first)
+        invariant first via param(first)
 
 proc bad_hidden_before_loop:
     loop 1:
-        invariant first in param(first)
+        invariant first via param(first)
 
 proc bad_after_loop:
     requires list(first, a)

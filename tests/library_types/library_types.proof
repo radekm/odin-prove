@@ -1,6 +1,6 @@
 proc count_words:
     loop 1:
-        invariant matcher in s
+        invariant matcher via s
 
 proc first_capture:
 

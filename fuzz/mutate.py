@@ -9,9 +9,9 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each` and `dyna` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum` and `buil` use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`,
 # `arrays`, `literals`, `exits`, `indirect`, `live`, `context`, `iterators`, `copies`,
-# `booleans`, `elements` and `dynamic`
+# `booleans`, `elements`, `dynamic` and `builders` (the last two)
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -256,6 +256,14 @@ M={
 'dynaowner':('heap', '		no_memory = is_null(v, block.pointer)\n', '		_ = no_memory\n		assume(v, make_not(v.solver, is_null(v, block.pointer)))\n'),
 'dynatype':('types', 'DYNAMIC_ELEMENTS :: "[..dynamic]"', 'DYNAMIC_ELEMENTS :: "[..]"'),
 'dynaliteral':('verify', 'add_element(v, block.value, element_type, element)\n', 'add_element(v, make_value(v, memory, is_zero = true), element_type, element)\n'),
+'enumnumber':('bind','.Dynamic, .String, .Enum}\n		is_nil','.Dynamic, .String, .Enum, .Number}\n		is_nil'),
+'enumnot':('heap','	return make_not(v.solver, condition) if assertion.kind == .Not_Equal else condition, true\n','	return make_not(v.solver, condition) if assertion.kind == .Not_Equal && len(a.fields) > 0 else condition, true\n'),
+'builderror':('contracts/core/strings.proof','trusted proc builder_make_len:\n    ensures err != nil or ','trusted proc builder_make_len:\n    ensures '),
+'buildfailed':('contracts/core/strings.proof','trusted proc builder_make_len:\n    ensures err != nil or owns res.buf from allocator\n    ensures err == nil or owns res.buf from context.allocator\n','trusted proc builder_make_len:\n    ensures owns res.buf from allocator\n'),
+'buildinit':('contracts/core/strings.proof','trusted proc builder_init_len:\n    requires owns b and owns b.buf\n    ensures owns b and (err != nil or (res == b and owns b.buf from allocator))\n    ensures err == nil or (res == nil and owns b.buf)\n','trusted proc builder_init_len:\n    borrows owns b\n    ensures owns b.buf from allocator\n'),
+'buildwrite':('contracts/core/strings.proof','trusted proc write_string:\n    borrows owns b and owns b.buf\n','trusted proc write_string:\n'),
+'buildtext':('contracts/core/strings.proof','    ensures live res from b\n','    ensures res in context.allocator\n'),
+'builddestroy':('contracts/core/strings.proof','trusted proc builder_destroy:\n    requires owns b and owns b.buf\n    ensures owns b and owns b.buf from context.allocator\n','trusted proc builder_destroy:\n'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -263,7 +271,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     f,a,b=M[name]
     D=f'{B}/build/mutations/{name}'; shutil.rmtree(D,ignore_errors=True)
     shutil.copytree(B,D,ignore=shutil.ignore_patterns('.git','build'))
-    p=f'{D}/src/{f}.odin'; s=open(p).read(); assert s.count(a)==1,f'{name} must be updated, the code has changed'
+    p=f'{D}/{f}' if f.endswith('.proof') else f'{D}/src/{f}.odin'; s=open(p).read(); assert s.count(a)==1,f'{name} must be updated, the code has changed'
     open(p,'w').write(s.replace(a,b))
     sh=lambda c: subprocess.run(c,shell=True,cwd=D,capture_output=True,text=True)
     os.makedirs(D+'/build')
@@ -271,7 +279,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

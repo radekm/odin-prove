@@ -10,10 +10,10 @@ import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
 # `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past`,
-# `nil`, `owned`, `tree`, `fixed` and `lent`
+# `nil`, `owned`, `tree`, `fixed`, `lent` and `alias`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
 # `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
-# `returned`, `previous`, `slices`, `owned`, `nested` and `lent`
+# `returned`, `previous`, `slices`, `owned`, `nested`, `lent` and `aliases`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -426,6 +426,14 @@ M={
 'lentarena':('heap','\t\t\t\tarray_index = join_fields(v, array_index)\n','\t\t\t\t_ = join_fields\n'),
 'lentread':('heap','\tif len(block.split) > 0 || len(block.parts) > 0 {\n','\tif len(block.split) > 0 {\n'),
 'lentloop':('verify','\t\t\t\t\t\tis_kept = false\n\t\t\t\t\t}\n\t\t\t\t}\n','\t\t\t\t\t}\n\t\t\t\t}\n'),
+'aliascheck':('verify','			if !param.no_alias || arg','			if true || !param.no_alias || arg'),
+'aliasowned':('verify','			if index < 0 {\n				fail(v, arg_pos, "`%s` has `#no_alias','			if index < 0 {\n				step := v.step\n				v.state = saved\n				v.step = step\n				continue\n			}\n			if index < 0 {\n				fail(v, arg_pos, "`%s` has `#no_alias'),
+'aliasmoved':('verify','			moved.pointer = make_symbol(v.solver, .Int)\n','			moved.pointer = pointer\n'),
+'aliasself':('verify','					check_live(v, &visited, value, param.type, arg_pos, purpose) or_return\n','					_ = value\n'),
+'aliasother':('verify','				check_live(v, &visited, args[j], other.type, call.args[j].pos, purpose) or_return\n',''),
+'aliasliteral':('verify','						check_live(v, &visited, element, definition[2:], literal.elems[k].pos, purpose) or_return\n','						_, _, _ = element, k, definition\n'),
+'aliascapacity':('verify','			has_capacity := kind == .Dynamic','			has_capacity := kind == .Dynamic && false'),
+'aliasfirst':('verify','			v.state = saved\n			v.step = step\n','			v.state = saved\n			v.step = step\n			break\n'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -441,7 +449,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

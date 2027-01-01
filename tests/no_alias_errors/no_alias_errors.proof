@@ -1,0 +1,113 @@
+proc set:
+
+proc set_second:
+
+trusted proc external: // UNPROVED: trusted
+
+proc set_first:
+    borrows owns n and owns list
+
+proc push:
+    borrows owns n and owns list
+    ensures n.next == old(list.first) and list.first == n
+
+proc both:
+
+proc reset:
+
+proc reset_all:
+
+proc set_held:
+
+proc set_listed:
+
+proc length:
+
+proc lengths:
+
+proc fill:
+    borrows owns xs and owns xs^
+
+proc is_same:
+
+proc use_item:
+
+proc count:
+
+proc same_variable:
+
+proc same_second:
+
+proc same_external:
+
+proc reordered:
+
+proc two_names:
+
+proc pushed_twice:
+
+proc field_and_whole:
+
+proc whole_and_field:
+
+proc field_in_whole:
+
+proc use_node:
+
+proc use_value:
+
+proc cycle:
+
+proc longer_cycle:
+
+proc only_second:
+
+proc elements:
+
+proc overlapping_parts:
+
+proc unknown_index:
+
+proc in_literal:
+
+proc dynamic_by_value:
+
+proc only_capacity:
+
+proc same_header:
+
+proc static_text:
+
+proc live_param:
+
+proc shared:
+    requires n in a
+
+proc global:
+
+proc unknown_next:
+    borrows owns n
+
+proc passed_on:
+    borrows owns n and owns list
+
+proc change_first:
+    borrows owns n and owns list
+
+proc use_passed_on:
+
+proc borrowed:
+
+proc borrowed_other:
+
+proc value_of:
+    ensures return via n
+
+proc use_value_of:
+
+proc reset_with:
+
+proc changed_in_loop:
+
+proc still_checked:
+    requires owns n from a

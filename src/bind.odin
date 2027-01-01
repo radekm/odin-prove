@@ -11,10 +11,11 @@ import "core:strconv"
 import "core:strings"
 
 Variable :: struct {
-	name:    string,
-	type:    string,
-	entity:  int, // -1 when it isn't exported
-	default: ^ast.Expr, // value of a parameter or a result, usually nil
+	name:     string,
+	type:     string,
+	entity:   int, // -1 when it isn't exported
+	default:  ^ast.Expr, // value of a parameter or a result, usually nil
+	no_alias: bool, // the parameter has `#no_alias`
 }
 
 Default_Kind :: enum {
@@ -828,7 +829,8 @@ make_procedure :: proc(
 						text = ident.name
 					}
 					entity := find_entity(p, file, name.pos.offset, is_definition = true)
-					append(&list, Variable{name = text, entity = entity, default = field.default_value})
+					no_alias := .No_Alias in field.flags
+					append(&list, Variable{name = text, entity = entity, default = field.default_value, no_alias = no_alias})
 				}
 				if len(field.names) == 0 {
 					append(&list, Variable{entity = -1})

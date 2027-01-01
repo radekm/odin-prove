@@ -226,3 +226,8 @@ use_trusted :: proc(first: ^Node, a: Allocator) {
 trusted :: proc(first: ^Node) -> ^Node {
 	return first
 }
+
+// The whole list is moved to the arena.
+store_to_arena :: proc(first, kept: ^Node, a: Allocator) {
+	kept.next = find(first, "")
+}

@@ -55,6 +55,7 @@ Chunk :: struct {
 	elements:    []Element, // known ones, the index of each is different
 	ranges:      []Element_Range, // none of `elements` is there
 	lost_ranges: string, // why some of `ranges` were lost, for messages
+	length:      Maybe(Term), // of the slice or the dynamic array, nil when it isn't known
 
 	// predicate
 	predicate: ^Predicate,
@@ -175,6 +176,7 @@ State :: struct {
 	origins:    [dynamic]Origin,
 	addresses:  [dynamic]Field_Address,
 	integers:   [dynamic]Integer,
+	shortened:  [dynamic]Term, // pointers of dynamic arrays from which something was removed, longer copies can exist
 	positions:  [dynamic]Position, // for messages
 	last_id:    int, // of chunks
 	pos:        tokenizer.Pos, // of the current statement
@@ -566,6 +568,7 @@ pointer_to_block :: proc(v: ^Verifier, block: Chunk) -> (value: Value, type: str
 	type = strings.concatenate({kind, element_type(v.p, block.type)})
 	value = make_value(v, type)
 	value.fields[0].term = block.pointer
+	value.fields[1].term = block.length.? or_else value.fields[1].term
 	return
 }
 
@@ -1244,8 +1247,19 @@ check_shared :: proc(
 		if proves_no_memory(v, value) || find_shared(v, pointer, allocator) >= 0 {
 			return true
 		}
-		index := find_block(v, pointer, memory_type(v.p, type))
 		wanted := describe_chunk(v, {kind = .Shared, pointer = pointer, allocator = allocator})
+		for chunk, i in v.chunks {
+			if chunk.kind != .Predicate {
+				continue
+			}
+			arg := movable_arg(v, chunk, allocator)
+			if arg >= 0 && proves(v, make_equal(v.solver, data_pointer(chunk.args[arg]), pointer)) {
+				lose_chunk(v, i, fmt.aprintf("only `%s` is left", wanted))
+				add_shared(v, value, type, allocator, pos)
+				return true
+			}
+		}
+		index := find_block(v, pointer, memory_type(v.p, type))
 		if index < 0 {
 			if array_index, _, _ := find_owned_array(v, pointer, memory_type(v.p, type)); array_index >= 0 {
 				base, base_type := pointer_to_block(v, v.chunks[array_index])
@@ -1262,29 +1276,39 @@ check_shared :: proc(
 			// Everything from which it's borrowed can be moved instead.
 			if shared := find_shared(v, pointer); shared >= 0 && find_loan(v, v.shared[shared].allocator) >= 0 {
 				reach := reach_of(v, v.shared[shared].allocator)
-				can_move := true
+				is_possible := true
 				for other in reach.allocators {
-					can_move &&= is_part_of(v, other, allocator)
+					is_possible &&= is_part_of(v, other, allocator)
 				}
 				for id in reach.chunks {
 					is_movable := false
 					for chunk in v.chunks {
-						is_movable ||= chunk.id == id && chunk.kind == .Block &&
-						               proves(v, make_equal(v.solver, chunk.allocator, allocator))
+						if chunk.id != id {
+							continue
+						}
+						is_movable = chunk.kind == .Predicate && movable_arg(v, chunk, allocator) >= 0 ||
+						             chunk.kind == .Block && proves(v, make_equal(v.solver, chunk.allocator, allocator))
 					}
-					can_move &&= is_movable
+					is_possible &&= is_movable
 				}
-				for id in reach.chunks if can_move else nil {
+				for id in reach.chunks if is_possible else nil {
 					for chunk in v.chunks { // it's missing when it was moved with another one
 						if chunk.id == id {
-							base, base_type := pointer_to_block(v, chunk)
+							base: Value
+							base_type: string
+							if chunk.kind == .Predicate {
+								arg := movable_arg(v, chunk, allocator)
+								base, base_type = chunk.args[arg], chunk.predicate.params[arg].type
+							} else {
+								base, base_type = pointer_to_block(v, chunk)
+							}
 							base_purpose := fmt.aprintf("`%s` needs the same for all memory from which it's borrowed", wanted)
 							check_shared(v, base, base_type, allocator, pos, base_purpose) or_return
 							break
 						}
 					}
 				}
-				if can_move {
+				if is_possible {
 					add_shared(v, value, type, allocator, pos)
 					return true
 				}
@@ -1306,21 +1330,46 @@ check_shared :: proc(
 				}
 			}
 		}
-		for range in block.ranges {
-			if range.holds.predicate != nil && !proves(v, make_not(v.solver, make_less(v.solver, range.low, range.high))) {
-				stop_unsupported(v, pos, "moving an array whose elements are owned by `each` to `%s`", describe_term(v, allocator))
-				return
+		are_all_known := false
+		if tracks_elements(v, block.type) {
+			are_all_known = true
+			for shortened in v.shortened { // longer copies can still read elements behind the end
+				are_all_known &&= !proves(v, make_equal(v.solver, shortened, pointer))
 			}
+			zero := make_integer(v.solver, 0)
+			are_all_known &&= covers_elements(v, block.elements, block.ranges, zero, value.fields[1].term)
 		}
 		lose_chunk(v, index, fmt.aprintf("only `%s` is left", wanted))
 		add_shared(v, value, type, allocator, pos) // first, because blocks can point to each other
 		inner_purpose := fmt.aprintf("`%s` needs the same for all its pointers", wanted)
+		if are_all_known {
+			return check_shared_elements(v, block, allocator, pos, inner_purpose)
+		}
 		return check_shared(v, block.value, block.type, allocator, pos, inner_purpose)
 	case .Unknown:
 	}
 	text := type if type != "" else "unknown"
 	stop_unsupported(v, pos, "value of type `%s` in memory which is `in %s`", text, describe_term(v, allocator))
 	return
+}
+
+// Checks the same as `check_shared` for all elements of the array.
+check_shared_elements :: proc(
+	v: ^Verifier, array: Chunk, allocator: Term, pos: tokenizer.Pos, purpose: string,
+) -> (ok: bool) {
+	for range in array.ranges {
+		if range.holds.predicate == nil || proves(v, make_not(v.solver, make_less(v.solver, range.low, range.high))) ||
+		   can_move(v, range.holds, 0, allocator) {
+			continue
+		}
+		fail(v, pos, "%s, but `%s` doesn't say that all pointers in the elements `x` are from `%s`", purpose,
+		     describe_chunk(v, range.holds), describe_term(v, allocator))
+		return
+	}
+	for element in array.elements {
+		check_shared(v, element.value, element_type(v.p, array.type), allocator, pos, purpose) or_return
+	}
+	return true
 }
 
 // A pointer, a string, a slice or a dynamic array in a parameter which contracts give no memory to, so the memory must only
@@ -1647,11 +1696,22 @@ is_same_path :: proc(a, b: Path) -> bool {
 	return a.root == b.root && a.index == b.index && slice.equal(a.steps, b.steps)
 }
 
-// Whether everything reachable from the parameter is live as long as the predicate holds.
-keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
+Param_Set :: bit_set[0 ..< 64; u64]
+
+// Whether everything reachable from the parameter is live as long as the predicate holds. With `allocators` all of it must
+// also be from one of these parameters.
+keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int, allocators: Maybe(Param_Set) = nil) -> bool {
 	Visited :: struct {
-		predicate: ^Predicate,
-		param:     int,
+		predicate:  ^Predicate,
+		param:      int,
+		allocators: Maybe(Param_Set),
+	}
+	is_wanted :: proc(assertion: ^Assertion, allocators: Maybe(Param_Set)) -> bool {
+		wanted, is_limited := allocators.?
+		if !is_limited {
+			return true
+		}
+		return len(assertion.values) > 1 && assertion.values[1].root == .Param && assertion.values[1].index in wanted
 	}
 	// `param` can also be an element of `each`, then it's `-1 - depth`.
 	is_path :: proc(path: Path, param: int, steps: []string) -> bool {
@@ -1668,20 +1728,23 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 	// `known` are assertions which hold together, `steps` lead from the parameter to a value of the type.
 	search :: proc(
 		p: ^Program, visited: ^[dynamic]Visited, known: []^Assertion, param: int, steps: []string, type: string,
+		allocators: Maybe(Param_Set),
 	) -> bool {
 		search_fields :: proc(
 			p: ^Program, visited: ^[dynamic]Visited, known: []^Assertion, param: int, steps: []string, type: string,
+			allocators: Maybe(Param_Set),
 		) -> bool {
 			fields := struct_fields(p, type)
 			for field in fields {
 				inner := slice.clone_to_dynamic(steps)
 				append(&inner, field.name)
-				search(p, visited, known, param, inner[:], field.type) or_return
+				search(p, visited, known, param, inner[:], field.type, allocators) or_return
 			}
 			return len(fields) > 0
 		}
 		search_elements :: proc(
 			p: ^Program, visited: ^[dynamic]Visited, known: []^Assertion, param: int, steps: []string, type: string,
+			allocators: Maybe(Param_Set),
 		) -> bool {
 			if is_plain(p, element_type(p, type)) {
 				return true
@@ -1689,7 +1752,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 			for assertion in known {
 				is_about_all := assertion.kind == .Each && assertion.low == nil && assertion.high == nil
 				if is_about_all && is_path(assertion.values[0], param, steps) &&
-				   search(p, visited, assertion.parts, -1 - assertion.depth, nil, element_type(p, type)) {
+				   search(p, visited, assertion.parts, -1 - assertion.depth, nil, element_type(p, type), allocators) {
 					return true
 				}
 			}
@@ -1709,7 +1772,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 				inner := slice.clone_to_dynamic(known[:i])
 				append(&inner, ..known[i + 1:])
 				append(&inner, ..assertion.parts)
-				return search(p, visited, inner[:], param, steps, type)
+				return search(p, visited, inner[:], param, steps, type, allocators)
 			}
 		}
 		for assertion, i in known {
@@ -1720,35 +1783,44 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 					return true
 				}
 			case .In:
-				if is_path(assertion.values[0], param, steps) {
+				if is_path(assertion.values[0], param, steps) && is_wanted(assertion, allocators) {
 					return true
 				}
 			case .Owns:
-				if !is_path(assertion.values[0], param, steps) {
+				if !is_path(assertion.values[0], param, steps) || !is_wanted(assertion, allocators) {
 					continue
 				}
 				if kind != .Pointer {
-					return search_elements(p, visited, known, param, steps, type)
+					return search_elements(p, visited, known, param, steps, type, allocators)
 				}
 				if _, pointed_kind := resolve_type(p, definition[1:]); pointed_kind == .Struct {
-					return search_fields(p, visited, known, param, steps, definition[1:])
+					return search_fields(p, visited, known, param, steps, definition[1:], allocators)
 				}
 				inner := slice.clone_to_dynamic(steps)
 				append(&inner, "^")
-				return search(p, visited, known, param, inner[:], definition[1:])
+				return search(p, visited, known, param, inner[:], definition[1:], allocators)
 			case .Predicate:
 				for value, j in assertion.values {
 					if !is_path(value, param, steps) {
 						continue
 					}
 					// Structures in memory are finite, so it's enough when each step keeps the memory live.
-					next := Visited{assertion.predicate, j}
+					next := Visited{assertion.predicate, j, allocators}
+					if wanted, is_limited := allocators.?; is_limited {
+						inner: Param_Set
+						for other, l in assertion.values[:min(len(assertion.values), 64)] {
+							if other.root == .Param && len(other.steps) == 0 && other.index in wanted {
+								inner += {l}
+							}
+						}
+						next.allocators = inner
+					}
 					if slice.contains(visited[:], next) {
 						return true
 					}
 					count := len(visited)
 					append(visited, next)
-					if search(p, visited, {assertion.predicate.body}, j, nil, assertion.predicate.params[j].type) {
+					if search(p, visited, {assertion.predicate.body}, j, nil, assertion.predicate.params[j].type, next.allocators) {
 						return true
 					}
 					resize(visited, count) // answers which relied on it are forgotten too
@@ -1765,22 +1837,53 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 				inner := slice.clone_to_dynamic(known[:i])
 				append(&inner, ..known[i + 1:])
 				append(&inner, assertion.parts[last])
-				if search(p, visited, inner[:], param, steps, type) {
+				if search(p, visited, inner[:], param, steps, type, allocators) {
 					return true
 				}
 			}
 		}
 		#partial switch kind {
 		case .Struct:
-			return search_fields(p, visited, known, param, steps, type)
+			return search_fields(p, visited, known, param, steps, type, allocators)
 		case .Array:
-			return search_elements(p, visited, known, param, steps, type)
+			return search_elements(p, visited, known, param, steps, type, allocators)
 		}
 		return false
 	}
 	visited: [dynamic]Visited
-	append(&visited, Visited{predicate, param})
-	return search(p, &visited, {predicate.body}, param, nil, predicate.params[param].type)
+	append(&visited, Visited{predicate, param, allocators})
+	return search(p, &visited, {predicate.body}, param, nil, predicate.params[param].type, allocators)
+}
+
+// Whether everything reachable from the argument is from the allocator, so it can be moved there without unfolding the
+// predicate. It's known from the definition, so it works for recursive predicates too.
+can_move :: proc(v: ^Verifier, holds: Chunk, arg: int, allocator: Term) -> bool {
+	allocators: Param_Set
+	for param, i in holds.predicate.params[:min(len(holds.args), 64)] {
+		if _, kind := resolve_type(v.p, param.type); kind == .Allocator && proves(v, make_equal(v.solver, holds.args[i].term, allocator)) {
+			allocators += {i}
+		}
+	}
+	return keeps_live(v.p, holds.predicate, arg, allocators)
+}
+
+// Returns an index to arguments of the predicate which can be moved to the allocator, or -1. Everything else which the predicate
+// owns would be lost, so all other arguments must be numbers or allocators.
+movable_arg :: proc(v: ^Verifier, chunk: Chunk, allocator: Term) -> int {
+	found := -1
+	for param, i in chunk.predicate.params {
+		if owns_arena(chunk.predicate.body, i, always = false) {
+			return -1
+		}
+		if _, kind := resolve_type(v.p, param.type); kind == .Allocator || is_plain(v.p, param.type) {
+			continue
+		}
+		if found >= 0 || memory_type(v.p, param.type) == "" {
+			return -1
+		}
+		found = i
+	}
+	return found if found >= 0 && can_move(v, chunk, found, allocator) else -1
 }
 
 eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok: bool) {
@@ -2110,6 +2213,17 @@ take_element :: proc(
 	return value, element, true
 }
 
+// Unfolds what holds for the element, because the element will change and only other parts of it stay the same.
+unfold_element :: proc(v: ^Verifier, element: Value) -> (ok: bool) {
+	for chunk, i in v.chunks {
+		if chunk.kind == .Predicate && chunk.predicate.name == "" && len(element.fields) > 0 &&
+		   raw_data(chunk.args[0].fields) == raw_data(element.fields) && v.unfoldings < MAX_UNFOLDINGS {
+			return unfold(v, i)
+		}
+	}
+	return true
+}
+
 // Elements from `low` to `high` are replaced by new ones, about which nothing is known, and the following ones move so that
 // they start at `new_high`. Without `high` there are no following ones.
 replace_elements :: proc(v: ^Verifier, array: int, low, high, new_high: Term) {
@@ -2343,6 +2457,12 @@ check_live_elements :: proc(
 	if !is_bounded {
 		return false, true
 	}
+	return covers_elements(v, elements, ranges, low, high), true
+}
+
+// Whether something is known about all elements from `low` to `high`.
+covers_elements :: proc(v: ^Verifier, elements: []Element, ranges: []Element_Range, low, high: Term) -> bool {
+	s := v.solver
 	unused := slice.clone_to_dynamic(ranges)
 	at := low
 	walk: for !proves(v, make_not(s, make_less(s, at, high))) {
@@ -2359,9 +2479,9 @@ check_live_elements :: proc(
 				continue walk
 			}
 		}
-		return false, true
+		return false
 	}
-	return true, true
+	return true
 }
 
 field_value :: proc(v: ^Verifier, value: Value, struct_type, name: string) -> Value {
@@ -2721,6 +2841,9 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			assume(v, make_not(v.solver, is_empty(v, value)))
 		}
 		block.value = make_value(v, block.type)
+		if is_elements(block.type) {
+			block.length = value.fields[1].term
+		}
 		restore_allocator(v, &block)
 		add_block(v, block)
 		block.id = v.last_id

@@ -1,0 +1,59 @@
+predicate names(n: ^Node, a: Allocator): // the whole list
+    n == nil or (owns n from a and owns n.name from a and names(n.next, a))
+
+predicate trees(t: ^Tree, a: Allocator):
+    t == nil or (owns t from a and owns t.name from a and owns t.children from a and each c in t.children: trees(c, a))
+
+proc nodes:
+    requires owns nodes from a and each n in nodes: names(n, a)
+    ensures return in a
+
+proc dynamic_nodes:
+    requires owns nodes from a and each n in nodes: names(n, a)
+    ensures return in a
+
+proc list:
+    requires names(first, a)
+    ensures return in a
+
+proc tree:
+    requires trees(t, a)
+    ensures return in a
+
+proc child:
+    borrows trees(t, a)
+    ensures return via t
+
+proc forest:
+    requires owns trees from a and each t in trees: trees(t, a)
+    ensures return in a
+
+proc rows:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: names(n, a))
+    ensures return in a
+
+proc entries:
+    requires owns entries from a
+    requires each e in entries: (e.name in a and (e.node == nil or (owns e.node from a and e.node.name == "" and e.node.next == nil)))
+    ensures return in a
+
+proc make_entries:
+    ensures return in a
+    loop 1:
+        invariant owns entries from a and each e in entries: (e.name == "" and (e.node == nil or names(e.node, a)))
+
+proc used_nodes:
+    requires owns nodes from a and each n in nodes: (owns n from a and owns n.name from a and names(n.next, a))
+    ensures return in a
+
+proc appended:
+    ensures return in a
+    loop 1:
+        invariant owns nodes from a and each n in nodes: names(n, a)
+
+proc borrowed:
+    requires trees(t, a)
+    ensures return in a
+
+proc stored:
+    requires root in a and trees(t, a)

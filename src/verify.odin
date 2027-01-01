@@ -752,7 +752,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			pointer, length, capacity := data_pointer(value), value.fields[1].term, value.fields[2].term
 			memory := memory_type(v.p, type)
 			contents = make_value(v, memory, is_zero = true)
-			add_block(v, {kind = .Block, pos = e.pos, pointer = pointer, allocator = allocator, type = memory, value = contents})
+			add_block(v, {kind = .Block, pos = e.pos, pointer = pointer, allocator = allocator, type = memory, value = contents, length = length})
 			zero := make_integer(s, 0)
 			has_length := make_less(s, zero, length)
 			if _, is_named := e.elems[0].derived_expr.(^ast.Field_Value); !is_named {
@@ -1594,7 +1594,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			results[0] = Value{OPAQUE, make([]Value, 2)}
 			results[0].fields[0].term, results[0].fields[1].term = pointer, length
 			results[1].term = make_integer(v.solver, 0)
-			block := Chunk{kind = .Block, pos = expr.pos, pointer = pointer, allocator = args[2].term}
+			block := Chunk{kind = .Block, pos = expr.pos, pointer = pointer, allocator = args[2].term, length = length}
 			block.type = memory_type(v.p, type)
 			block.value = make_value(v, block.type, is_zero = true)
 			if tracks_elements(v, block.type) {
@@ -1634,6 +1634,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		array.fields[3].term = allocator
 		results[0] = array
 		block := Chunk{kind = .Block, pos = expr.pos, pointer = data_pointer(array), allocator = allocator}
+		block.length = array.fields[1].term
 		block.type = memory_type(v.p, v.procedure.types[expr])
 		block.value = make_value(v, block.type, is_zero = true)
 		if tracks_elements(v, block.type) {
@@ -1911,6 +1912,7 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 
 	#partial switch builtin {
 	case .Clear:
+		append(&v.shortened, pointer)
 		changed.fields[1].term = zero
 		store(v, place, changed) or_return
 		return results, true
@@ -1986,6 +1988,7 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 				}
 			}
 		}
+		append(&v.shortened, pointer)
 		changed.fields[1].term = make_subtract(s, length, make_subtract(s, high, low))
 		store(v, place, changed) or_return
 		return results, true
@@ -2131,7 +2134,7 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 			check_readable(v, arg, values[i + 1]) or_return
 		}
 	}
-	block.pos, block.pointer = expr.pos, new_pointer
+	block.pos, block.pointer, block.length = expr.pos, new_pointer, changed.fields[1].term
 	for element in new_elements {
 		block.value = add_element(v, block.value, element_type, element)
 	}
@@ -2331,6 +2334,9 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			} else {
 				id := block.id
 				element, i := take_element(v, chunk_index(v, id), fields[0].at, place.expr.pos) or_return
+				if len(fields) > 1 {
+					unfold_element(v, element) or_return
+				}
 				block = &v.chunks[chunk_index(v, id)]
 				block.elements = slice.clone(block.elements)
 				block.elements[i].value = replace(v, element, fields[0].type, fields[1:], value)

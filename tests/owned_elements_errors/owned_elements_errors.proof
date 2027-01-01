@@ -123,10 +123,6 @@ proc bad_changed_flag:
 proc bad_unknown:
     borrows owns nodes and each n in nodes: owns n from a
 
-proc bad_arena:
-    requires owns nodes from a and each n in nodes: owns n from a
-    ensures return in a
-
 proc bad_loop:
     requires owns nodes and each n in nodes: owns n from a
     loop 1:

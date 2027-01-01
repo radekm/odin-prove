@@ -35,8 +35,10 @@ proc list_destroy:
 - `live p`: the caller keeps memory to which `p` points live during the whole call, like for
   [live parameters](#live-parameters). In `requires` and `borrows` it can be used only for a value behind an owned pointer,
   such as `live p^`, see [below](#live-values-behind-an-owned-pointer). `p` can also be a structure or an array.
-- `each x in xs: A`: `A` holds for every element `x` of the slice or the array `xs`. `A` can be only `in`, `via`, `live`, or
-  several of them connected by `and` in parentheses. `xs` can also be a dynamic array, see [below](#assertions-about-elements).
+- `each x in xs: A`: `A` holds for every element `x` of the slice, the dynamic array or the fixed array `xs`, see
+  [below](#assertions-about-elements). Several assertions must be in parentheses. When `A` contains `owns`, each element has its
+  own memory, see [owned elements](#owned-elements).
+- `each x in xs[i:j]: A`: only for the elements from `i` to `j`.
 - `arena(a)`: nobody else uses `a`, so `free_all(a)` is allowed, see [below](#arenas).
 - `A and B`: both hold and no memory is owned by both, see [below](#and).
 - `A or B`: `B` holds when `A` doesn't. `A` can be only a comparison or a boolean, see [below](#or).
@@ -61,6 +63,8 @@ it's possible to say exactly what is meant:
   `n via param(n)`, where only the first `n` is the local variable.
 - `return(x)` is a named result, `return(0)` is the first result and `return(1)` the second one. `return` alone is short for
   `return(0)`. Results without names can't be used in invariants.
+- `index(x)` is the index of the element with which the loop `for x in xs` continues. It can be used only in invariants of the
+  loop, see [owned elements](#owned-elements).
 - `old(p^)` is the value which was behind the pointer when the procedure was called. It means the same in `ensures` and in
   invariants, it's never the value from before the loop or from the previous iteration. See [below](#values-from-before-the-call)
   where it can be used.
@@ -872,8 +876,9 @@ The verifier doesn't remember values of elements. It only knows where pointers i
 - In a slice from `owns` in a contract or an invariant only what [`each`](#assertions-about-elements) says is known. Without it
   they can be read, but not used.
 
-A pointer to an owned block which was stored to a slice can't be used after it's read back. A slice of owned pointers can't
-be described yet. None of it matters in an arena, where the invariant `parts in a` is enough:
+A pointer to an owned block which was stored to a slice can be used after it's read back only when some contract or invariant of
+the procedure, or a contract of something it calls, talks about [ownership of such elements](#owned-elements). None of it matters
+in an arena, where the invariant `parts in a` is enough:
 
 ```
 split :: proc(s: string, count: int, a: Allocator) -> []string {
@@ -959,7 +964,135 @@ proc swap:
 
 - With `each x in xs: x in a` only the elements are in the arena, not the slice. Owned blocks which are stored in the slice are
   moved there.
-- Ownership of elements (`each x in xs: owns x from a`), nested `each` and `each` in predicates aren't supported yet.
+- Nested `each` and `each` in predicates aren't supported yet.
+
+### Owned elements
+
+```
+destroy :: proc(nodes: [dynamic]^Node, a: Allocator) {
+	for n in nodes {
+		free(n, a)
+	}
+	delete(nodes)
+}
+
+create :: proc(count: int, a: Allocator) -> [dynamic]^Node {
+	nodes := make([dynamic]^Node, a)
+	for _ in 0 ..< count {
+		n := new(Node, a)
+		if n == nil {
+			break
+		}
+		if count := append(&nodes, n); count == 0 { // the allocation failed
+			free(n, a)
+			break
+		}
+	}
+	return nodes
+}
+
+find :: proc(nodes: []^Node, value: int) -> ^Node {
+	for n in nodes {
+		if n.value == value {
+			return n
+		}
+	}
+	return nil
+}
+
+remove :: proc(nodes: ^[dynamic]^Node, i: int, a: Allocator) {
+	free(nodes[i], a)
+	ordered_remove(nodes, i)
+}
+
+use :: proc(a: Allocator) {
+	nodes := create(5, a)
+	if len(nodes) > 2 {
+		remove(&nodes, 1, a)
+	}
+	if n := find(nodes[:], 3); n != nil {
+		n.value = 4
+	}
+	destroy(nodes, a)
+}
+```
+
+```
+proc destroy:
+    requires owns nodes from a and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from a and each m in nodes[index(n):]: owns m from a
+
+proc create:
+    ensures owns return from a and each n in return: owns n from a
+    loop 1:
+        invariant owns nodes from a and each n in nodes: owns n from a
+
+proc find:
+    ensures return via nodes
+
+proc remove:
+    borrows owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc use:
+```
+
+`each n in nodes: owns n from a` means that each element owns its block, so they are all different. Inside there can also be
+`or`, `==>`, comparisons and predicates: `each e in entries: (owns e.key from a and (e.is_used ==> owns e.node from a))`.
+The slice or the array itself must still be owned by a preceding `owns`.
+
+- **A part:** `each n in nodes[i:j]` is only about a part. A bound can be a name, a field, `len(...)` or a number, without
+  arithmetic. `0 <= i <= j <= len(nodes)` must hold.
+- **Elements in the code:** the verifier takes an element out by itself when the code uses it. When the whole is needed again, each
+  element must be either untouched, or something must own its current value. So after `free(nodes[i], a)` something is missing
+  until a new node is stored there or the element is removed.
+- **Loops:** an invariant can use `i` from `for n, i in nodes` and `for i in 0 ..< len(nodes)`, it means the index which is
+  next. When the code doesn't name it, it's `index(n)`. When the loop went through all elements, `index(n)` is
+  `len(nodes)` after it, so nothing is left in `nodes[index(n):]`.
+- **Without `each`:** a call or a loop which has only `owns nodes` can overwrite the elements, so the ownership of them is lost.
+  It's an error only when something uses them later.
+- **Reading:** an array of owned elements can be passed as a [live parameter](#live-parameters) and a loop can go through it with
+  the invariant `nodes via nodes`. `each` must then say about all pointers in memory of elements that they are live, as with a
+  predicate. It also can't depend on numbers and booleans in the elements, because the callee can change them.
+- The callee can need less than what is known: `each n in nodes: (n == nil or owns n from a)` can get an array where all nodes
+  are owned. After `borrows` the caller knows only what is written there, so without `from a` it couldn't free them anymore.
+- `via` and `live` about the same elements must be in a separate `each` about all of them, such as
+  `each e in entries: owns e.node from a and each e in entries: e.name via s`.
+- `copy(nodes, others)` and `append(&nodes, ..others)` don't move ownership, it stays with the original pointers.
+
+After a failed allocation only the elements which were already made are freed:
+
+```
+make_nodes :: proc(count: int, a: Allocator) -> (nodes: []^Node, err: runtime.Allocator_Error) {
+	nodes = make([]^Node, count, a) or_return
+	for &n, i in nodes {
+		n, err = new(Node, a)
+		if err != nil {
+			for other in nodes[:i] {
+				free(other, a)
+			}
+			delete(nodes, a)
+			return nil, err
+		}
+	}
+	return
+}
+```
+
+```
+proc make_nodes:
+    ensures owns nodes from a and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from a and each m in nodes[:i]: owns m from a
+    loop 2:
+        invariant owns nodes from a and each m in nodes[index(other):i]: owns m from a
+```
+
+To know which elements are left, the verifier needs exact indices. It knows them for `i + 1` and `i - 1`, including `i += 1`, when it's
+sure that the result doesn't overflow, for example after the comparison `i < len(nodes)`. Results of other arithmetic aren't known.
+
+These don't work yet: ownership of elements of fixed arrays, moving an array with owned elements to an arena, and owning
+a single element or a part separately, such as `push(&lists[i], x)` and `sort(nodes[:n])` where the callee needs `owns`.
 
 ### Fixed arrays
 
@@ -1090,8 +1223,9 @@ bad_append :: proc(a: Allocator) {
   verifier wouldn't find other pointers to the old block, and when `a` isn't an arena, `append` frees that block. An array for a structure
   in an arena must therefore be completed in a variable with `owns xs from a` and then stored to the structure, which turns it to
   `in a`.
-- [Pointers in elements](#pointers-in-elements) and [`each`](#assertions-about-elements) work as for slices. Growing keeps what is
-  known about the elements and `append` adds the stored values.
+- [Pointers in elements](#pointers-in-elements), [`each`](#assertions-about-elements) and [owned elements](#owned-elements) work as
+  for slices. Growing keeps what is known about the elements and `append` adds the stored values. When the allocation fails, the
+  array stays as it was and an owned `x` from `append(&xs, x)` isn't in it. The verifier doesn't report that nobody frees it then.
 - A loop which makes the array grow needs an invariant like `owns xs from a`. `for x in xs` can contain `append`, but it
   goes through the added elements too, see [Odin edge cases](odin.md#changing-the-array-in-a-loop).
 - `append(xs, x)` does nothing when `xs == nil`, `pop(&xs)` ends the program when the array is empty, and so
@@ -1184,7 +1318,7 @@ variables can't be stored to memory which is `in a`, except for strings.
 
 A loop is identified by its label or by its order in the procedure, starting from 1. Nested procedures are counted
 separately. An invariant holds before each evaluation of the condition. It can use local variables visible there, but not
-variables of `for x, i in xs`.
+values of elements from `for x in xs`, only their [indices](#owned-elements).
 
 The condition and the body of a loop can use only memory which the invariants own or
 [borrow](#owned-memory-in-a-loop). Everything else owned before the loop is available again after it.
@@ -1369,7 +1503,7 @@ once and the loop goes through the elements.
 ## Grammar
 
 Indentation and line breaks have no meaning and `//` starts a comment. Keywords are recognized by their position, so
-variables can be called `from`, `arena` or `old`. Predicates can't be called `arena`, `param`, `return` or `old`.
+variables can be called `from`, `arena` or `old`. Predicates can't be called `arena`, `param`, `return`, `old` or `index`.
 
 ```
 file      = { predicate | proc } .
@@ -1386,12 +1520,13 @@ atom      = "owns" operand [ "from" path ]
           | path "via" operand
           | value ( "==" | "!=" ) value
           | [ "!" ] operand
-          | "each" NAME "in" path ":" atom
+          | "each" NAME "in" path [ "[" [ bound ] ":" [ bound ] "]" ] ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
 value     = operand | '""' .
+bound     = operand | NUMBER | "len" "(" operand ")" .
 operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
-root      = NAME | "nil" | "param" "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
+root      = NAME | "nil" | ( "param" | "index" ) "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
 type      = { "^" } NAME [ "." NAME ] .
 ```

@@ -1,4 +1,5 @@
 proc n:
     requires each and each == nil and each in a and each.x in a
     requires owns xs and each each in xs: each in a and each x in xs.y^: (live x.a and x.b in a) and p == nil
-    ensures each x in xs: (x in a and owns x) // ERROR: only `in`, `via` and `live` can be used inside `each`
+    requires each x in xs[1:len(ys)]: owns x and each x in xs[i:]: p(x) and each x in xs[:old(i)]: x == nil and each x in xs[:]: x
+    ensures each x in xs[i]: owns x // ERROR: expected `:`, found `]`

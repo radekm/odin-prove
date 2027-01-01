@@ -241,6 +241,11 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 			if strings.has_prefix(base.text, "&") {
 				text = base.text[1:]
 			}
+			for element in block.elements {
+				v.names = names
+				element_text := fmt.aprintf("%s[%s]", text, describe_number(v, element.index))
+				add_names(v, &names, element.value, element_type(v.p, block.type), element_text, values if i < owned_count else nil)
+			}
 			add_names(v, &names, block.value, block.type, text, values if i < owned_count else nil)
 			continue search
 		}
@@ -294,6 +299,8 @@ term_text :: proc(v: ^Verifier, term: Term, is_pointer := true) -> string {
 		return comparison(v, a, b, "==")
 	case .Less:
 		return comparison(v, a, b, "<")
+	case .Add, .Subtract:
+		return describe_number(v, term)
 	}
 	return ""
 }

@@ -1,0 +1,180 @@
+predicate list(n: ^Link, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc look:
+
+proc sum:
+
+proc find:
+    ensures return via nodes
+
+proc destroy:
+    requires owns nodes from a and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from a and each m in nodes[index(n):]: owns m from a
+
+proc destroy_slice:
+    requires owns nodes from b and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from b and each m in nodes[i:]: owns m from a
+
+proc destroy_by_number:
+    requires owns nodes from b and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from b and each n in nodes[i:len(nodes)]: owns n from a
+
+proc destroy_by_index:
+    requires owns nodes from b and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from b and each n in nodes[i:]: owns n from a
+
+proc destroy_from_end:
+    borrows owns nodes and owns nodes^ from a
+    requires each n in nodes^: owns n from a
+    loop 1:
+        invariant owns nodes and owns nodes^ from a and each n in nodes^: owns n from a
+
+proc destroy_by_reference:
+    borrows owns nodes and each n in nodes: (n == nil or owns n from a)
+    loop 1:
+        invariant owns nodes and each m in nodes: (m == nil or owns m from a)
+
+proc destroy_strings:
+    requires owns names from a and each name in names: owns name from a
+    loop 1:
+        invariant owns names from a and each other in names[index(name):]: owns other from a
+
+proc destroy_entries:
+    requires owns entries from a
+    requires each e in entries: (owns e.key from a and (e.is_used ==> owns e.node from a))
+    loop 1:
+        invariant owns entries from a
+        invariant each e in entries[index(entry):]: (owns e.key from a and (e.is_used ==> owns e.node from a))
+
+proc make_nodes:
+    ensures owns nodes from a and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from a and each m in nodes[:i]: owns m from a
+    loop 2:
+        invariant owns nodes from a and each m in nodes[index(other):i]: owns m from a
+
+proc clone_names:
+    ensures owns return from a and each name in return: owns name from a
+    loop 1:
+        invariant owns res from a and each r in res: owns r from a
+
+proc make_empty:
+    ensures owns return from a
+    ensures each e in return: (owns e.key from a and (e.is_used ==> owns e.node from a))
+
+proc build:
+    ensures owns return from a and each n in return: owns n from a
+    loop 1:
+        invariant owns nodes from a and each n in nodes: owns n from a
+
+proc use:
+    loop 1:
+        invariant nodes via nodes
+
+proc replace:
+    requires owns nodes and each m in nodes: owns m from a
+    requires owns n from a
+    ensures owns nodes and owns return from a and each m in nodes: owns m from a
+
+proc swap:
+    borrows owns nodes and each n in nodes: owns n
+
+proc reverse:
+    borrows owns nodes and each n in nodes: owns n
+    loop 1:
+        invariant owns nodes and each n in nodes: owns n
+
+proc through_parts:
+    borrows owns nodes and each n in nodes: (n == nil or owns n from a)
+
+proc take_last:
+    borrows owns pool and owns pool.nodes from a and each n in pool.nodes: owns n from a
+    ensures return == nil or owns return from a
+
+proc take_first:
+    borrows owns nodes and owns nodes^ and each m in nodes^: owns m from a
+    ensures ok ==> owns n from a
+
+proc remove:
+    borrows owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc remove_quickly:
+    borrows owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc remove_two:
+    borrows owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc remove_matching:
+    borrows owns nodes and owns nodes^ and each n in nodes^: owns n from a
+    loop 1:
+        invariant owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc filter:
+    borrows owns nodes and owns nodes^ and each n in nodes^: owns n from a
+    loop 1:
+        invariant owns nodes and owns nodes^
+        invariant each m in nodes^[:count]: owns m from a
+        invariant each m in nodes^[index(n):]: owns m from a
+
+proc insert:
+    borrows owns nodes and owns nodes^ from a and each x in nodes^: owns x from a
+    requires owns n from a and owns m from a
+
+proc insert_far:
+    borrows owns nodes and owns nodes^ from a and each x in nodes^: (x == nil or owns x from a)
+    requires owns n from a
+
+proc change:
+    borrows owns nodes and owns nodes^ from a and each x in nodes^: (x == nil or owns x from a)
+    requires owns n from a
+
+proc add:
+    borrows owns nodes and owns nodes^ from a and each x in nodes^: owns x from a
+
+proc literal:
+    loop 1:
+        invariant nodes via nodes
+    loop 2:
+        invariant owns nodes from a and each m in nodes[index(n):]: (m == nil or owns m from a)
+
+proc set_entry:
+    borrows owns entries and each e in entries: (owns e.key from a and (e.is_used ==> owns e.node from a))
+
+proc only_a_part:
+    borrows owns nodes
+    requires each n in nodes[count:]: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes[i:]: owns m from a
+
+proc two_parts:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc weaker:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc destroy_maybe:
+    requires owns nodes and each n in nodes: (n == nil or owns n from a)
+    loop 1:
+        invariant owns nodes and each m in nodes[index(n):]: (m == nil or owns m from a)
+
+proc from_pool:
+    borrows owns pool and owns pool.nodes and each n in pool.nodes: owns n from a
+    ensures return via pool
+
+proc use_pool:
+    borrows owns pool and owns pool.nodes and each n in pool.nodes: owns n from a
+
+proc lists:
+    borrows owns heads and each h in heads: list(h, a)
+    loop 1:
+        invariant owns heads and each h in heads: list(h, a)
+
+proc reset:
+    requires owns nodes from a and arena(b) and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from a and each m in nodes[index(n):]: owns m from a

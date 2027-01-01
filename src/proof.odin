@@ -2,6 +2,7 @@ package odin_prove
 
 import "core:odin/tokenizer"
 import "core:slice"
+import "core:strconv"
 import "core:strings"
 
 Proofs :: struct {
@@ -11,7 +12,7 @@ Proofs :: struct {
 
 Predicate :: struct {
 	pos:    tokenizer.Pos,
-	name:   string,
+	name:   string, // empty for the body of `each`, see `Element_Range`
 	index:  int, // order of declaration in the package
 	params: []Variable, // `Param` paths in `body` refer to them
 	body:   ^Assertion,
@@ -67,6 +68,8 @@ Assertion :: struct {
 	predicate_name: string,
 	predicate:      ^Predicate, // set by `bind_assertion`
 	element_name:   string, // for `Each`
+	low, high:      ^Path, // of `each x in xs[low:high]`, nil when it isn't written
+	owns_elements:  bool, // the body holds for each element separately, see `Element_Range`, set by `bind_assertion`
 	is_implication: bool, // `Or` written as `A and B ==> C`, the parts are `!A`, `!B` and `C`
 	returned:       ^Returned_Memory, // set by `check_live_sources`
 }
@@ -103,12 +106,15 @@ Path_Root :: enum {
 	Result, // likewise
 	Local, // `index` is the entity
 	Element, // of `array`
+	Number, // `index` is the value
+	Position, // the index of the element with which the loop continues, or the number in `for i in low ..< high`
 }
 
 Path_Qualifier :: enum {
 	None, // the name means the same as in the code
 	Param, // `param(name)`
 	Result, // `return(name)` or `return(0)`
+	Index, // `index(x)`, the position of a loop `for x in xs`
 }
 
 Path :: struct {
@@ -117,6 +123,7 @@ Path :: struct {
 	qualifier: Path_Qualifier,
 	steps:     []string, // names of fields or `^`
 	is_old:    bool, // `old(...)`, the value from the beginning of the procedure
+	is_length: bool, // `len(...)`, only for `low` and `high`
 
 	// set by `bind_assertion`
 	root:  Path_Root,
@@ -153,7 +160,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 		return is_name_byte(s[0])
 	}
 	is_qualifier :: proc(s: string) -> bool {
-		return s == "param" || s == "return" || s == "old"
+		return s == "param" || s == "return" || s == "old" || s == "index"
 	}
 	peek :: proc(q: ^Parser, distance := 0) -> string {
 		return q.tokens[min(q.index + distance, len(q.tokens) - 1)].text
@@ -217,6 +224,9 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 				} else {
 					path.name = expect_name(q, "a name or a number of a result") or_return
 				}
+			case "index":
+				path.qualifier = .Index
+				path.name = expect_name(q, "a variable of the loop") or_return
 			case:
 				q.index -= 1
 				fail(q, "a value without arguments")
@@ -239,6 +249,31 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 		}
 		path.steps = steps[:]
 		return path, true
+	}
+	parse_bound :: proc(q: ^Parser) -> (bound: ^Path, ok: bool) {
+		bound = new(Path)
+		text := peek(q)
+		switch {
+		case text == "]" || text == ":":
+			return nil, true
+		case text == "len" && peek(q, 1) == "(":
+			pos := next(q).pos
+			next(q)
+			bound^ = parse_path(q) or_return
+			expect(q, ")") or_return
+			bound.pos, bound.is_length = pos, true
+		case text != "" && '0' <= text[0] && text[0] <= '9':
+			number, is_number := strconv.parse_int(text, 10)
+			if !is_number {
+				fail(q, "a decimal number")
+				return
+			}
+			bound^ = {pos = next(q).pos, name = text, root = .Number, index = number}
+			bound.types = slice.clone([]string{"int"})
+		case:
+			bound^ = parse_path(q) or_return
+		}
+		return bound, true
 	}
 	parse_assertion :: proc(q: ^Parser) -> (assertion: ^Assertion, ok: bool) {
 		alternatives: [dynamic]^Assertion
@@ -324,15 +359,15 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			assertion.element_name = next(q).text
 			next(q)
 			append(&values, parse_path(q) or_return)
-			expect(q, ":") or_return
-			body := parse_atom(q) or_return
-			assertion.parts = slice.clone([]^Assertion{body})
-			for part in body.parts if body.kind == .And else assertion.parts {
-				if part.kind != .Live && part.kind != .In {
-					report(q.program, .Error, part.pos, "only `in`, `via` and `live` can be used inside `each`")
-					return
-				}
+			if peek(q) == "[" {
+				next(q)
+				assertion.low = parse_bound(q) or_return
+				expect(q, ":") or_return
+				assertion.high = parse_bound(q) or_return
+				expect(q, "]") or_return
 			}
+			expect(q, ":") or_return
+			assertion.parts = slice.clone([]^Assertion{parse_atom(q) or_return})
 
 		case peek(q) == "!":
 			next(q)

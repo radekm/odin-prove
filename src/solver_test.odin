@@ -41,6 +41,15 @@ test_simplification :: proc(t: ^testing.T) {
 	testing.expect_value(t, make_less(s, two, one), FALSE)
 	testing.expect(t, make_less(s, x, y) != make_less(s, y, x))
 
+	zero, x_plus_one := make_integer(s, 0), make_add(s, x, one)
+	testing.expect_value(t, make_add(s, one, one), two)
+	testing.expect_value(t, make_add(s, x, zero), x)
+	testing.expect_value(t, make_add(s, x, y), make_add(s, y, x))
+	testing.expect_value(t, make_add(s, x_plus_one, one), make_add(s, two, x))
+	testing.expect_value(t, make_subtract(s, x_plus_one, one), x)
+	testing.expect_value(t, make_subtract(s, x_plus_one, x), one)
+	testing.expect_value(t, make_subtract(s, make_add(s, y, one), x_plus_one), make_subtract(s, y, x))
+
 	rewind_symbols(s)
 	testing.expect_value(t, make_symbol(s, .Bool), a)
 	testing.expect_value(t, make_symbol(s, .Bool), b)
@@ -65,6 +74,8 @@ test_prove :: proc(t: ^testing.T) {
 		testing.expect_value(t, prove(s, {x_is_y, y_is_z}, x_is_z), Answer.Proved)
 		testing.expect_value(t, prove(s, {x_is_y}, x_is_z), Answer.Refuted) // `y_is_z` was only for the first query
 		testing.expect_value(t, prove(s, {}, x_is_y), Answer.Refuted)
+		sum := make_add(s, make_subtract(s, x, y), make_add(s, y, make_integer(s, 1)))
+		testing.expect_value(t, prove(s, {}, make_less(s, x, sum)), Answer.Proved)
 		testing.expect_value(t, prove(s, {}, TRUE), Answer.Proved)
 		testing.expect_value(t, prove(s, {}, FALSE), Answer.Refuted)
 		testing.expect_value(t, prove(s, {FALSE}, x_is_y), Answer.Proved)

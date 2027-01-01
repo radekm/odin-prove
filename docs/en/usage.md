@@ -155,9 +155,9 @@ Each statement is preceded by what is known there:
 - `facts`: conditions which hold on this path.
 
 Then it says what the statement does: `+` is obtained, `-` is lost (with the reason), `unfold` replaces a predicate by
-its body, `join` returns a field to its structure after it was owned separately, `check` is a contract or an invariant
-which must hold, `assume` is one which is relied on, and `prove` is a question with its answer. `no` isn't an error by
-itself, the verifier only tries something else.
+its body, `join` returns a field to its structure after it was owned separately, `elements` is an array about whose
+elements something starts to hold, `check` is a contract or an invariant which must hold, `assume` is one which is relied
+on, and `prove` is a question with its answer. `no` isn't an error by itself, the verifier only tries something else.
 
 The body is verified path by path. `split` means that both answers are possible: the path continues with the written one
 and a later path with the opposite. What the paths have in common is printed only once.
@@ -282,7 +282,8 @@ the list with nodes in local variables too.
   strings.
 - Fields of arrays such as `v.x` or `v.xy`, comparisons of arrays which contain pointers or strings.
 - Addresses of variables and fields and elements of slices and arrays whose size may be zero.
-- Ownership of single elements: a pointer to an owned block which was read from an array can't be used or freed.
+- Some uses of [owned elements](proofs.md#owned-elements): in fixed arrays and predicates, their conversion to `in a`, and owning a
+  single element or a part of an array separately.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
 - A field after `old(...)` and allocators in it, see [proofs](proofs.md#values-from-before-the-call).

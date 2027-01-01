@@ -33,8 +33,10 @@ proc list_destroy:
 - `live p`: paměť, na kterou `p` ukazuje, drží volající živou po celé volání, stejně jako u [živých parametrů](#živé-parametry).
   V `requires` a `borrows` se píše jen o hodnotě za vlastněným ukazatelem, například `live p^`, viz
   [níže](#živé-hodnoty-za-vlastněným-ukazatelem). `p` smí být i struktura nebo pole.
-- `each x in xs: A`: `A` platí pro každý prvek `x` řezu nebo pole `xs`. `A` smí být jen `in`, `via`, `live`, nebo několik
-  takových tvrzení spojených `and` v závorce. `xs` smí být i dynamické pole, viz [níže](#tvrzení-o-prvcích).
+- `each x in xs: A`: `A` platí pro každý prvek `x` řezu, dynamického pole nebo pole pevné délky `xs`, viz
+  [níže](#tvrzení-o-prvcích). Víc tvrzení musí být v závorce. Když je v `A` `owns`, má každý prvek svou vlastní paměť, viz
+  [vlastněné prvky](#vlastněné-prvky).
+- `each x in xs[i:j]: A`: jen pro prvky od `i` do `j`.
 - `arena(a)`: nikdo jiný `a` nepoužívá, takže je dovolené `free_all(a)`, viz [níže](#arény).
 - `A and B`: platí obojí a žádnou paměť nevlastní obě části zároveň, viz [níže](#and).
 - `A or B`: když neplatí `A`, platí `B`. `A` smí být jen porovnání nebo `bool`, viz [níže](#or).
@@ -58,6 +60,8 @@ v `ensures` při návratu a v invariantu na začátku iterace. Když to nestač�
   `n via param(n)`, kde jen první `n` je lokální proměnná.
 - `return(x)` je pojmenovaný výsledek, `return(0)` první výsledek a `return(1)` druhý. Samotné `return` je zkratka za
   `return(0)`. Výsledky beze jména se v invariantech použít nedají.
+- `index(x)` je index prvku, kterým cyklus `for x in xs` pokračuje. Smí být jen v invariantech toho cyklu, viz
+  [vlastněné prvky](#vlastněné-prvky).
 - `old(p^)` je hodnota, která za ukazatelem byla při zavolání procedury. Znamená to totéž v `ensures` i v invariantech, nikdy to
   není hodnota před cyklem ani z předchozí iterace. Kde smí být, popisuje část [níže](#hodnoty-před-voláním).
 
@@ -855,8 +859,9 @@ Hodnoty prvků si ověřovač nepamatuje. O ukazatelích v nich ví jen to, kde 
 - V řezu z `owns` v kontraktu nebo invariantu se ví jen to, co říká [`each`](#tvrzení-o-prvcích). Bez něj je jde přečíst,
   ale ne použít.
 
-Ukazatel na vlastněný blok, který se do řezu uložil, nejde použít poté, co se z něj zase přečte. Řez vlastněných ukazatelů
-zatím popsat nejde. V aréně nic z toho nevadí, stačí invariant `parts in a`:
+Ukazatel na vlastněný blok, který se do řezu uložil, jde po přečtení zase použít, jen když některý kontrakt nebo invariant
+procedury, nebo kontrakt něčeho, co volá, mluví o [vlastnictví takových prvků](#vlastněné-prvky). V aréně nic z toho nevadí,
+stačí invariant `parts in a`:
 
 ```
 split :: proc(s: string, count: int, a: Allocator) -> []string {
@@ -939,7 +944,135 @@ proc swap:
 ```
 
 - Po `each x in xs: x in a` jsou v aréně jen prvky, řez ne. Vlastněné bloky, které jsou v řezu uložené, se do ní tím převedou.
-- Vlastnictví prvků (`each x in xs: owns x from a`), vnořené `each` a `each` v predikátech zatím nejdou.
+- Vnořené `each` a `each` v predikátech zatím nejdou.
+
+### Vlastněné prvky
+
+```
+destroy :: proc(nodes: [dynamic]^Node, a: Allocator) {
+	for n in nodes {
+		free(n, a)
+	}
+	delete(nodes)
+}
+
+create :: proc(count: int, a: Allocator) -> [dynamic]^Node {
+	nodes := make([dynamic]^Node, a)
+	for _ in 0 ..< count {
+		n := new(Node, a)
+		if n == nil {
+			break
+		}
+		if count := append(&nodes, n); count == 0 { // alokace selhala
+			free(n, a)
+			break
+		}
+	}
+	return nodes
+}
+
+find :: proc(nodes: []^Node, value: int) -> ^Node {
+	for n in nodes {
+		if n.value == value {
+			return n
+		}
+	}
+	return nil
+}
+
+remove :: proc(nodes: ^[dynamic]^Node, i: int, a: Allocator) {
+	free(nodes[i], a)
+	ordered_remove(nodes, i)
+}
+
+use :: proc(a: Allocator) {
+	nodes := create(5, a)
+	if len(nodes) > 2 {
+		remove(&nodes, 1, a)
+	}
+	if n := find(nodes[:], 3); n != nil {
+		n.value = 4
+	}
+	destroy(nodes, a)
+}
+```
+
+```
+proc destroy:
+    requires owns nodes from a and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from a and each m in nodes[index(n):]: owns m from a
+
+proc create:
+    ensures owns return from a and each n in return: owns n from a
+    loop 1:
+        invariant owns nodes from a and each n in nodes: owns n from a
+
+proc find:
+    ensures return via nodes
+
+proc remove:
+    borrows owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc use:
+```
+
+`each n in nodes: owns n from a` znamená, že každý prvek vlastní svůj blok, takže jsou všechny různé. Uvnitř smí být i `or`,
+`==>`, porovnání a predikáty: `each e in entries: (owns e.key from a and (e.is_used ==> owns e.node from a))`. Samotný řez
+nebo pole musí dál vlastnit předchozí `owns`.
+
+- **Část:** `each n in nodes[i:j]` mluví jen o části. Mez smí být jméno, pole struktury, `len(...)` nebo číslo, bez aritmetiky.
+  Musí platit `0 <= i <= j <= len(nodes)`.
+- **Prvky v kódu:** když kód prvek použije, ověřovač ho vyjme sám. Když je pak potřeba celek, musí být každý prvek buď nedotčený,
+  nebo jeho současnou hodnotu musí něco vlastnit. Po `free(nodes[i], a)` tedy něco chybí, dokud se tam neuloží nový uzel nebo se
+  prvek neodebere.
+- **Cykly:** invariant smí použít `i` z `for n, i in nodes` a `for i in 0 ..< len(nodes)`, znamená index, který je na řadě. Když
+  ho kód nepojmenuje, je to `index(n)`. Když cyklus prošel všechny prvky, je `index(n)` za ním rovno `len(nodes)`, takže
+  v `nodes[index(n):]` nic nezbylo.
+- **Bez `each`:** volání nebo cyklus, které mají jen `owns nodes`, smí prvky přepsat, takže se jejich vlastnictví ztratí. Chyba to
+  je, až když je něco potom použije.
+- **Čtení:** pole vlastněných prvků jde předat jako [živý parametr](#živé-parametry) a cyklus ho může projít s invariantem
+  `nodes via nodes`. `each` pak musí říct o všech ukazatelích v paměti prvků, že jsou živé, stejně jako predikát. Také nesmí
+  záviset na číslech a `bool` v prvcích, protože ty smí volaný měnit.
+- Volaný může potřebovat méně, než co se ví: `each n in nodes: (n == nil or owns n from a)` jde splnit polem, kde se vlastní
+  všechny uzly. Po `borrows` volající ví jen to, co je tam napsané, takže bez `from a` by uzly už nemohl uvolnit.
+- `via` a `live` o stejných prvcích musí být v samostatném `each` o všech z nich, například
+  `each e in entries: owns e.node from a and each e in entries: e.name via s`.
+- `copy(nodes, others)` a `append(&nodes, ..others)` vlastnictví nepřesouvají, zůstává u původních ukazatelů.
+
+Po nepovedené alokaci se uvolní jen prvky, které už vznikly:
+
+```
+make_nodes :: proc(count: int, a: Allocator) -> (nodes: []^Node, err: runtime.Allocator_Error) {
+	nodes = make([]^Node, count, a) or_return
+	for &n, i in nodes {
+		n, err = new(Node, a)
+		if err != nil {
+			for other in nodes[:i] {
+				free(other, a)
+			}
+			delete(nodes, a)
+			return nil, err
+		}
+	}
+	return
+}
+```
+
+```
+proc make_nodes:
+    ensures owns nodes from a and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from a and each m in nodes[:i]: owns m from a
+    loop 2:
+        invariant owns nodes from a and each m in nodes[index(other):i]: owns m from a
+```
+
+Aby se vědělo, které prvky zbývají, potřebuje ověřovač přesné indexy. Zná je u `i + 1` a `i - 1`, i v `i += 1`, když je jisté, že
+výsledek nepřeteče, například po porovnání `i < len(nodes)`. Výsledky jiné aritmetiky nezná.
+
+Zatím nejde vlastnictví prvků v polích pevné délky, převod pole s vlastněnými prvky do arény a samostatné vlastnictví jednoho
+prvku nebo části, například `push(&lists[i], x)` a `sort(nodes[:n])`, kde volaný potřebuje `owns`.
 
 ### Pole pevné délky
 
@@ -1067,8 +1200,9 @@ bad_append :: proc(a: Allocator) {
 - Pole, které je `in a`, jde číst, přepisovat mu prvky a zkracovat ho, ale ne zvětšit ani použít `shrink`. Jiné ukazatele do
   starého bloku by ověřovač nenašel, a když `a` není aréna, `append` starý blok uvolní. Pole pro strukturu v aréně je proto potřeba nejdřív celé
   vytvořit v proměnné s `owns xs from a` a pak ho do struktury uložit, tím se převede na `in a`.
-- Pro [ukazatele v prvcích](#ukazatele-v-prvcích) a [`each`](#tvrzení-o-prvcích) platí totéž co u řezů. Zvětšení zachová, co se
-  o prvcích ví, a `append` k tomu přidá uložené hodnoty.
+- Pro [ukazatele v prvcích](#ukazatele-v-prvcích), [`each`](#tvrzení-o-prvcích) a [vlastněné prvky](#vlastněné-prvky) platí
+  totéž co u řezů. Zvětšení zachová, co se o prvcích ví, a `append` přidá uložené hodnoty. Když alokace selže, pole zůstane,
+  jaké bylo, a vlastněné `x` z `append(&xs, x)` v něm není. Že ho pak nikdo neuvolní, ověřovač nehlásí.
 - Cyklus, který pole zvětšuje, potřebuje invariant jako `owns xs from a`. V `for x in xs` být `append` smí,
   ale cyklus projde i přidané prvky, viz [zvláštnosti Odinu](odin.md#změna-procházeného-pole).
 - `append(xs, x)` pro `xs == nil` neudělá nic, `pop(&xs)` na prázdném poli program ukončí,
@@ -1160,7 +1294,8 @@ z globálních proměnných nejde uložit do paměti, která je `in a`, s výjim
 ## Cykly
 
 Cyklus se označí labelem, nebo pořadím v proceduře od 1. Vnořené procedury se počítají zvlášť. Invariant platí před
-každým vyhodnocením podmínky. Smí používat lokální proměnné, které jsou tam vidět, ale ne proměnné z `for x, i in xs`.
+každým vyhodnocením podmínky. Smí používat lokální proměnné, které jsou tam vidět, ale ne hodnoty prvků z `for x in xs`,
+jen jejich [indexy](#vlastněné-prvky).
 
 Podmínka a tělo cyklu smí používat jen paměť, kterou vlastní invarianty, nebo kterou si
 [vypůjčí](#vlastněná-paměť-v-cyklu). Ostatní vlastnictví se vrátí až za cyklem.
@@ -1338,7 +1473,7 @@ poslední výsledek chyba a `f` má `#optional_allocator_error`, zavolá se `f` 
 ## Gramatika
 
 Odsazení a konce řádků nemají význam, `//` začíná komentář. Klíčová slova se poznají podle pozice, takže proměnná se smí
-jmenovat `from`, `arena` nebo `old`. Predikát se nesmí jmenovat `arena`, `param`, `return` ani `old`.
+jmenovat `from`, `arena` nebo `old`. Predikát se nesmí jmenovat `arena`, `param`, `return`, `old` ani `index`.
 
 ```
 file      = { predicate | proc } .
@@ -1355,12 +1490,13 @@ atom      = "owns" operand [ "from" path ]
           | path "via" operand
           | value ( "==" | "!=" ) value
           | [ "!" ] operand
-          | "each" NAME "in" path ":" atom
+          | "each" NAME "in" path [ "[" [ bound ] ":" [ bound ] "]" ] ":" atom
           | NAME "(" [ value { "," value } ] ")"
           | "(" assertion ")" .
 value     = operand | '""' .
+bound     = operand | NUMBER | "len" "(" operand ")" .
 operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
-root      = NAME | "nil" | "param" "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
+root      = NAME | "nil" | ( "param" | "index" ) "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
 type      = { "^" } NAME [ "." NAME ] .
 ```

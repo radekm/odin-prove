@@ -1,0 +1,97 @@
+predicate tree(t: ^Tree, a: Allocator):
+    t == nil or (owns t from a and owns t.children from a and each c in t.children: tree(c, a))
+
+predicate row_of(row: []^Node, a: Allocator, b: Allocator):
+    owns row from a and each n in row: (owns n from b and n.next == nil)
+
+predicate stack(s: ^Stack, a: Allocator):
+    owns s and owns s.items from a and each n in s.items[:s.count]: (owns n from a and n.next == nil)
+
+proc destroy:
+    requires tree(t, a)
+    loop 1:
+        invariant owns t from a and owns t.children from a and each x in t.children[index(c):]: tree(x, a)
+
+proc look:
+
+proc look_at_stack:
+
+proc bad_destroy_twice:
+    requires tree(t, a)
+    loop 1:
+        invariant owns t from a and owns t.children from a and each x in t.children[index(c):]: tree(x, a)
+
+proc bad_children_first:
+    requires tree(t, a)
+
+proc bad_shared_child:
+    requires tree(c, a)
+    ensures tree(return, a)
+
+proc bad_cycle:
+    ensures tree(return, a)
+
+proc bad_other_allocator:
+    requires owns rows from a and each row in rows: row_of(row, a, b)
+
+proc destroy_rows:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+    loop 1:
+        invariant owns rows from a and each r in rows[index(row):]: (owns r from a and each n in r: owns n from a)
+    loop 2:
+        invariant owns row from a and each m in row[index(n):]: owns m from a
+
+proc bad_row_first:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+    loop 1:
+        invariant owns rows from a and each r in rows[index(row):]: (owns r from a and each n in r: owns n from a)
+
+proc bad_same_rows:
+    borrows owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+
+proc bad_other_row:
+    requires owns rows from a and each row in rows: row_of(row, a, a)
+
+proc count_items:
+    borrows stack(s, a)
+    ensures return via s
+
+proc bad_changed_bound:
+    borrows stack(s, a)
+
+proc bad_live_bound:
+    requires stack(s, a)
+
+proc bad_part:
+    borrows stack(s, a)
+    loop 1:
+        invariant stack(s, a)
+
+proc bad_reset:
+    requires arena(b) and owns rows from a and each row in rows: row_of(row, a, b)
+    loop 1:
+        invariant rows via rows
+    loop 2:
+        invariant row via rows
+
+proc bad_unmentioned:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+
+proc look_at_rows:
+
+proc bad_unmentioned_rows:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+
+predicate first_nodes(nodes: []^Node, count: int, a: Allocator):
+    owns nodes from a and each n in nodes[:count]: (owns n from a and n.next == nil)
+
+proc look_at_nodes:
+
+proc bad_live_part:
+    requires first_nodes(nodes, count, a)
+
+proc look_at_parts:
+    borrows owns rows from a and each row in rows: (owns row from a and each n in row[:count]: owns n from a)
+
+proc bad_inner_bound:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row[:i]: owns n from a)

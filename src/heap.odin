@@ -209,7 +209,7 @@ Possibility :: enum {
 Scope :: struct {
 	params:  []Value,
 	results: []Value,
-	element: Value, // inside `each`
+	elements: [dynamic]Value, // inside `each`, the index is its `depth`
 	owned:   [dynamic]Chunk, // blocks which the assertion has already mentioned, it can't read any other memory
 	old:     ^Scope, // of requirements from the same call, for `old(...)`, which can read only `owned` from there
 	callee:  ^Procedure, // nil when it's an assertion of the verified procedure
@@ -782,6 +782,14 @@ depends_on_numbers :: proc(p: ^Program, predicate: ^Predicate, in_array := false
 				return true
 			}
 		}
+		for bound in ([]^Path{assertion.low, assertion.high}) {
+			if bound == nil || bound.is_length { // lengths of slices can't be changed
+				continue
+			}
+			if in_array && bound.root == .Param && bound.index == 0 || slice.contains(full_steps(p, bound^), "^") {
+				return true
+			}
+		}
 		if assertion.kind == .Predicate && !slice.contains(visited[:], assertion.predicate) {
 			append(visited, assertion.predicate)
 			return search(p, visited, assertion.predicate.body, false)
@@ -1340,7 +1348,10 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 		#partial switch assertion.kind {
 		case .Owns, .In:
 			path := assertion.values[0]
-			append(paths, path.array^ if path.root == .Element && len(path.steps) == 0 else path)
+			for path.root == .Element && len(path.steps) == 0 {
+				path = path.array^
+			}
+			append(paths, path)
 		case .Predicate:
 			append(paths, ..assertion.values)
 		}
@@ -1642,8 +1653,10 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 		predicate: ^Predicate,
 		param:     int,
 	}
+	// `param` can also be an element of `each`, then it's `-1 - depth`.
 	is_path :: proc(path: Path, param: int, steps: []string) -> bool {
-		return path.root == .Param && path.index == param && slice.equal(path.steps, steps)
+		is_root := path.root == .Param && path.index == param || path.root == .Element && -1 - path.index == param
+		return is_root && slice.equal(path.steps, steps)
 	}
 	says_empty :: proc(assertion: ^Assertion, param: int, steps: []string) -> bool {
 		if assertion.kind != .Equal {
@@ -1667,6 +1680,21 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 			}
 			return len(fields) > 0
 		}
+		search_elements :: proc(
+			p: ^Program, visited: ^[dynamic]Visited, known: []^Assertion, param: int, steps: []string, type: string,
+		) -> bool {
+			if is_plain(p, element_type(p, type)) {
+				return true
+			}
+			for assertion in known {
+				is_about_all := assertion.kind == .Each && assertion.low == nil && assertion.high == nil
+				if is_about_all && is_path(assertion.values[0], param, steps) &&
+				   search(p, visited, assertion.parts, -1 - assertion.depth, nil, element_type(p, type)) {
+					return true
+				}
+			}
+			return false
+		}
 
 		definition, kind := resolve_type(p, type)
 		switch kind {
@@ -1674,22 +1702,23 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 			return true
 		case .Unknown:
 			return false
-		case .Array:
-			return is_plain(p, type)
-		case .Pointer, .String, .Slice, .Dynamic, .Struct:
+		case .Pointer, .String, .Slice, .Dynamic, .Struct, .Array:
 		}
-		for assertion, i in known {
-			switch assertion.kind {
-			case .Not_Equal, .True, .False, .Arena, .Live, .Each:
-			case .Equal:
-				if says_empty(assertion, param, steps) {
-					return true
-				}
-			case .And:
+		for assertion, i in known { // other cases can rely on all parts
+			if assertion.kind == .And {
 				inner := slice.clone_to_dynamic(known[:i])
 				append(&inner, ..known[i + 1:])
 				append(&inner, ..assertion.parts)
 				return search(p, visited, inner[:], param, steps, type)
+			}
+		}
+		for assertion, i in known {
+			switch assertion.kind {
+			case .And, .Not_Equal, .True, .False, .Arena, .Live, .Each:
+			case .Equal:
+				if says_empty(assertion, param, steps) {
+					return true
+				}
 			case .In:
 				if is_path(assertion.values[0], param, steps) {
 					return true
@@ -1699,7 +1728,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 					continue
 				}
 				if kind != .Pointer {
-					return is_plain(p, element_type(p, type))
+					return search_elements(p, visited, known, param, steps, type)
 				}
 				if _, pointed_kind := resolve_type(p, definition[1:]); pointed_kind == .Struct {
 					return search_fields(p, visited, known, param, steps, definition[1:])
@@ -1741,7 +1770,13 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int) -> bool {
 				}
 			}
 		}
-		return kind == .Struct && search_fields(p, visited, known, param, steps, type)
+		#partial switch kind {
+		case .Struct:
+			return search_fields(p, visited, known, param, steps, type)
+		case .Array:
+			return search_elements(p, visited, known, param, steps, type)
+		}
+		return false
 	}
 	visited: [dynamic]Visited
 	append(&visited, Visited{predicate, param})
@@ -1763,7 +1798,7 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 	case .Result:
 		value = scope.results[path.index]
 	case .Element:
-		value = scope.element
+		value = scope.elements[path.index]
 	case .Number:
 		value.term = make_integer(v.solver, i128(path.index))
 	case .Position:
@@ -1882,6 +1917,11 @@ eval_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (el
 	return array.fields, true
 }
 
+set_element :: proc(scope: ^Scope, each: ^Assertion, element: Value) {
+	resize(&scope.elements, each.depth + 1)
+	scope.elements[each.depth] = element
+}
+
 // Whether elements of the memory can be owned in the verified procedure, so their values are tracked.
 tracks_elements :: proc(v: ^Verifier, type: string) -> bool {
 	if !is_elements(type) {
@@ -1913,25 +1953,43 @@ eval_range :: proc(
 		params: [dynamic]Variable,
 		args:   [dynamic]Value,
 	}
-	copy_body :: proc(v: ^Verifier, scope: ^Scope, p: ^Params, assertion: ^Assertion) -> (copy: ^Assertion, ok: bool) {
+	// `depth` is of the `each` whose element becomes the first argument. Elements of inner ones stay.
+	copy_body :: proc(
+		v: ^Verifier, scope: ^Scope, p: ^Params, assertion: ^Assertion, depth: int,
+	) -> (copy: ^Assertion, ok: bool) {
+		copy_path :: proc(v: ^Verifier, scope: ^Scope, p: ^Params, path: Path, depth: int) -> (copy: Path, ok: bool) {
+			copy = path
+			#partial switch path.root {
+			case .Nil, .Empty_String, .Number:
+				return copy, true
+			case .Element:
+				if path.index == depth {
+					copy.root, copy.index, copy.array = .Param, 0, nil
+				}
+				return copy, true
+			}
+			copy.is_length = false
+			param := Variable{name = path_text(copy), type = path.types[len(path.steps)], entity = -1}
+			append(&p.args, eval_path(v, scope, path) or_return)
+			append(&p.params, param)
+			copy = {pos = path.pos, name = param.name, root = .Param, index = len(p.args) - 1, is_length = path.is_length}
+			copy.types = slice.clone([]string{param.type})
+			return copy, true
+		}
+
 		copy = new_clone(assertion^)
 		copy.parts = slice.clone(assertion.parts)
 		for &part in copy.parts {
-			part = copy_body(v, scope, p, part) or_return
+			part = copy_body(v, scope, p, part, depth) or_return
 		}
 		copy.values = slice.clone(assertion.values)
 		for &path in copy.values {
-			if path.root == .Nil || path.root == .Empty_String {
-				continue
+			path = copy_path(v, scope, p, path, depth) or_return
+		}
+		for bound in ([]^^Path{&copy.low, &copy.high}) {
+			if bound^ != nil {
+				bound^ = new_clone(copy_path(v, scope, p, bound^^, depth) or_return)
 			}
-			if path.root == .Element {
-				path.root, path.index, path.array = .Param, 0, nil
-				continue
-			}
-			param := Variable{name = path_text(path), type = path.types[len(path.steps)], entity = -1}
-			append(&p.args, eval_path(v, scope, path) or_return)
-			append(&p.params, param)
-			path = {pos = path.pos, name = param.name, root = .Param, index = len(p.args) - 1, types = slice.clone([]string{param.type})}
 		}
 		return copy, true
 	}
@@ -1961,7 +2019,7 @@ eval_range :: proc(
 	append(&p.params, Variable{name = assertion.element_name, type = element_type(v.p, array.types[len(array.steps)]), entity = -1})
 	append(&p.args, Value{term = OPAQUE})
 	predicate := new(Predicate)
-	predicate.pos, predicate.body = assertion.pos, copy_body(v, scope, &p, assertion.parts[0]) or_return
+	predicate.pos, predicate.body = assertion.pos, copy_body(v, scope, &p, assertion.parts[0], assertion.depth) or_return
 	predicate.params = p.params[:]
 	range.holds = {kind = .Predicate, pos = v.pos, predicate = predicate, args = p.args[:]}
 	range.holds.context_allocator = scope_context(v, scope)
@@ -2024,7 +2082,7 @@ take_element :: proc(
 	block.ranges = ranges[:]
 	v.chunks[array] = block
 	can_split :: proc(p: ^Program, assertion: ^Assertion) -> bool {
-		for part in assertion.parts {
+		for part in assertion.parts if assertion.kind != .Each else nil {
 			if can_split(p, part) {
 				return true
 			}
@@ -2092,6 +2150,15 @@ replace_elements :: proc(v: ^Verifier, array: int, low, high, new_high: Term) {
 consume_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool) {
 	// Whether `want` is the same assertion, or the same one without some allocators. It doesn't compare the first arguments.
 	is_weaker :: proc(v: ^Verifier, have, want: Chunk, have_part, want_part: ^Assertion) -> bool {
+		is_same :: proc(v: ^Verifier, have, want: Chunk, have_path, want_path: Path) -> bool {
+			if have_path.root != want_path.root || !slice.equal(have_path.steps, want_path.steps) {
+				return false
+			}
+			if want_path.root == .Param && have_path.index > 0 && want_path.index > 0 {
+				return proves_same(v, have.args[have_path.index], want.args[want_path.index])
+			}
+			return have_path.index == want_path.index
+		}
 		if have_part.kind != want_part.kind || len(have_part.parts) != len(want_part.parts) ||
 		   have_part.predicate != want_part.predicate {
 			return false
@@ -2101,11 +2168,17 @@ consume_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> 
 			return false
 		}
 		for path, i in want_part.values {
-			other := have_part.values[i]
-			if path.root != other.root || !slice.equal(path.steps, other.steps) || (path.index == 0) != (other.index == 0) {
-				return false
+			is_same(v, have, want, have_part.values[i], path) or_return
+		}
+		for have_bound, i in ([]^Path{have_part.low, have_part.high}) {
+			want_bound := ([]^Path{want_part.low, want_part.high})[i]
+			if have_bound == nil || want_bound == nil {
+				if have_bound != want_bound {
+					return false
+				}
+				continue
 			}
-			if path.root == .Param && path.index > 0 && !proves_same(v, have.args[other.index], want.args[path.index]) {
+			if have_bound.is_length != want_bound.is_length || !is_same(v, have, want, have_bound^, want_bound^) {
 				return false
 			}
 		}
@@ -2606,7 +2679,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		}
 		describe_memory(v, scope, assertion.parts[0]) or_return
 		for element in eval_elements(v, scope, assertion) or_return {
-			scope.element = element
+			set_element(scope, assertion, element)
 			produce(v, scope, assertion.parts[0]) or_return
 		}
 	case .Or:
@@ -2712,7 +2785,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		}
 		describe_memory(v, scope, assertion.parts[0]) or_return
 		for element in eval_elements(v, scope, assertion) or_return {
-			scope.element = element
+			set_element(scope, assertion, element)
 			consume(v, scope, assertion.parts[0]) or_return
 		}
 	case .Or:
@@ -3319,6 +3392,14 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 			copy.parts, copy.values = slice.clone(assertion.parts), slice.clone(assertion.values)
 			for &part in copy.parts {
 				part = rename(v, args, part)
+			}
+			for bound in ([]^^Path{&copy.low, &copy.high}) {
+				if bound^ == nil || bound^.root != .Param || bound^.index == 0 {
+					continue
+				}
+				bound^ = new_clone(bound^^)
+				arg := args[bound^.index]
+				bound^.name = describe_term(v, data_pointer(arg)) if bound^.is_length else describe_number(v, arg.term)
 			}
 			for &path in copy.values {
 				if path.root != .Param {

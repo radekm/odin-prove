@@ -123,7 +123,7 @@ Names :: struct {
 	locals:      []Variable, // later ones hide earlier ones, `entity` is -1 when it has no value outside of the loop's body
 	predicate:   ^Predicate, // the one whose body it is, or nil
 	is_guarded:  bool, // memory owned by `predicate` precedes
-	each:        ^Assertion, // the one whose body it is, or nil
+	eaches:      []^Assertion, // those whose bodies it is in, the innermost one is the last
 
 	// Variables of the loop which can be used in its invariants, empty when there are none. `loop_index` means the next
 	// index or number, `loop_element` can be only in `index(x)`.
@@ -134,6 +134,14 @@ Names :: struct {
 
 // Binds names in the assertion and checks types.
 bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok: bool) {
+	is_element :: proc(names: ^Names, name: string) -> bool {
+		for each in names.eaches {
+			if each.element_name == name {
+				return true
+			}
+		}
+		return false
+	}
 	bind_path :: proc(p: ^Program, names: ^Names, path: ^Path) -> (ok: bool) {
 		if path.root != .Unbound {
 			return true
@@ -184,9 +192,14 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				return
 			}
 			path.root, path.index, type = .Result, index, names.results[index].type
-		case names.each != nil && path.name == names.each.element_name:
-			path.root, path.array = .Element, &names.each.values[0]
-			type = element_type(p, path.array.types[len(path.array.steps)])
+		case path.qualifier == .None && is_element(names, path.name):
+			#reverse for each in names.eaches {
+				if each.element_name == path.name {
+					path.root, path.index, path.array = .Element, each.depth, &each.values[0]
+					type = element_type(p, path.array.types[len(path.array.steps)])
+					break
+				}
+			}
 		case path.qualifier == .Index:
 			if path.name != names.loop_element || names.loop_element == "" {
 				report(p, .Error, path.pos, "`index` can be used only in invariants of a loop `for x in xs` and only with its `x`")
@@ -279,7 +292,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 	for &value, i in assertion.values {
 		visible := names^
 		if i == 1 && (assertion.kind == .Owns || assertion.kind == .In || assertion.kind == .Live) {
-			visible.each = nil // all elements are in the same memory
+			visible.eaches = nil // all elements are in the same memory
 		}
 		if value.is_old {
 			if !names.has_results || names.predicate != nil {
@@ -325,6 +338,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 	}
 
 	values := assertion.values
+	each := names.eaches[len(names.eaches) - 1] if len(names.eaches) > 0 else nil
 	allocator: ^Path
 	switch assertion.kind {
 	case .Or:
@@ -340,19 +354,12 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 
 	case .Each:
-		if names.predicate != nil {
-			report(p, .Error, assertion.pos, "`each` can't be used in predicates yet")
-			return
-		}
 		if kind := path_kind(p, values[0]); kind != .Slice && kind != .Dynamic && kind != .Array {
 			report(p, .Error, values[0].pos, "expected a slice or an array, found type `%s`", path_type(values[0]))
 			return
 		}
-		if names.each != nil {
-			report(p, .Error, assertion.pos, "`each` inside another `each` isn't supported yet")
-			return
-		}
 		body := assertion.parts[0]
+		assertion.depth = len(names.eaches)
 		assertion.owns_elements = assertion.low != nil || assertion.high != nil
 		for part in body.parts if body.kind == .And else assertion.parts {
 			assertion.owns_elements ||= part.kind != .Live && part.kind != .In
@@ -389,23 +396,27 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			}
 		}
 		inner := names^
-		inner.each = assertion
+		inner.eaches = slice.concatenate([][]^Assertion{names.eaches, {assertion}})
+		inner.is_guarded ||= path_kind(p, values[0]) != .Array // when there is an element, its memory is owned
 		bind_assertion(p, &inner, body) or_return
+		if names.predicate == nil && len(names.eaches) == 0 { // others aren't bound yet, `bind_predicates` checks them
+			check_elements_without_arena(p, body) or_return
+		}
 
 	case .Owns, .In, .Live:
-		if names.each != nil {
-			if assertion.kind == .Live && names.each.owns_elements {
+		if each != nil {
+			if assertion.kind == .Live && names.eaches[0].owns_elements {
 				report(p, .Error, assertion.pos, "`via` and `live` can be only in a separate `each` about all elements")
 				return
 			}
 			// Arrays can have no elements, then the body would say something which nobody has proved.
-			if values[0].root != .Element {
+			if values[0].root != .Element || values[0].index != each.depth {
 				report(p, .Error, values[0].pos, "`%s` isn't from `%s`, so this must be outside of `each`", path_text(values[0]),
-				       names.each.element_name)
+				       each.element_name)
 				return
 			}
 			for type in values[0].types[:len(values[0].steps)] {
-				if pointed_type(p, type) != "" && !names.each.owns_elements {
+				if pointed_type(p, type) != "" && !each.owns_elements {
 					report(p, .Error, values[0].pos, "`%s` can't be read here, memory of elements isn't owned", path_text(values[0]))
 					return
 				}
@@ -464,7 +475,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 
 	case .Arena:
-		if names.each != nil {
+		if each != nil {
 			report(p, .Error, assertion.pos, "`arena` can't be inside `each`")
 			return
 		}
@@ -516,18 +527,14 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				return
 			}
 		}
-		if names.each != nil {
+		if each != nil {
 			is_about_element := false
-			for value, i in values {
-				is_about_element ||= value.root == .Element
-				if owns_arena(predicate.body, i, always = false) {
-					report(p, .Error, assertion.pos, "predicate `%s` owns `arena`, so it can't be inside `each`", predicate.name)
-					return
-				}
+			for value in values {
+				is_about_element ||= value.root == .Element && value.index == each.depth
 			}
 			if !is_about_element {
 				report(p, .Error, assertion.pos, "no argument of `%s` is from `%s`, so this must be outside of `each`", predicate.name,
-				       names.each.element_name)
+				       each.element_name)
 				return
 			}
 		}
@@ -541,6 +548,20 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 		if names.predicate != nil && (allocator.root != .Param || len(allocator.steps) > 0) {
 			report(p, .Error, allocator.pos, "allocators in a predicate must be its parameters")
+			return
+		}
+	}
+	return true
+}
+
+// Reports predicates which own `arena` in the body of `each`.
+check_elements_without_arena :: proc(p: ^Program, body: ^Assertion) -> (ok: bool) {
+	for part in body.parts {
+		check_elements_without_arena(p, part) or_return
+	}
+	for _, i in body.values if body.kind == .Predicate else nil {
+		if owns_arena(body.predicate.body, i, always = false) {
+			report(p, .Error, body.pos, "predicate `%s` owns `arena`, so it can't be inside `each`", body.predicate.name)
 			return
 		}
 	}
@@ -579,23 +600,48 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 		return
 	}
 
+	check_each :: proc(p: ^Program, assertion: ^Assertion) -> (ok: bool) {
+		if assertion.kind == .Each {
+			return check_elements_without_arena(p, assertion.parts[0])
+		}
+		ok = true
+		for part in assertion.parts {
+			ok &= check_each(p, part)
+		}
+		return
+	}
+	for predicate in predicates {
+		ok &= check_each(p, predicate.body)
+	}
+
 	// A predicate which always needs itself would describe endless memory.
-	can_end :: proc(finite: []^Predicate, assertion: ^Assertion) -> bool {
+	can_end :: proc(p: ^Program, finite: []^Predicate, assertion: ^Assertion) -> bool {
 		#partial switch assertion.kind {
 		case .And:
 			for part in assertion.parts {
-				can_end(finite, part) or_return
+				can_end(p, finite, part) or_return
 			}
+		case .Each:
+			low, high := 0, 0 // elements which the array surely has
+			if assertion.low != nil {
+				low = assertion.low.index if assertion.low.root == .Number else max(int)
+			}
+			if assertion.high != nil {
+				high = assertion.high.index if assertion.high.root == .Number else 0
+			} else if definition, kind := resolve_type(p, assertion.values[0].types[len(assertion.values[0].steps)]); kind == .Array {
+				high = int(array_length(definition))
+			}
+			return low >= high || can_end(p, finite, assertion.parts[0])
 		case .Predicate:
 			return slice.contains(finite, assertion.predicate)
 		}
-		return true // `or` can end with its comparison
+		return true // `or` can end with its comparison, other arrays can be empty
 	}
 	finite: [dynamic]^Predicate
 	for count := -1; count < len(finite); {
 		count = len(finite)
 		for predicate in predicates {
-			if !slice.contains(finite[:], predicate) && can_end(finite[:], predicate.body) {
+			if !slice.contains(finite[:], predicate) && can_end(p, finite[:], predicate.body) {
 				append(&finite, predicate)
 			}
 		}

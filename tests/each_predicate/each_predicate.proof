@@ -1,2 +1,0 @@
-predicate table(t: ^Table, a: Allocator):
-    t == nil or (owns t and each x in t.names: x in a) // ERROR: `each` can't be used in predicates yet

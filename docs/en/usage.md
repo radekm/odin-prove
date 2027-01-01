@@ -293,6 +293,8 @@ the list with nodes in local variables too.
 - Borrowing from a slice literal, such as `find_name({"a", "b"})` with `ensures live return`.
 - Passing an owned slice or array as a live parameter or making it `in a`, when nothing is known about its
   [elements](proofs.md#pointers-in-elements) and they can contain pointers.
+- Allocators whose state is in memory of a [`#no_alias`](proofs.md#parameters-with-no_alias) parameter, such as
+  `f(&arena, virtual.arena_allocator(&arena))`. The verifier doesn't know about the state.
 - Allocators which aren't parameters of the procedure or from its `context`, when their `arena` isn't owned either.
 - Other fields of `context` and assigning the whole `context`.
 - Contracts which can hold only after more than 16 predicates are unfolded, see

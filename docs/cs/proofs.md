@@ -341,6 +341,7 @@ V takovém případě se proto nesmí použít `-disable-assert`.
 - Výsledky jde použít v `ensures` a v invariantech, viz [jména](#jména).
 - Ukazatele, řetězce a řezy v parametrech, které nejsou v `owns`, `in` ani v predikátu v `requires` nebo `borrows`, musí
   být živé po celé volání, viz [níže](#živé-parametry).
+- K paměti parametru s `#no_alias` nesmí z argumentů vést jiná cesta, viz [níže](#parametry-s-no_alias).
 - Vnořené procedury se píšou jako `outer.inner`.
 - Tělo `trusted proc` se neověřuje a procedura se vypíše jako nedokázaná.
 - `main` a procedury s `@(init)`, `@(fini)` nebo `@(test)` nesmí mít `requires` ani `borrows`.
@@ -676,6 +677,88 @@ vlastnictví `a`.
   v kontraktu `n.next == old(n.next)`.
 - Za `old(x)` nesmí být pole: `old(list.first.next)` je hodnota před voláním, současnou hodnotu pole původního uzlu zatím napsat
   nejde. V `old` nesmí být ani alokátory.
+
+### Parametry s `#no_alias`
+
+```
+set :: proc(#no_alias a: ^int, b: ^int) -> int {
+	a^ = 1
+	b^ = 2
+	return a^
+}
+
+use_set :: proc() {
+	x, y: int
+	set(&x, &y)
+	set(&x, &x) // chyba
+}
+
+push :: proc(#no_alias n: ^Node, list: ^List) {
+	n.next = list.first
+	list.first = n
+}
+
+push_twice :: proc() {
+	list: List
+	n: Node
+	push(&n, &list)
+	push(&n, &list) // chyba, k `n` vede i `list.first`
+}
+```
+
+```
+proc set:
+
+proc use_set:
+
+proc push:
+    borrows owns n and owns list
+    ensures list.first == n and n.next == old(list.first)
+
+proc push_twice:
+```
+
+`#no_alias a` slibuje překladači, že se během volání nikdo nedostane do paměti `a` jinak než přes `a`. Když slib neplatí, program
+může s optimalizacemi počítat špatně: `set(&x, &x)` by s `-o:speed` vrátilo 1, viz [zvláštnosti Odinu](odin.md#no_alias).
+
+V důkazu se nic nepíše, slib je v kódu. Ověřovač ho kontroluje u každého volání, pro každý takový parametr zvlášť:
+
+1. Když je argument `nil` nebo prázdný, není co kontrolovat. Prázdné dynamické pole může mít kapacitu, takže u něj to platí jen pro
+   `nil`.
+2. Jinak musí volající jeho paměť vlastnit. Je to jen to, na co ukazuje samotný parametr: u `^Node` jeden uzel, u `[]int` prvky řezu
+   a u `^[]int` nebo `^[dynamic]int` jen hlavička, ne prvky.
+3. Všechno ostatní, kam se dá z argumentů dojít, musí být živé i bez této paměti. Patří sem i ukazatele uvnitř ní, takže
+   `n.next` nesmí vést zpátky na `n`.
+
+Volaná procedura o tom nic neví a její kontrakt může být jakýkoliv. Kontroluje se to u volajícího, protože i vlastněná paměť může mít
+dvě jména: v `push_twice` má `n` jednoho vlastníka, ale po prvním volání na něj ukazuje i `list.first`.
+
+Ukazatel, o kterém se neví, kam vede, je také chyba. Kontrakt volajícího to musí říct:
+
+```
+count :: proc(#no_alias list: ^List) {
+	list.count += 1
+}
+
+update :: proc(list: ^List) {
+	count(list)
+}
+```
+
+```
+proc count:
+
+proc update:
+    borrows owns list
+    requires live list.first
+```
+
+Bez `live list.first` by `count(list)` byla chyba, `list.first` by mohlo vést zpátky do `list`.
+
+- Živý parametr ani paměť, která je `in a`, jako `#no_alias` argument předat nejdou. Živý parametr může být i adresa globální
+  proměnné, kterou volaná procedura používá jménem. Nejde předat ani řetězcový literál.
+- Odmítne se i volání, při kterém by se druhá cesta nepoužila nebo by se přes ni jen četlo. Z kontraktu se to nepozná.
+- [Vestavěné procedury](#dynamická-pole) jako `append` mají vlastní pravidla.
 
 ### Rozporné předpoklady
 

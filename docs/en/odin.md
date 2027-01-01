@@ -110,6 +110,31 @@ for x, i in xs { // 2, 4 remain from 1, 2, 3, 4
 - When the index calls a procedure which changes the slice, `xs[f(&xs)]` uses the old pointer but the new length, so it can read
   behind the end. `xs[f(&xs):]` uses the new slice.
 
+## `#no_alias`
+
+`#no_alias` on a parameter promises that nothing else leads to its memory during the call. The compiler turns it into `noalias` for
+LLVM and reports no violations. The overview of the language on odin-lang.org doesn't mention it, the following was tried and can
+change:
+
+```
+set :: proc(#no_alias a: ^int, b: ^int) -> int {
+	a^ = 1
+	b^ = 2
+	return a^ // for `set(&x, &x)` it's 1 with `-o:size` and `-o:speed`, otherwise 2
+}
+```
+
+- `#no_alias` on one of both parameters is enough. In `#no_alias a, b: ^int` it applies to both.
+- For a slice, a string and a dynamic array passed by value it's about the elements. For `^T` it's only about `T` itself, so in
+  `#no_alias xs: ^[dynamic]int` it's only about the header of the array. It doesn't say where pointers inside lead.
+- A pointer read from that memory is another way: when `n.next == n`, nothing can be stored to `n` through `n.next`. A pointer which
+  the procedure derives from the parameter, or stores somewhere by itself, is fine.
+- Another procedure called during the call can break the promise too, even when it has no `#no_alias`.
+- It isn't a part of the type of the procedure. `set` can be stored to a variable of type `proc(a: ^int, b: ^int) -> int` and the
+  promise holds even when it's called through the variable.
+
+What it means for proofs is described in [Parameters with `#no_alias`](proofs.md#parameters-with-no_alias).
+
 ## Order of evaluation
 
 - An assignment first evaluates addresses on the left, then values on the right, and stores them at the end. So

@@ -284,6 +284,8 @@ proměnných.
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.
 - Předání vlastněného řezu nebo pole, o jehož [prvcích](proofs.md#ukazatele-v-prvcích) se nic neví a mohou obsahovat ukazatele, jako
   živého parametru a jeho převod na `in a`.
+- Alokátor, jehož stav leží v paměti [`#no_alias`](proofs.md#parametry-s-no_alias) parametru, například
+  `f(&arena, virtual.arena_allocator(&arena))`. Ověřovač o tom stavu neví.
 - Alokátor, který není parametrem procedury ani z jejího `context` a jehož `arena` procedura nevlastní.
 - Ostatní pole `context` a přiřazení do celého `context`.
 - Kontrakty, které mohou platit až po rozbalení více než 16 predikátů, viz

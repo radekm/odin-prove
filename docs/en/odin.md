@@ -81,7 +81,8 @@ What it means for proofs is described in [Loops](proofs.md#loops) and [Dynamic a
   array. `pop_safe` and `pop_front_safe` return `false`.
 - `append(&xs, ..xs[:])` works, `append` notices that it copies a part of the same array. But `assign_at(&xs, 1, ..xs[:])` and
   `inject_at(&text, 0, string(text[:]))` first free the old block and then read it. `inject_at(&xs, i, ..xs[:])` notices a part
-  of the same array, except when `i` is past the end and the part is beyond the length of an array which was shortened.
+  of the same array, except when `i` is past the end and the part is beyond the length of an array which was shortened. See
+  [#9029](https://github.com/odin-lang/Odin/issues/9029).
 - `inject_at(&xs, i, x)` with `i` past the end makes the array longer and fills the gap with zeros. The program ends when `i` is
   negative. `assign_at` makes the array longer too, but for a negative `i` it only returns `false`.
 - `ordered_remove(&xs, i)` moves the following elements, so `&xs[i]` then points to another element. In `for x, i in xs` it
@@ -93,6 +94,8 @@ for x, i in xs { // 2, 4 remain from 1, 2, 3, 4
 }
 ```
 
+- `append(&xs, x, y)` can store only some of the elements when the allocation fails but there is still some space. The first result
+  says how many.
 - `shrink(&xs)` usually moves the block and for an empty array it frees it, `xs == nil` is true then. `shrink(&xs, 2)` also cuts
   a longer array. In an arena which can't free a single block, `shrink` of an empty array returns an error and changes nothing.
 - `non_zero_resize` leaves in the new elements whatever was in the memory, including previous elements of the same array.

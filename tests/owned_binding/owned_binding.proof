@@ -1,0 +1,43 @@
+predicate used(n: ^Node, a: Allocator):
+    owns n from a
+
+predicate pool(n: ^Node, a: Allocator):
+    owns n from a and arena(a)
+
+proc f:
+    requires each n in array: owns n from a // ERROR: for fixed arrays only `in`, `via` and `live` about all elements are supported yet
+    requires each n in array[:1]: n in a // ERROR: for fixed arrays only `in`, `via` and `live` about all elements are supported yet
+    requires each row in rows: each x in row: owns x // ERROR: `each` inside another `each` isn't supported yet
+    requires each n in nodes: owns p // ERROR: `p` isn't from `n`, so this must be outside of `each`
+    requires each n in nodes: (owns n and live n.name) // ERROR: `via` and `live` can be only in a separate `each` about all elements
+    requires each n in nodes[:count]: live n // ERROR: `via` and `live` can be only in a separate `each` about all elements
+    requires each n in nodes: (owns n and arena(a)) // ERROR: `arena` can't be inside `each`
+    requires each n in nodes: pool(n, a) // ERROR: predicate `pool` owns `arena`, so it can't be inside `each`
+    requires each n in nodes: used(p, a) // ERROR: no argument of `used` is from `n`, so this must be outside of `each`
+    requires each n in nodes: used(n, n.allocator) // ERROR: an allocator can't be read from an element yet
+    requires each n in nodes: owns n from n.allocator // ERROR: `n` isn't a parameter
+    requires each n in nodes[:size]: owns n // ERROR: expected an integer with at most 64 bits, found type `f32`
+    requires each n in nodes[:big]: owns n // ERROR: expected an integer with at most 64 bits, found type `i128`
+    requires each n in nodes[:n]: owns n // ERROR: `n` isn't a parameter
+    requires each n in nodes[:len(count)]: owns n // ERROR: `len(count)` has no length, its type is `int`
+    requires each n in nodes[index(n):]: owns n // ERROR: `index` can be used only in invariants of a loop `for x in xs`
+    requires each n in nodes[:old(count)]: owns n // ERROR: `old` can be used only in `ensures` and invariants
+    requires each x in s[1:]: owns x // ERROR: expected a slice or an array, found type `string`
+    requires owns nodes and each n in nodes[:len(s)]: (n.is_used ==> owns n) // `n.is_used` can't be read yet, but types are right
+
+proc next:
+
+proc loops:
+    loop 1:
+        invariant each m in nodes[index(n):i]: owns m
+        invariant each m in nodes[index(i):]: owns m // ERROR: `index` can be used only in invariants of a loop `for x in xs` and only with its `x`
+        invariant each m in nodes[:n]: owns m // ERROR: `n` has a value only in the body of the loop
+    loop 2:
+        invariant each m in nodes[:index(m)]: owns m // ERROR: `index` can be used only in invariants of a loop `for x in xs` and only with its `x`
+    loop 3:
+        invariant each m in nodes[:i]: owns m
+        invariant each m in nodes[:index(i)]: owns m // ERROR: `index` can be used only in invariants of a loop `for x in xs` and only with its `x`
+    loop 4:
+        invariant each m in nodes[:i]: owns m // ERROR: `i` has a value only in the body of the loop
+    loop 5:
+        invariant each m in nodes[:x]: owns m // ERROR: `x` has a value only in the body of the loop

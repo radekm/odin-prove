@@ -1,0 +1,193 @@
+proc look:
+
+proc look_at_all:
+
+proc look_at_links:
+
+proc mark:
+
+proc find:
+    ensures return via nodes
+
+proc destroy:
+    requires owns nodes from a and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes from a and each m in nodes[index(n):]: owns m from a
+
+proc shuffle:
+    borrows owns nodes
+
+proc bad_twice:
+    requires owns nodes and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes[index(n):]: owns m from a
+
+proc bad_same_element:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc bad_neighbor:
+    requires owns nodes and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes[i:]: owns m from a
+
+proc bad_invariant:
+    requires owns nodes and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes: owns m from a
+
+proc bad_missing_index:
+    requires owns nodes and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes[i:]: owns m from a
+
+proc bad_return:
+    borrows owns nodes and each n in nodes: owns n from a
+
+proc bad_duplicate:
+    borrows owns nodes and each n in nodes: owns n from a
+
+proc bad_copy:
+    requires owns nodes from a and each n in nodes: owns n from a
+
+proc bad_found:
+    requires owns nodes from a and each n in nodes: owns n from a
+
+proc bad_shuffled:
+    requires owns nodes from a and each n in nodes: owns n from a
+
+proc bad_look:
+    requires owns nodes from a and each n in nodes: owns n from a
+
+proc bad_reset:
+    requires owns nodes from b and arena(a) and each n in nodes: owns n from a
+
+proc bad_reset_returned:
+    requires arena(a)
+    borrows owns nodes from b and each n in nodes: owns n from a
+
+proc bad_allocator:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc bad_bounds:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc first_ones:
+    requires owns nodes and each n in nodes[:count]: owns n from a
+
+proc bad_rest:
+    requires owns nodes and each n in nodes[:count]: owns n from a
+
+proc bad_ordered:
+    requires owns nodes and owns nodes^ and each n in nodes^: owns n from a
+    loop 1:
+        invariant owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc bad_removed:
+    borrows owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc bad_popped:
+    requires owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc bad_unordered:
+    requires owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc bad_injected:
+    requires owns nodes and owns nodes^ and each n in nodes^: owns n from a
+
+proc bad_appended:
+    borrows owns nodes and owns nodes^ and each m in nodes^: owns m from a
+    requires owns n from a
+
+proc bad_kept:
+    borrows owns nodes and owns nodes^ and each m in nodes^: owns m from a
+    borrows owns n from a
+
+proc bad_shrunk:
+    borrows owns nodes and owns nodes^ and each m in nodes^: owns m from a
+
+proc bad_part:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc bad_address:
+    borrows owns nodes and each n in nodes: owns n from a
+
+proc bad_memory_of_elements:
+    requires owns links and each x in links: owns x from a
+
+proc bad_flag:
+    requires owns entries and each e in entries: (e.is_used ==> owns e.node from a)
+
+proc bad_changed_flag:
+    borrows owns entries and each e in entries: (e.is_used ==> owns e.node from a)
+
+proc bad_unknown:
+    borrows owns nodes and each n in nodes: owns n from a
+
+proc bad_arena:
+    requires owns nodes from a and each n in nodes: owns n from a
+    ensures return in a
+
+proc bad_loop:
+    requires owns nodes and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes
+
+proc bad_overflow:
+    requires owns nodes and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes[i:]: owns m from a
+
+proc bad_string:
+    requires owns names and each x in names: owns x from a
+
+predicate common(n: ^Node, p: ^Node, a: Allocator, b: Allocator):
+    owns p from a and n in b
+
+proc rest:
+    requires owns nodes and each n in nodes[start:]: owns n from a
+
+proc bad_overlap:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc bad_start:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc bad_other_allocator:
+    requires owns nodes from b and each n in nodes: owns n from a
+
+proc needs_twice:
+    requires owns nodes and each n in nodes: owns n from a and each n in nodes: owns n from a
+
+proc bad_needed_twice:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc needs_common:
+    requires owns nodes and each n in nodes: common(n, p, a, b)
+
+proc bad_common:
+    requires owns nodes and owns p from a and each n in nodes[0:]: n in b
+
+proc bad_after_shortening:
+    requires owns nodes and owns nodes^ and each m in nodes^: owns m from a
+    requires owns n from a
+
+proc bad_after_clear:
+    requires owns nodes and owns nodes^ and each m in nodes^: owns m from a
+    requires owns n from a
+
+proc bad_after_resize:
+    requires owns nodes and owns nodes^ and each m in nodes^: owns m from a
+    requires owns n from a
+
+proc bad_unnamed_reset:
+    requires owns nodes from b and arena(a) and each n in nodes: owns n
+
+proc first_entry:
+    borrows owns entries and each e in entries: (e.node in a and (e.is_used ==> e.node == nil))
+    ensures return via entries
+
+proc bad_returned_flag:
+    borrows owns entries and each e in entries: (e.node in a and (e.is_used ==> e.node == nil))
+
+proc bad_unknown_elements:
+    requires owns nodes and each n in nodes: owns n from a

@@ -77,7 +77,8 @@ Co z toho plyne pro důkazy, je v částech [Cykly](proofs.md#cykly) a [Dynamick
   a `pop_front_safe` vrátí `false`.
 - `append(&xs, ..xs[:])` funguje, `append` pozná, že kopíruje část téhož pole. `assign_at(&xs, 1, ..xs[:])`
   a `inject_at(&text, 0, string(text[:]))` ale nejdřív uvolní starý blok a pak z něj čtou. `inject_at(&xs, i, ..xs[:])` část
-  téhož pole pozná, kromě `i` za koncem a části, která po zkrácení pole leží za jeho délkou.
+  téhož pole pozná, kromě `i` za koncem a části, která po zkrácení pole leží za jeho délkou. Viz
+  [#9029](https://github.com/odin-lang/Odin/issues/9029).
 - `inject_at(&xs, i, x)` s `i` za koncem pole zvětší a mezeru vyplní nulami. Pro záporné `i` program skončí. `assign_at` pole
   také zvětší, ale pro záporné `i` jen vrátí `false`.
 - `ordered_remove(&xs, i)` posune další prvky, takže `&xs[i]` pak ukazuje na jiný prvek. V `for x, i in xs` se tím prvek po
@@ -89,6 +90,8 @@ for x, i in xs { // z 1, 2, 3, 4 zůstane 2, 4
 }
 ```
 
+- `append(&xs, x, y)` může při nepovedené alokaci uložit jen některé prvky, když na ně ještě zbývá místo. Kolik jich je, říká
+  první výsledek.
 - `shrink(&xs)` obvykle blok přesune a u prázdného pole ho uvolní, `xs == nil` pak platí. `shrink(&xs, 2)` zkrátí i delší
   pole. V aréně, která neumí uvolnit jeden blok, vrátí `shrink` prázdného pole chybu a nic se nezmění.
 - `non_zero_resize` nechá v nových prvcích, co v paměti zbylo, i po předchozích prvcích téhož pole.

@@ -23,6 +23,8 @@ Term_Kind :: enum {
 	And,
 	Equal,
 	Less,
+	Add, // the second argument is a constant, unless both are unknown
+	Subtract,
 	Field, // the address of a field, `value` is the index of the field and the argument is a pointer to the structure
 }
 
@@ -206,6 +208,58 @@ make_less :: proc(s: ^Solver, a, b: Term) -> Term {
 	return add_term(s, {kind = .Less, sort = .Bool, args = {a, b}})
 }
 
+// Only for results which surely don't overflow in the program, for example an index in bounds plus one.
+make_add :: proc(s: ^Solver, a, b: Term) -> Term {
+	split :: proc(s: ^Solver, term: Term) -> (base: Term, constant: i128) {
+		info := s.terms[term]
+		#partial switch info.kind {
+		case .Constant:
+			return make_integer(s, 0), info.value
+		case .Add:
+			if second := s.terms[info.args[1]]; second.kind == .Constant {
+				return info.args[0], second.value
+			}
+		}
+		return term, 0
+	}
+	a_base, a_constant := split(s, a)
+	b_base, b_constant := split(s, b)
+	constant := make_integer(s, a_constant + b_constant)
+	base := b_base
+	if zero := make_integer(s, 0); b_base == zero {
+		base = a_base
+	} else if a_base != zero {
+		base = add_term(s, {kind = .Add, sort = .Int, args = {min(a_base, b_base), max(a_base, b_base)}})
+	}
+	switch {
+	case s.terms[base].kind == .Constant:
+		return constant
+	case a_constant + b_constant == 0:
+		return base
+	}
+	return add_term(s, {kind = .Add, sort = .Int, args = {base, constant}})
+}
+
+// Likewise.
+make_subtract :: proc(s: ^Solver, a, b: Term) -> Term {
+	if info := s.terms[b]; info.kind == .Constant {
+		return make_add(s, a, make_integer(s, -info.value))
+	}
+	// `(x + 1) - x` is a constant.
+	a_base, b_base := a, b
+	constants: [2]i128
+	for base, i in ([]^Term{&a_base, &b_base}) {
+		if info := s.terms[base^]; info.kind == .Add && s.terms[info.args[1]].kind == .Constant {
+			base^, constants[i] = info.args[0], s.terms[info.args[1]].value
+		}
+	}
+	difference := make_integer(s, 0)
+	if a_base != b_base {
+		difference = add_term(s, {kind = .Subtract, sort = .Int, args = {a_base, b_base}})
+	}
+	return make_add(s, difference, make_integer(s, constants[0] - constants[1]))
+}
+
 // The solver knows only that it's the same when the pointer and the index are the same. The first field really has the same
 // address as the structure, so nothing may be assumed about equality of pointers with different types. The program can't
 // compare them.
@@ -268,6 +322,10 @@ prove :: proc(s: ^Solver, assumptions: []Term, goal: Term) -> Answer {
 			fmt.sbprintf(&s.query, "(= t%d t%d)", a, b)
 		case .Less:
 			fmt.sbprintf(&s.query, "(< t%d t%d)", a, b)
+		case .Add:
+			fmt.sbprintf(&s.query, "(+ t%d t%d)", a, b)
+		case .Subtract:
+			fmt.sbprintf(&s.query, "(- t%d t%d)", a, b)
 		case .Field:
 			fmt.sbprintf(&s.query, "(field t%d %d)", a, info.value)
 		}

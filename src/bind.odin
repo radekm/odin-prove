@@ -124,6 +124,12 @@ Names :: struct {
 	predicate:   ^Predicate, // the one whose body it is, or nil
 	is_guarded:  bool, // memory owned by `predicate` precedes
 	each:        ^Assertion, // the one whose body it is, or nil
+
+	// Variables of the loop which can be used in its invariants, empty when there are none. `loop_index` means the next
+	// index or number, `loop_element` can be only in `index(x)`.
+	loop_index:      string,
+	loop_index_type: string,
+	loop_element:    string,
 }
 
 // Binds names in the assertion and checks types.
@@ -181,6 +187,14 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		case names.each != nil && path.name == names.each.element_name:
 			path.root, path.array = .Element, &names.each.values[0]
 			type = element_type(p, path.array.types[len(path.array.steps)])
+		case path.qualifier == .Index:
+			if path.name != names.loop_element || names.loop_element == "" {
+				report(p, .Error, path.pos, "`index` can be used only in invariants of a loop `for x in xs` and only with its `x`")
+				return
+			}
+			path.root, type = .Position, "int"
+		case path.name == names.loop_index && names.loop_index != "":
+			path.root, type = .Position, names.loop_index_type
 		case path.name == `""`:
 			path.root, type = .Empty_String, "untyped string"
 		case path.name == "nil":
@@ -264,7 +278,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 
 	for &value, i in assertion.values {
 		visible := names^
-		if i == 1 {
+		if i == 1 && (assertion.kind == .Owns || assertion.kind == .In || assertion.kind == .Live) {
 			visible.each = nil // all elements are in the same memory
 		}
 		if value.is_old {
@@ -334,12 +348,56 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			report(p, .Error, values[0].pos, "expected a slice or an array, found type `%s`", path_type(values[0]))
 			return
 		}
+		if names.each != nil {
+			report(p, .Error, assertion.pos, "`each` inside another `each` isn't supported yet")
+			return
+		}
+		body := assertion.parts[0]
+		assertion.owns_elements = assertion.low != nil || assertion.high != nil
+		for part in body.parts if body.kind == .And else assertion.parts {
+			assertion.owns_elements ||= part.kind != .Live && part.kind != .In
+		}
+		if assertion.owns_elements && path_kind(p, values[0]) == .Array {
+			report(p, .Error, assertion.pos, "for fixed arrays only `in`, `via` and `live` about all elements are supported yet")
+			return
+		}
+		for bound in ([]^Path{assertion.low, assertion.high}) {
+			if bound == nil {
+				continue
+			}
+			if bound.is_old && !names.has_results {
+				report(p, .Error, bound.pos, "`old` can be used only in `ensures` and invariants")
+				return
+			}
+			bind_path(p, names, bound) or_return
+			if bound.is_old && bound.root != .Param {
+				report(p, .Error, bound.pos, "`%s` didn't exist at the beginning of the procedure", bound.name)
+				return
+			}
+			definition, kind := resolve_type(p, path_type(bound^))
+			if bound.is_length {
+				if kind != .Slice && kind != .Dynamic && kind != .Array && kind != .String {
+					report(p, .Error, bound.pos, "`%s` has no length, its type is `%s`", path_text(bound^), path_type(bound^))
+					return
+				}
+				continue
+			}
+			_, _, is_integer := integer_range(p, path_type(bound^), word_bits = 64)
+			if kind != .Number || !is_integer || definition == "i128" || definition == "u128" {
+				report(p, .Error, bound.pos, "expected an integer with at most 64 bits, found type `%s`", path_type(bound^))
+				return
+			}
+		}
 		inner := names^
 		inner.each = assertion
-		bind_assertion(p, &inner, assertion.parts[0]) or_return
+		bind_assertion(p, &inner, body) or_return
 
 	case .Owns, .In, .Live:
 		if names.each != nil {
+			if assertion.kind == .Live && names.each.owns_elements {
+				report(p, .Error, assertion.pos, "`via` and `live` can be only in a separate `each` about all elements")
+				return
+			}
 			// Arrays can have no elements, then the body would say something which nobody has proved.
 			if values[0].root != .Element {
 				report(p, .Error, values[0].pos, "`%s` isn't from `%s`, so this must be outside of `each`", path_text(values[0]),
@@ -347,7 +405,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				return
 			}
 			for type in values[0].types[:len(values[0].steps)] {
-				if pointed_type(p, type) != "" {
+				if pointed_type(p, type) != "" && !names.each.owns_elements {
 					report(p, .Error, values[0].pos, "`%s` can't be read here, memory of elements isn't owned", path_text(values[0]))
 					return
 				}
@@ -406,6 +464,10 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 
 	case .Arena:
+		if names.each != nil {
+			report(p, .Error, assertion.pos, "`arena` can't be inside `each`")
+			return
+		}
 		if len(values) != 1 {
 			report(p, .Error, assertion.pos, "`arena` needs one argument, there are %d", len(values))
 			return
@@ -447,6 +509,25 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			}
 			if param_kind == .Allocator && names.predicate != nil && (value.root != .Param || len(value.steps) > 0) {
 				report(p, .Error, value.pos, "allocators in a predicate must be its parameters")
+				return
+			}
+			if param_kind == .Allocator && value.root == .Element {
+				report(p, .Error, value.pos, "an allocator can't be read from an element yet")
+				return
+			}
+		}
+		if names.each != nil {
+			is_about_element := false
+			for value, i in values {
+				is_about_element ||= value.root == .Element
+				if owns_arena(predicate.body, i, always = false) {
+					report(p, .Error, assertion.pos, "predicate `%s` owns `arena`, so it can't be inside `each`", predicate.name)
+					return
+				}
+			}
+			if !is_about_element {
+				report(p, .Error, assertion.pos, "no argument of `%s` is from `%s`, so this must be outside of `each`", predicate.name,
+				       names.each.element_name)
 				return
 			}
 		}
@@ -551,10 +632,14 @@ find_returned :: proc(p: ^Program, procedure: ^Procedure, assertion: ^Assertion)
 		return false
 	}
 	collect :: proc(p: ^Program, found: ^[dynamic]^Assertion, assertion: ^Assertion, x: Path) {
-		for part in assertion.parts {
+		for part in assertion.parts if !assertion.owns_elements else nil {
 			collect(p, found, part, x)
 		}
 		#partial switch assertion.kind {
+		case .Each:
+			if assertion.owns_elements && !slice.contains(found[:], assertion) && is_about(p, assertion, x) {
+				append(found, assertion)
+			}
 		case .Owns, .In, .Live, .Predicate:
 			if !slice.contains(found[:], assertion) && is_about(p, assertion, x) {
 				append(found, assertion)
@@ -1834,7 +1919,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 	}
 
 	// `iterated` are variables of a range loop.
-	bind_loop :: proc(b: ^Binder, stmt: ^ast.Stmt, iterated: []^ast.Expr) {
+	// `names` say what the variables of the loop mean in invariants.
+	bind_loop :: proc(b: ^Binder, stmt: ^ast.Stmt, iterated: []^ast.Expr, names := Names{}) {
 		for loop in b.procedure.loops {
 			if loop.stmt != stmt || loop.proof == nil {
 				continue
@@ -1849,14 +1935,9 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					append(&visible, Variable{name = ident.name, entity = -1})
 				}
 			}
-			names := Names {
-				proofs      = b.proofs,
-				params      = b.procedure.params,
-				results     = b.procedure.results,
-				has_results = true,
-				in_loop     = true,
-				locals      = visible[:],
-			}
+			names := names
+			names.proofs, names.params, names.results = b.proofs, b.procedure.params, b.procedure.results
+			names.has_results, names.in_loop, names.locals = true, true, visible[:]
 			for invariant in loop.proof.invariants {
 				if !bind_assertion(b.p, &names, invariant) || !check_live_sources(b.p, b.procedure, invariant, in_loop = true) {
 					b.procedure.failed = true
@@ -2031,8 +2112,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			return
 
 		case ^ast.Range_Stmt:
-			bind_loop(b, s, s.vals)
 			names := slice.clone(s.vals)
+			positions: Names
 			is_supported := s.init == nil && !s.reverse
 			is_reference := false
 			for &name, i in names {
@@ -2052,6 +2133,13 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					_, kind := resolve_type(b.p, type)
 					is_supported &&= !is_bound || kind == .Number || kind == .Enum
 				}
+				if len(names) > 0 && is_supported {
+					positions.loop_index = names[0].derived_expr.(^ast.Ident).name
+					index := find_entity(b.p, b.procedure.file, names[0].pos.offset, is_definition = true)
+					if index >= 0 && b.p.semantics.entities[index].type >= 0 {
+						positions.loop_index_type = b.p.semantics.types[b.p.semantics.entities[index].type]
+					}
+				}
 			} else {
 				type := bind_expr(b, s.expr)
 				is_bound = type != "" && check_array_operand(b, s.expr)
@@ -2066,6 +2154,12 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					array := array_type(b.p, type)
 					is_supported &&= !is_bound || kind == .Slice || kind == .Dynamic || array != ""
 					types = slice.clone([]string{element_type(b.p, array if array != "" else type)})
+					if len(names) > 0 && is_supported {
+						positions.loop_element = names[0].derived_expr.(^ast.Ident).name
+					}
+					if len(names) > 1 && is_supported {
+						positions.loop_index, positions.loop_index_type = names[1].derived_expr.(^ast.Ident).name, "int"
+					}
 				}
 				for variable_type in types {
 					if is_bound && is_supported && is_qualified(variable_type) {
@@ -2081,6 +2175,12 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 			}
 			b.in_header = false
+			for name in ([]^string{&positions.loop_index, &positions.loop_element}) {
+				if name^ == "_" || is_float(b.p, positions.loop_index_type) {
+					name^ = ""
+				}
+			}
+			bind_loop(b, s, s.vals, positions)
 			if !is_supported || is_bound && len(names) > max_name_count {
 				reject(b, s, "only `for` through numbers, slices, arrays and iterators is supported yet")
 			} else if is_bound {

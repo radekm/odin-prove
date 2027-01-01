@@ -152,8 +152,9 @@ Před každým příkazem je to, co se na tom místě ví:
 - `facts`: podmínky, které na této cestě platí.
 
 Pak následuje, co příkaz dělá: `+` přibylo, `-` ubylo (s důvodem), `unfold` nahradí predikát jeho tělem, `join` vrátí do
-struktury pole, které se vlastnilo zvlášť, `check` je kontrakt nebo invariant, který musí platit, `assume` ten, na který
-se spoléhá, a `prove` je otázka s odpovědí. `no` samo o sobě není chyba, ověřovač jen zkusí něco jiného.
+struktury pole, které se vlastnilo zvlášť, `elements` je pole, o jehož prvcích začalo něco platit, `check` je kontrakt
+nebo invariant, který musí platit, `assume` ten, na který se spoléhá, a `prove` je otázka s odpovědí. `no` samo o sobě
+není chyba, ověřovač jen zkusí něco jiného.
 
 Tělo se ověřuje po jednotlivých cestách. `split` znamená, že jsou možné obě odpovědi: cesta pokračuje s tou vypsanou a
 některá pozdější s opačnou. Co mají cesty společné, se vypíše jen jednou.
@@ -272,7 +273,8 @@ proměnných.
 - Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.
 - Složky polí jako `v.x` nebo `v.xy` a porovnání polí, která obsahují ukazatele nebo řetězce.
 - Adresy proměnných a polí struktur a prvky řezů a polí, které mohou mít nulovou velikost.
-- Vlastnictví jednotlivých prvků: ukazatel na vlastněný blok přečtený z pole nejde použít ani uvolnit.
+- Některá použití [vlastněných prvků](proofs.md#vlastněné-prvky): v polích pevné délky a predikátech, jejich převod na `in a`
+  a samostatné vlastnictví jednoho prvku nebo části pole.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
 - Pole za `old(...)` a alokátory v něm, viz [důkazy](proofs.md#hodnoty-před-voláním).

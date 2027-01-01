@@ -760,6 +760,58 @@ Bez `live list.first` by `count(list)` byla chyba, `list.first` by mohlo vést z
 - Odmítne se i volání, při kterém by se druhá cesta nepoužila nebo by se přes ni jen četlo. Z kontraktu se to nepozná.
 - [Vestavěné procedury](#dynamická-pole) jako `append` mají vlastní pravidla.
 
+### Generické procedury
+
+```
+store :: proc(x: $T, a: Allocator) -> ^T {
+	p := new(T, a)
+	if p != nil {
+		p^ = x
+	}
+	return p
+}
+
+release :: proc(x: $T, a: Allocator) {
+	when size_of(T) == size_of(rawptr) {
+		free(x, a)
+	} else {
+		delete(x, a)
+	}
+}
+
+use :: proc(name: string, a: Allocator) {
+	number := store(1, a)
+	text := store(name, a)
+	_, _ = number, text
+	release(make([]int, 3), context.allocator)
+	release(new(int), context.allocator) // chyba, `new` mohlo vrátit `nil`
+}
+```
+
+```
+proc store:
+    requires x in a
+    ensures return in a
+
+proc release:
+    requires owns x from a
+
+proc use:
+    requires name in a
+```
+
+Kontrakt se píše jen jednou, ale tělo se ověří zvlášť pro každé použití s jinými typy. `store` se tedy ověří pro `T = int` a pro
+`T = string`, `release` pro `T = []int` a pro `T = ^int`. Z `when` se použije jen větev zvolená pro tyto typy. V chybách je
+napsané, pro které typy důkaz selhal, například `with T = ^int: ...`. Když selže na stejném místě pro víc typů, vypíše se to jednou.
+
+- `owns x` znamená totéž, jako kdyby byl typ napsaný přímo. `release` tedy může dostat `nil` řez, ale ne `nil` ukazatel.
+- `x in a`, `x via y` a `live x` platí vždy, když typ `x` neobsahuje ukazatele. Jinak by `store(1, a)` nešlo zavolat. Mimo
+  generické procedury je takové tvrzení chyba, protože nic neříká.
+- `owns x` pro číslo nebo strukturu se odmítne.
+- `$N` jde v kontraktu použít jako každý jiný parametr, `$T: typeid` ne.
+- Procedura, kterou v balíčku nikdo nevolá, se neověří. Souhrn ji vypíše jako `generic and never called`.
+- Smyčky se číslují podle zdrojového kódu, i když jsou ve větvi `when`, která se nepoužije.
+
 ### Rozporné předpoklady
 
 Z rozporu plyne cokoliv. S `requires p == nil and p != nil` by prošla i procedura, která uvolní `p` dvakrát, protože ji

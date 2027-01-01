@@ -115,6 +115,10 @@ na kterých výsledek stojí:
   predikátu špatné jméno nebo typ, jsou to všechny.
 - `trusted`: všechny `trusted proc` balíčku a volané knihovní procedury.
 
+Na konci jsou pod `generic and never called, so not verified` [generické procedury](proofs.md#generické-procedury), které v balíčku
+nikdo nevolá. O jejich tělech a kontraktech se neví nic. Ostatní generické procedury se počítají jednou a dokázané jsou, jen když
+jsou dokázané pro všechna použití.
+
 Návratové kódy jsou 0 (vše je dokázané), 1 (chyby), 2 (bez chyb, ale výsledek stojí na něčem nedokázaném)
 a 3 (kontrola nešla spustit).
 
@@ -195,10 +199,10 @@ procedur a věří se jen kontraktům volaných knihovních procedur. Některé 
 - `join` potřebuje `arena(context.temp_allocator)`, viz [stráže](proofs.md#stráže-dočasného-alokátoru).
 
 V [`examples/intrusive_list`](../../examples/intrusive_list) je nezměněný balíček `core:container/intrusive/list`, obousměrný
-seznam, jehož uzly jsou pole jiných struktur. Dokázaných je 15 z jeho 22 procedur a zbylých 7 je `trusted`:
+seznam, jehož uzly jsou pole jiných struktur. Dokázaných je 15 z jeho 22 procedur:
 
-- `iterator_*` a `iterate_*` jsou generické,
-- `remove_by_proc` a `remove_by_proc_contextless` volají ukazatel na proceduru. Ta nesmí uzel uvolnit, protože ho seznam po volání
+- `iterator_*` a `iterate_*` jsou generické a v balíčku je nikdo nevolá,
+- `trusted` jsou `remove_by_proc` a `remove_by_proc_contextless`, protože volají ukazatel na proceduru. Ta nesmí uzel uvolnit, protože ho seznam po volání
   čte.
 
 Kontrakty jsou dlouhé, 153 řádků na 280 řádků kódu. Vyjmenovávají uzly, se kterými každá procedura pracuje, a pomocí
@@ -210,10 +214,11 @@ proměnných.
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo
   přes čísla, řezy a pole: `for i in 0 ..< n`, `for x, i in xs`, `for &x in xs`
   (i s `#unroll`), nebo přes [výsledky volání](proofs.md#iterátory) `for x in next(&it)`, `break`, `continue`,
-  `fallthrough`, `return`, `defer`, bloky a volání. Deklarovat jde i konstanty, typy a vnořené procedury.
+  `fallthrough`, `return`, `defer`, bloky, `when`, `#assert` a volání. Z `when` se ověřuje jen větev, kterou zvolí překladač.
+  Deklarovat jde i konstanty, typy a vnořené procedury.
 - Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, `xs[i]`, `&xs[i]`,
   `xs[i:j]`, `len(xs)`, aritmetika, porovnání a volání. `xs` může být i ukazatel na pole, řez nebo řetězec. Literál řezu
-  smí být jen argumentem volání.
+  smí být jen argumentem volání, `f({1, 2})` nebo `f([]int{1, 2})`.
 - Literály struktur a polí pevné délky: `Node{value = 1}`, `Node{first, 1}`, `[2]int{1, 2}`. Typ jde vynechat tam, kde
   ho zná překladač: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Neuvedená pole struktury jsou nulová. Literál se
   nejdřív celý vyhodnotí a až potom uloží, takže `t = {x = t.y, y = t.x}` pole prohodí. `{}` je nulová hodnota všech
@@ -245,6 +250,8 @@ proměnných.
   `#caller_expression`, konstanty a oba alokátory z `context`. Argument s jinou výchozí hodnotou, například s globální
   proměnnou, ve které je ukazatel, se musí předat výslovně. U knihovních procedur se znají jen hodnoty zapsané přímo
   v deklaraci, ne konstanty.
+- [Generické procedury](proofs.md#generické-procedury) kontrolovaného balíčku, včetně `$S/[]$E`, `$N: int`, `$T: typeid`, `where` a
+  skupin procedur.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy,
   řetězce a dynamická pole, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku,
   a [procedury pro dynamická pole](proofs.md#dynamická-pole): `append`, `append_nothing`, `inject_at`, `assign_at`, `pop`,
@@ -268,6 +275,8 @@ proměnných.
   v literálu, který je neuvádí, se neví, že jsou nulová.
 - Zvětšení dynamického pole v globální proměnné.
 - Mapy, `[dynamic; N]T`, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
+- Generické struktury v parametrech a výsledcích, například `^List($T)` i `^List(int)`, generické procedury z jiných balíčků,
+  generická procedura jako hodnota a `size_of` jinde než v podmínce `when`.
 - Ostatní převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
 - Literály řezů mimo volání a literály s poli dostupnými přes `using`.
 - Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.

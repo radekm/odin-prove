@@ -117,6 +117,10 @@ by lists of procedures which the result relies on:
   predicate has a wrong name or type.
 - `trusted`: each `trusted proc` of the package and called library procedures.
 
+At the end, `generic and never called, so not verified` lists [generic procedures](proofs.md#generic-procedures) which nobody
+calls in the package. Nothing is known about their bodies and contracts. Other generic procedures are counted once and they are
+proved only when they are proved for all uses.
+
 Exit codes are 0 (everything is proved), 1 (errors), 2 (no errors, but the result relies on something unproved) and
 3 (the check could not run).
 
@@ -199,10 +203,10 @@ and only contracts of called library procedures are trusted. Some contracts say 
 - `join` needs `arena(context.temp_allocator)`, see [guards](proofs.md#guards-of-the-temporary-allocator).
 
 [`examples/intrusive_list`](../../examples/intrusive_list) is an unchanged copy of `core:container/intrusive/list`, a doubly linked
-list whose nodes are fields of other structures. 15 of its 22 procedures are proved and the other 7 are `trusted`:
+list whose nodes are fields of other structures. 15 of its 22 procedures are proved:
 
-- `iterator_*` and `iterate_*` are generic,
-- `remove_by_proc` and `remove_by_proc_contextless` call a pointer to a procedure. It mustn't free the node, because the list reads
+- `iterator_*` and `iterate_*` are generic and nobody calls them in the package,
+- `remove_by_proc` and `remove_by_proc_contextless` are `trusted`, because they call a pointer to a procedure. It mustn't free the node, because the list reads
   it after the call.
 
 The contracts are long, 153 lines for 280 lines of code. They list the nodes which each procedure uses and with
@@ -214,10 +218,10 @@ the list with nodes in local variables too.
 - Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition
   or through numbers, slices and arrays: `for i in 0 ..< n`, `for x, i in xs`, `for &x in xs` (also with
   `#unroll`), or through [results of calls](proofs.md#iterators) `for x in next(&it)`, `break`, `continue`, `fallthrough`,
-  `return`, `defer`, blocks and calls. Constants, types and nested procedures can be declared too.
+  `return`, `defer`, blocks, `when`, `#assert` and calls. Only the branch of `when` chosen by the compiler is verified. Constants, types and nested procedures can be declared too.
 - Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, `xs[i]`,
   `&xs[i]`, `xs[i:j]`, `len(xs)`, arithmetic, comparisons and calls. `xs` can also be a pointer to an array, a slice or a string.
-  A slice literal can be only an argument of a call.
+  A slice literal can be only an argument of a call, `f({1, 2})` or `f([]int{1, 2})`.
 - Literals of structures and fixed arrays: `Node{value = 1}`, `Node{first, 1}`, `[2]int{1, 2}`. The type can be left out
   where the compiler knows it: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Fields which aren't mentioned are zero.
   The whole literal is evaluated before it's stored, so `t = {x = t.y, y = t.x}` swaps the fields. `{}` is a zero value of
@@ -250,6 +254,8 @@ the list with nodes in local variables too.
   `#caller_expression`, constants and both allocators from `context`. An argument with another default value, for example a
   global variable with a pointer, must be passed explicitly. In library procedures only values written directly in the
   declaration are known, not constants.
+- [Generic procedures](proofs.md#generic-procedures) of the checked package, including `$S/[]$E`, `$N: int`, `$T: typeid`, `where`
+  and groups of procedures.
 - A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
   for slices, strings and dynamic arrays, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate
   statement in a block, and [procedures for dynamic arrays](proofs.md#dynamic-arrays): `append`, `append_nothing`, `inject_at`,
@@ -276,6 +282,8 @@ the list with nodes in local variables too.
   a declaration without a value or in a literal which doesn't mention them.
 - Growing a dynamic array in a global variable.
 - Maps, `[dynamic; N]T`, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
+- Generic structures in parameters and results, such as `^List($T)` and also `^List(int)`, generic procedures from other packages,
+  a generic procedure as a value, and `size_of` elsewhere than in the condition of `when`.
 - Other conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
 - Slice literals outside of calls and literals with fields found through `using`.
 - Fields of constants whose type is a structure: the constant can be used, but nothing is known about its pointers and

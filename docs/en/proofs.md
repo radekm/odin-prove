@@ -19,7 +19,8 @@ proc list_destroy:
   "I have the whole block, if there is any": `p` can be `nil` and it can be freed with `delete`. When it can't be `nil`, write
   `p != nil and owns p from a`.
 - `owns p`: the same from an unknown allocator, so `p` can't be freed. It can also be the address of a
-  [local variable](#addresses-of-variables) or of a [field](#addresses-of-fields).
+  [local variable](#addresses-of-variables), of a [field](#addresses-of-fields) or of an
+  [element](#lending-an-element-or-a-part), and a slice can be just a part of another one.
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there. The address of a global variable isn't
@@ -825,8 +826,9 @@ proc use:
 `make` returns `nil` or a whole owned slice. `delete` frees only a whole slice, it does nothing for `nil`. The same holds
 for strings, which are returned for example by `strings.clone`.
 
-- `xs[i]`, `&xs[i]` and `xs[i:j]` aren't owned separately. They are live as long as `xs` is: they can't be used after `xs` is
-  freed, and when `xs` is `in a` or a live parameter, so are they. They can't be freed or passed through `owns`.
+- `xs[i]`, `&xs[i]` and `xs[i:j]` are a part of `xs`. They are live as long as `xs` is: they can't be used after `xs` is
+  freed, and when `xs` is `in a` or a live parameter, so are they. They can't be freed, but they can be
+  [lent](#lending-an-element-or-a-part) to a procedure which needs `owns`.
 - When a part or an address of an element is stored to memory which is `in a`, the whole slice must be `in a`. If it's owned,
   it's moved there.
 - An empty part doesn't have to be `nil`: `delete(xs[:0], a)` would free the whole block. When a result should be passed to
@@ -1094,8 +1096,61 @@ proc make_nodes:
 To know which elements are left, the verifier needs exact indices. It knows them for `i + 1` and `i - 1`, including `i += 1`, when it's
 sure that the result doesn't overflow, for example after the comparison `i < len(nodes)`. Results of other arithmetic aren't known.
 
-It doesn't work yet to own a single element or a part separately, such as `push(&lists[i], x)` and `sort(nodes[:n])` where the
-callee needs `owns`.
+### Lending an element or a part
+
+```
+Table :: struct {
+	buckets: [64]List,
+}
+
+add :: proc(t: ^Table, value: int, a: Allocator) {
+	push(&t.buckets[uint(value) % len(t.buckets)], value, a)
+}
+
+sort :: proc(names: []string) {
+	if len(names) < 2 {
+		return
+	}
+	end := 0
+	for i in 1 ..< len(names) {
+		if names[i] < names[0] {
+			end += 1
+			names[i], names[end] = names[end], names[i]
+		}
+	}
+	names[0], names[end] = names[end], names[0]
+	sort(names[:end])
+	sort(names[end + 1:])
+}
+```
+
+```
+predicate table(t: ^Table, a: Allocator):
+    owns t from a and each list in t.buckets: nodes(list.first, a)
+
+proc add:
+    borrows table(t, a)
+
+proc sort:
+    borrows owns names and each x in names: live x
+    loop 1:
+        invariant owns names and each x in names: live x
+```
+
+`push` and the predicate `nodes` are from [addresses of variables](#addresses-of-variables). When the callee needs `owns list` or
+`owns names`, the element or the part is taken out of the array for the time of the call, like a
+[field of a structure](#addresses-of-fields). What `each` says about these elements is given away too. Messages and the trace write
+it as `owns names without [0:end]`. As soon as the ownership returns, the array is whole again.
+
+- Until it returns, only other elements can be used. It must be sure that they are different: `swap(&xs[i], &xs[j])`, where the
+  callee needs to own both, is accepted only when `i != j` is known, for example inside of `if i != j`. The same holds for parts,
+  `xs[:i]` and `xs[i:]` don't overlap.
+- If `push` had only `requires`, the element would stay missing. Then the array couldn't be freed or passed as a whole.
+- An element or a part can't be freed. `owns xs from a` therefore never holds for them, a procedure which should get them must have
+  `owns xs` without `from`. Such a slice can be empty even when it isn't `nil`.
+- After the call only what `ensures` or `borrows` say is known about elements of the part, nothing changes for the others.
+- It works also for `push(&x, 1, a)` in `for &x in xs`, for a field of an element `&xs[i].list` and for `xs[:]` of a dynamic or fixed
+  array. Elements of a slice which is `in a` or live can't be passed like this, because the procedure doesn't own them.
 
 ### `each` in predicates
 
@@ -1243,7 +1298,7 @@ proc use_buffer:
 An array `[4]T` is a part of the variable, the structure or the block in which it is, and what was written about elements
 and parts of slices holds for it too:
 
-- `xs[i]`, `&xs[i]` and `xs[:]` are live as long as that whole is. They can't be freed or passed through `owns`, not even
+- `xs[i]`, `&xs[i]` and `xs[:]` are live as long as that whole is. They can't be freed or passed through `owns … from`, not even
   when the pointer is known to be the same as the one from `new`.
 - `p[:]` with `p: ^[4]T` counts as an access to `p`, like the address of a field, so `p` can't be `nil`.
 - When a local array is sliced, its address is used, so it's [a variable in memory](#addresses-of-variables): the part
@@ -1388,7 +1443,7 @@ bad_append :: proc(a: Allocator) {
   old block before they read it, see [Odin edge cases](odin.md#dynamic-arrays). `append(&xs, ..xs[:])` is fine.
 - A literal `[dynamic]T{x, y}` is an array from `context.allocator` which contains `x` and `y`, or an empty one when the
   allocation fails.
-- `xs[:]` is only a part, as with slices: it can't be freed, it can't grow and it isn't owned separately.
+- `xs[:]` is only a part, as with slices: it can't be freed and it can't grow, but it can be [lent](#lending-an-element-or-a-part).
 - An array which is `in a` can be read, its elements can be replaced and it can be shortened, but it can't grow or use `shrink`. The
   verifier wouldn't find other pointers to the old block, and when `a` isn't an arena, `append` frees that block. An array for a structure
   in an arena must therefore be completed in a variable with `owns xs from a` and then stored to the structure, which turns it to

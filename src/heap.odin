@@ -229,6 +229,13 @@ Scope :: struct {
 	has_returned: bool, // `described` is needed
 	described:    [dynamic]Described_Memory,
 	returned:     [dynamic]Live_Argument, // values of `p` in `p via x` with `returned`, for the time after all `ensures`
+	given_ranges: [dynamic]Given_Range,
+}
+
+// Elements which the assertion gave to the caller, `array` is `id` of their memory.
+Given_Range :: struct {
+	array:       int,
+	using range: Element_Range,
 }
 
 // Memory which the assertion gave to the caller. There can be several of them for one assertion.
@@ -1069,6 +1076,7 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 						append(&ranges, range)
 					} else {
 						chunks[i].lost_ranges = range_reason
+						end_loans(v, chunk, range_reason)
 					}
 				}
 				chunks[i].ranges = ranges[:]
@@ -2176,6 +2184,7 @@ consume_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> 
 				append(&kept, range)
 			} else {
 				append(&kept, before, after)
+				append(&scope.given_ranges, Given_Range{owned.id, {at, end, range.holds}})
 			}
 			if !is_same && decide(v, make_less(s, at, end)) {
 				// It's enough to check it for any element, because nothing else is known about this one. No other memory may be

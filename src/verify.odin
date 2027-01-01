@@ -334,9 +334,23 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 
 	// The memory is whole again, but divided in the same way as `ensures` describe it.
 	for lost in v.lost[first_lost:] {
-		if lost.kind != .Shared {
-			append(&v.chunks, lost.chunk)
+		if lost.kind == .Shared {
+			continue
 		}
+		chunk := lost.chunk
+		ranges: [dynamic]Element_Range // the caller doesn't know about the others, so it could free memory of their elements
+		for range in chunk.ranges {
+			if range.holds.predicate == nil {
+				append(&ranges, range)
+			}
+		}
+		for given in scope.given_ranges {
+			if given.array == chunk.id {
+				append(&ranges, given.range)
+			}
+		}
+		chunk.ranges = ranges[:]
+		append(&v.chunks, chunk)
 	}
 	regions := make([]Term, len(scope.returned)) // all of them first, because looking for memory can unfold predicates
 	for returned, i in scope.returned {

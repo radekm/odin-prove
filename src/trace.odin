@@ -42,6 +42,9 @@ trace_chunk :: proc(v: ^Verifier, sign: string, chunk: Chunk, reason := "") {
 	v.names = name_terms(v)
 	text := describe_chunk(v, chunk)
 	v.names = nil
+	if text == "" { // known elements of a fixed array own nothing
+		return
+	}
 	trace(v, "%s %s%s%s", sign, text, ": " if reason != "" else "", reason)
 }
 
@@ -78,10 +81,14 @@ trace_state :: proc(v: ^Verifier) {
 	v.names = name_terms(v, &values)
 	defer v.names = nil
 	for chunk in v.chunks {
-		append(&owned, describe_chunk(v, chunk))
+		if text := describe_chunk(v, chunk); text != "" {
+			append(&owned, text)
+		}
 	}
 	for chunk in v.hidden {
-		append(&hidden, describe_chunk(v, chunk))
+		if text := describe_chunk(v, chunk); text != "" {
+			append(&hidden, text)
+		}
 	}
 	for chunk in v.shared {
 		if index := find_loan(v, chunk.allocator); index >= 0 {
@@ -217,6 +224,7 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 		}
 	}
 	named: map[Term]struct{} // pointers to blocks whose contents have names
+	named_arrays: map[int]struct{}
 	search: for {
 		for address in v.addresses {
 			if address.field < 0 {
@@ -247,6 +255,23 @@ name_terms :: proc(v: ^Verifier, values: ^[dynamic]string = nil) -> map[Term]Nam
 				add_names(v, &names, element.value, element_type(v.p, block.type), element_text, values if i < owned_count else nil)
 			}
 			add_names(v, &names, block.value, block.type, text, values if i < owned_count else nil)
+			continue search
+		}
+		for chunk in v.chunks {
+			if chunk.kind != .Elements || chunk.array in named_arrays {
+				continue
+			}
+			name := describe_array(v, chunk.array)
+			if name == "?" {
+				continue
+			}
+			named_arrays[chunk.array] = {}
+			for element in chunk.elements {
+				v.names = names
+				element_text := fmt.aprintf("%s[%s]", name, describe_number(v, element.index))
+				v.names = nil
+				add_names(v, &names, element.value, element_type(v.p, chunk.type), element_text, values)
+			}
 			continue search
 		}
 		break

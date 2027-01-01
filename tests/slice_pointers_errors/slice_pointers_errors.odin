@@ -113,11 +113,12 @@ clear_global :: proc() -> int {
 	return 0
 }
 
+// The address of `p[0]` is evaluated only once.
 changed_in_loop :: proc(rows, other: [][]int) -> int {
 	rows := rows
 	p := &rows
 	total := 0
-	for x in p[0] { // ERROR: `p[0]` may be changed in the loop
+	for x in p[0] {
 		total += x
 		p^ = other
 	}

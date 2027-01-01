@@ -172,12 +172,6 @@ bad_changed_field :: proc(names: ^Names, others: []string, a: Allocator) {
 	}
 }
 
-bad_changed_by_call :: proc(names: ^Names, others: []string) {
-	for name in names.list { // ERROR: `names.list` may be changed in the loop
-		look_at_names(others)
-	}
-}
-
 bad_changed_structure :: proc(others: []string) {
 	names: Names
 	names.list = others

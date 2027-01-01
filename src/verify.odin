@@ -2796,6 +2796,22 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		trace(v, "assume: invariant `%s` holds", assertion_text(invariant))
 		produce(v, &scope, invariant) or_return
 	}
+	// The compiler reads the pointer of the slice again before each iteration, but it remembers the length. Every iteration
+	// must therefore keep the slice.
+	keeps_slice := array.slice_source.expr != nil && finder.changes_memory
+	if keeps_slice {
+		v.unfoldings = 0
+		type := v.procedure.types[range.expr]
+		root := root_entity(v, range.expr)
+		if root in v.p.globals { // others can change it too
+			keeps_slice = false
+		} else {
+			value := read_place(v, array.slice_source, type) or_return
+			for field, i in value.fields {
+				assume(v, make_equal(v.solver, field.term, array.slice.fields[i].term))
+			}
+		}
+	}
 	is_entered := true
 	if cond != nil {
 		v.unfoldings = 0
@@ -2853,7 +2869,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		}
 		is_entered = decide(v, make_less(v.solver, position, array.length))
 		if is_entered {
-			next_element(v, range, array, position, finder.entities[:], finder.changes_memory) or_return
+			next_element(v, range, array, position, finder.entities[:], finder.changes_memory && !keeps_slice) or_return
 		}
 	}
 	if is_entered {
@@ -2862,6 +2878,18 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		if flow.kind == .Next || flow.kind == .Continue && is_own {
 			exec_stmt(v, post) or_return
 			v.pos = stmt.pos
+			if keeps_slice {
+				v.unfoldings = 0
+				value := read_place(v, array.slice_source, v.procedure.types[range.expr]) or_return
+				block, _ := access(v, array.slice_source) or_return
+				no_pointers_change := block.kind == .Shared && is_region(v, block.allocator) // they can't be stored there
+				if !no_pointers_change && !proves_same(v, value, array.slice) {
+					fail(v, range.expr.pos,
+					     "`%s` may be changed in the loop, which would then read the new slice up to the old length, iterate " +
+					     "over a copy", expr_text(v, range.expr))
+					return
+				}
+			}
 			if position != OPAQUE {
 				position = make_add(v.solver, position, make_integer(v.solver, 1))
 			}
@@ -2936,6 +2964,8 @@ Iterated_Array :: struct {
 	length:   Term,
 	element:  Place, // any of them, when the array is in memory or in a variable
 	source:   Place, // of a dynamic array, it's read again before each iteration, `expr` is nil when it can't change
+	slice:    Value, // likewise of a slice from `slice_source`, every iteration must keep it
+	slice_source: Place, // where the slice is in memory, its address is evaluated only once, `expr` is nil when it isn't there
 	value:    Value, // of other arrays, such as results of calls
 }
 
@@ -2948,6 +2978,10 @@ eval_iterated :: proc(v: ^Verifier, expr: ^ast.Expr) -> (array: Iterated_Array, 
 		if kind == .Dynamic && (is_in_memory(v, expr) || is_dynamic_variable(v, expr)) {
 			array.source = eval_place(v, expr) or_return
 			value = make_value(v, type) // it's read later
+		} else if kind == .Slice && is_in_memory(v, expr) {
+			array.slice_source = eval_place(v, expr) or_return
+			value = read_place(v, array.slice_source, type) or_return
+			array.slice = value
 		} else {
 			value = eval(v, expr) or_return
 		}

@@ -17,6 +17,8 @@ B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
+'iterkeep':('verify','				if !no_pointers_change && !proves_same(','				if false && !proves_same('),
+'iterregion':('verify','block.kind == .Shared && is_region(v, block.allocator) // they','block.kind == .Shared // they'),
 'storelive':('verify','			if !is_plain(v.p, type) {\n				is_loan','			if find_loan(v, block.allocator) < 0 {\n				return true\n			}\n			if !is_plain(v.p, type) {\n				is_loan'),
 'nocheck':('verify','			check_live(v, &visited, value, place.type, arg.pos, purpose) or_return','			_, _ = check_live, value'),
 'keeps':('heap','			search(p, visited, known, param, inner[:], field.type) or_return','			_ = search(p, visited, known, param, inner[:], field.type)'),

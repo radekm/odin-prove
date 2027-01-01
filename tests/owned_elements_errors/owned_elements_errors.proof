@@ -191,3 +191,20 @@ proc bad_returned_flag:
 
 proc bad_unknown_elements:
     requires owns nodes and each n in nodes: owns n from a
+
+proc bad_returned_without_elements:
+    requires owns nodes from b and each n in nodes: owns n from a
+    ensures owns nodes from b
+    ensures return via nodes
+
+proc bad_returned_other_part:
+    requires owns nodes from b and each n in nodes: owns n from a
+    ensures owns nodes from b and each n in nodes[:count]: owns n from a
+    ensures return via nodes
+
+proc same_nodes:
+    borrows owns nodes from b and each n in nodes: owns n from a
+    ensures return via nodes
+
+proc bad_returned_reset:
+    requires owns nodes from b and arena(a) and each n in nodes: owns n from a

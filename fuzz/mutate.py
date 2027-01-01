@@ -357,6 +357,8 @@ M={
 'ownedfacts':('heap','\tvalue = read_fields(v, block.value, {{-1, type, index}}, type, pos)\n\tranges, taken','\tvalue = block.value.fields[0] if len(block.value.fields) > 0 else make_value(v, type, is_zero = true)\n\tranges, taken'),
 'ownedargument':('heap','implies(v, chunk, want) && proves_same(v, chunk.args[0], want.args[0])','implies(v, chunk, want)'),
 'ownedweaker':('heap','\t\t\tif path.root == .Param && path.index > 0 && !proves_same(','\t\t\tif false && !proves_same('),
+'ownedreturned':('verify','\t\tchunk.ranges = ranges[:]\n','\t\t_ = ranges\n'),
+'ownedresetloan':('heap','\t\t\t\t\t\tend_loans(v, chunk, range_reason)\n',''),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv

@@ -360,3 +360,23 @@ bad_unknown_elements :: proc(nodes: []^Node, a: Allocator) {
 	shuffle(nodes)
 	look_at_all(nodes) // ERROR: isn't proved to be in live memory
 }
+
+bad_returned_without_elements :: proc(nodes: []^Node, a, b: Allocator) -> []^Node {
+	return nodes // ERROR: `nodes[_]` isn't proved to be in live memory
+}
+
+bad_returned_other_part :: proc(nodes: []^Node, count: int, a, b: Allocator) -> []^Node {
+	return nodes[count:] // ERROR: isn't proved to be in live memory
+}
+
+same_nodes :: proc(nodes: []^Node, a, b: Allocator) -> []^Node {
+	return nodes
+}
+
+bad_returned_reset :: proc(nodes: []^Node, a, b: Allocator) {
+	same := same_nodes(nodes, a, b)
+	free_all(a)
+	if len(same) > 0 {
+		look(same[0]) // ERROR: isn't proved to be in live memory
+	}
+}

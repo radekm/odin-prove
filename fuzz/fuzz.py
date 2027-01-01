@@ -123,7 +123,7 @@ if mode=='copies': HEAD+='''use_N :: proc(n: ^Node) { if n != nil { n.value += 1
 own_N :: proc(n: ^Node) { n.value += 1; n.next = nil }
 swap_B :: proc(p: ^[]u8, q: []u8) -> int { p^ = q; return 0 }
 '''
-if mode=='dynamic': HEAD+='Store :: struct { names: [dynamic]string, nodes: [dynamic]^Node, count: int }\n'
+if mode=='dynamic': HEAD='#+feature dynamic-literals\n'+HEAD+'Store :: struct { names: [dynamic]string, nodes: [dynamic]^Node, count: int }\n'
 if mode=='returned': HEAD+='''Box :: struct { first, other: ^Node, text: [dynamic]u8, name: string }
 use_N :: proc(n: ^Node) { if n != nil { n.value += 1; if m := n.next; m != nil { m.value += 1 } } }
 drop :: proc(n: ^Node, a: Allocator) { n := n; for n != nil { m := n.next; free(n, a); n = m } }
@@ -1577,6 +1577,7 @@ def gen_dynamic(i):
     def element(k): return {'1':'k','4':"'c'",'2':ch('"lit"',*(ss or ['"lit"'])),'3':ch('nil',*(ns or ['nil']))}[k]
     def grow(x,k,ind=1):  # `x` is a place like `xs` or `s.names`, or a pointer like `*xs`
         q=x[1:] if x[0]=='*' else f'&{x}'; v=f'{x[1:]}^' if x[0]=='*' else x; c=R.random(); e=element(k)
+        if R.random()<.45: return change_more(q,v,k,ind)
         if c<.45: L(ch(f'append({q}, {e})',f'append({q}, {e})',f'append({q}, {e}, {element(k)})',f'_, _ = append({q}, {e})'),ind)
         elif c<.55: L(f'append({q}, ..{v}[{ch("","1") if R.random()<.2 else ""}:])',ind)
         elif c<.6 and k=='4': L(f'append({q}, {ch(*(ss or [chr(34)*2]))})',ind)
@@ -1585,6 +1586,19 @@ def gen_dynamic(i):
         elif c<.84: L(f'resize({q}, {ch(0,1,4,20)})',ind)
         elif c<.92: L(f'if len({v}) > 0 {{ {ch("","_ = ")}pop({q}) }}',ind)
         else: L(f'clear({q})',ind)
+    def change_more(q,v,k,ind):  # `q` is a pointer to the array `v`
+        c=R.random(); e=element(k); n=ch('','_, _ = '); part=ch(f'{v}[:]',f'{v}[1:]',f'{v}[:0]') if k!='4' or R.random()<.5 else f'string({v}[:])'; spread='' if part.startswith('string(') else '..'
+        if c<.16: L(ch(f'inject_at({q}, {ch(0,0,1,6)}, {e})',f'{n}inject_at({q}, 0, {e}, {element(k)})',f'inject_at({q}, len({v}), {e})'),ind)
+        elif c<.28: L(ch(f'assign_at({q}, {ch(0,1,7,-1,"k")}, {e})',f'{n}assign_at({q}, {ch(0,3,-1)}, {e}, {element(k)})'),ind)
+        elif c<.33: L(f'if len({v}) > 1 {{ {ch("inject_at","assign_at")}({q}, {ch(0,1)}, {spread}{part}) }}',ind)
+        elif c<.38 and k=='4': L(f'{ch("inject_at","assign_at")}({q}, {ch(0,2)}, {ch(*(ss or [chr(34)*2]))})',ind)
+        elif c<.43: L(f'append_nothing({q})',ind)
+        elif c<.56: L(f'{n}shrink({q}{ch("","",", 0",", 1",", 9")})',ind)
+        elif c<.76: L(f'if len({v}) > {ch(0,0,1)} {{ {ch(f"ordered_remove({q}, 0)",f"unordered_remove({q}, 0)",f"ordered_remove({q}, len({v}) - 1)",f"remove_range({q}, 0, 1)",f"_ = pop_front({q})")} }}',ind)
+        elif c<.88: L(f'_, _ = {ch("pop_safe","pop_front_safe")}({q})',ind)
+        elif c<.92 and k in '14': L(f'non_zero_resize({q}, {ch(1,5)})',ind)
+        elif c<.95: L(f'non_zero_reserve({q}, {ch(1,20)})',ind)
+        else: L(f'non_zero_append({q}, {e})',ind)
     def use(x,k,ind=1):  # an element with the value `x`
         if k in '14': L(f'_ = {x}',ind)
         elif k=='2': L(f'_ = strings.clone({x}, b)',ind)
@@ -1653,6 +1667,10 @@ def gen_dynamic(i):
         elif k=='2': p.ret='X'; L('return xs[:]')
         else: p.ens=[]; L('for x in xs { _ = x }' if not is_pointer else 'for x in xs^ { _ = x }'); R.random()<.3 and L(ch('ys := xs; append(&ys, xs[0])' if not is_pointer else 'clear(xs)','if len(xs) > 0 { xs[0] = {} }'))
         return p
+    if R.random()<.12:  # `n` is freed twice when the condition holds, so it's accepted only when the verifier thinks that it can't
+        L(f'context.allocator = {ch("a","b")}'); L('n := new(Node, b)'); L('if n == nil { return }'); L(ch('xs: [dynamic]int','xs := make([dynamic]int, 3, a)','xs := [dynamic]int{1, 2}')); L('p: ^[dynamic]int'); L('_, _ = xs, p')
+        L(f'if len(xs) == {ch(0,2,3)} {{'); L(ch(f'shrink(&xs{ch("",", 0",", 1",", -1")})','remove_range(&xs, 0, 0)','_, _ = pop_safe(&xs)',f'inject_at(&xs, {ch(0,2,9)}, 1)',f'assign_at(&xs, {ch(0,2,9,-1)}, 1)','append_nothing(&xs)',f'assign_at(p, {ch(-1,"-k - 1")}, 1)','assign_at(p, 0, ..xs[:0])','inject_at(p, 0, 1)','shrink(p)'),2)
+        L(f'if {ch("xs == nil","p == nil","len(xs) == 0","len(xs) < 3","len(xs) > 2","cap(xs) < len(xs)")} {{ free(n, b) }}',2); L('}'); L('free(n, b)'); return p
     if R.random()<.35:  # the array surely moves, or it may get its memory from the arena which is reset
         x=ch('a','b'); y='b' if x=='a' else 'a'; L(f'context.allocator = {x}'); k=ch('1','2','3','4'); e={'1':'1','2':'"lit"','3':'nil','4':"'c'"}[k]
         if R.random()<.45:
@@ -1662,7 +1680,9 @@ def gen_dynamic(i):
             d=ch(f'&{v}[0]',f'{v}[:]',v,f'{v}[1:]'); L(f'd := {d}; _ = d')
             q=[q for q in pool('grow',k) if len(q.params)==1]
             if q and R.random()<.4: q=R.choice(q); p.calls.add(q.i); L(f'f{q.i}(&{v}, k, a, b)')
-            L(ch(f'reserve(&{v}, 40)',f'resize(&{v}, 40)',f'append(&{v}, {", ".join([e]*9)})',f'append(&{v}, ..{v}[:]); append(&{v}, ..{v}[:])'))
+            if R.random()<.3 and not (v=='xs' and k=='2'): L(ch(f'assign_at(&{v}, 1, ..{v}[:])',f'inject_at(&{v}, {ch(0,1,3)}, ..d[:])' if d[0]!='&' else f'assign_at(&{v}, 1, ..{v}[1:])')); L(f'if len({v}) > 1 {{ {v}[1] = {e} }}'); return p
+            L(ch(f'reserve(&{v}, 40)',f'resize(&{v}, 40)',f'append(&{v}, {", ".join([e]*9)})',f'append(&{v}, ..{v}[:]); append(&{v}, ..{v}[:])',f'inject_at(&{v}, 40, {e})',f'assign_at(&{v}, 40, {e})',f'inject_at(&{v}, 0, {", ".join([e]*9)})',f'append_nothing(&{v})',f'shrink(&{v}, 1)',f'reserve(&{v}, 9); shrink(&{v})'))
+            if d[0]!='&' and R.random()<.4: L(f'if len(d) > 0 {{ {ch("inject_at","assign_at")}(&{v}, {ch(0,1,9)}, ..d[:]) }}')
             L('d^ = {}' if d[0]=='&' else f'if len(d) > 0 {{ {ch("_ = d[0]","d[0] = {}")} }}'); return p
         p.arena[ch('a','b')]='borrows'; stores=pool('store'); q=[q for q in pool('grow',k) if len(q.params)==1 and q.alloc]; f=ch('context','context','call','call','loop')
         if stores and R.random()<.3: q=R.choice(stores); p.calls.add(q.i); v=ch('st0.names','st0.nodes'); k='2' if v=='st0.names' else '3'; L(f'st0: Store'); L(f'f{q.i}(&st0, "", nil, k, a, b)')
@@ -1685,7 +1705,8 @@ def gen_dynamic(i):
         c=R.random(); k=ch('1','2','2','3','3','4'); v=new('xs'); q=pool('make')
         if c<.4 and q:
             q=R.choice(q); p.calls.add(q.i); k=q.elem; args=[(ch(*ss) if ss else '""') if t=='S' else ch(*ns) if ns else 'nil' for _,t in q.params]; L(f'{v} := f{q.i}({", ".join(args+["k","a","b"])})'); x=q.alloc or '?'; x=current if x.startswith('context') else x
-        elif c<.55: L(f'{v}: {TY[k]}'); x=current
+        elif c<.5: L(f'{v}: {TY[k]}'); x=current
+        elif c<.6: x=current; e=element(k); L(ch(f'{v} := {TY[k]}{{{e}, {element(k)}}}',f'{v}: {TY[k]} = {{{e}}}',f'{v} := {TY[k]}{{2 = {e}}}'))
         elif c<.68: x=ch('a','b'); L(f'{v}: Store'); R.random()<.7 and L(f'{v} = {{names = make([dynamic]string, {x}), nodes = make([dynamic]^Node, {x})}}') or (x:=current); arrays.append([f'{v}.names','2',x,True]); arrays.append([f'{v}.nodes','3',x,True]); L(f'_ = {v}'); return
         else: x=ch('a','a','b'); L(f'{v} := make({TY[k]}, {ch("","1, ","2, ","0, 3, ")}{x})')
         L(f'_ = {v}'); arrays.append([v,k,x,True])

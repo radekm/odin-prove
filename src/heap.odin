@@ -52,6 +52,7 @@ Chunk :: struct {
 	type:      string, // of `value`, see `memory_type`
 	value:     Value,
 	split:     []int, // fields which were taken out, they are in their own blocks or lost
+	parts:     []Part, // likewise, elements and parts of an array or of a slice, they don't overlap
 
 	// only for `Elements` and blocks with `tracks_elements`, never changed in place
 	elements:    []Element, // known ones, the index of each is different
@@ -66,6 +67,14 @@ Chunk :: struct {
 	args:      []Value,
 
 	context_allocator: Term, // the current one when the predicate was created, see `contains_owns`
+}
+
+// Elements from `low` to `high` which were taken out of the array into the block with the pointer. Nothing is known about them in
+// the original block, `Elements` of a fixed array can still describe its copies.
+Part :: struct {
+	pointer:   Term,
+	type:      string, // of the block, for one element it's the type of the element
+	low, high: Term,
 }
 
 // An element with a known value. Ownership of its memory is in separate chunks.
@@ -96,6 +105,7 @@ Field_Address :: struct {
 	field:       int, // -1 for elements and parts
 	text:        string, // for them, how it was written
 	offset:      Term, // for them, the index of the element or of the start of the part, `OPAQUE` when it isn't known
+	length:      Term, // for them, 1 for an element
 }
 
 // The allocator of an owned block whose ownership was given away by `owns` without `from`. Whoever has it can't free the
@@ -1332,7 +1342,11 @@ check_shared :: proc(
 		}
 		index := find_block(v, pointer, memory_type(v.p, type))
 		if index < 0 {
-			if array_index, _, _ := find_owned_array(v, pointer, memory_type(v.p, type)); array_index >= 0 {
+			array_index, _, _ := find_owned_array(v, pointer, memory_type(v.p, type))
+			if array_index >= 0 {
+				array_index = join_fields(v, array_index)
+			}
+			if array_index >= 0 {
 				base, base_type := pointer_to_block(v, v.chunks[array_index])
 				what := "slice" if is_elements(v.chunks[array_index].type) else "array"
 				base_purpose := fmt.aprintf("`%s` needs the same for the whole %s", wanted, what)
@@ -1393,6 +1407,20 @@ check_shared :: proc(
 			return
 		}
 		if block.is_field { // the whole block must be moved, otherwise the rest of it could never be used as one again
+			for chunk, i in v.chunks {
+				for part in chunk.parts {
+					if is_same_type(v.p, part.type, block.type) && proves(v, make_equal(v.solver, part.pointer, pointer)) {
+						array_index := join_fields(v, i)
+						if array_index < 0 {
+							fail(v, pos, "%s, but `%s` isn't proved%s", purpose, wanted, explain_missing(v, .Block, chunk.pointer))
+							return
+						}
+						base, base_type := pointer_to_block(v, v.chunks[array_index])
+						base_purpose := fmt.aprintf("`%s` needs the same for the whole array", wanted)
+						return check_shared(v, base, base_type, allocator, pos, base_purpose)
+					}
+				}
+			}
 			for address in v.addresses {
 				if proves(v, make_equal(v.solver, address.pointer, pointer)) {
 					base_purpose := fmt.aprintf("`%s` needs the same for the whole structure", wanted)
@@ -1664,6 +1692,13 @@ check_live :: proc(
 			}
 			if array_index, fields, offset := find_owned_array(v, pointer, memory_type(v.p, type)); array_index >= 0 {
 				append(&visited.pointers, pointer)
+				end := add_offset(v, offset, value.fields[1].term) if len(value.fields) > 0 else OPAQUE
+				array_index = join_used_parts(v, array_index, fields, offset, end)
+				if array_index < 0 {
+					fail(v, pos, "%s, but `%s` isn't proved to be in live memory%s", purpose, describe_term(v, pointer),
+					     explain_missing(v, .Block, pointer))
+					return
+				}
 				add_owned_reach(v, visited, v.chunks[array_index])
 				outer := v.chunks[array_index].value // the first array on the way to the pointer
 				for field in fields {
@@ -1685,7 +1720,6 @@ check_live :: proc(
 						forget_borrowed_numbers(v, {chunks = {id}})
 					}
 					if contents.term == ARRAY && is_elements(memory_type(v.p, type)) {
-						end := add_offset(v, offset, value.fields[1].term)
 						return check_live_array(v, visited, contents, contents_type, offset, end, pos, purpose)
 					}
 					return check_live(v, visited, contents, contents_type, pos, purpose)
@@ -1697,7 +1731,6 @@ check_live :: proc(
 						values, _ = inner_values(element, fields[1:])
 						forget_borrowed_numbers(v, {chunks = {v.chunks[array_index].id}})
 					} else {
-						end := add_offset(v, offset, value.fields[1].term) if len(value.fields) > 0 else OPAQUE
 						if check_live_elements(v, visited, array_index, offset, end, pos, purpose) or_return {
 							return true
 						}
@@ -2099,7 +2132,7 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 			return
 		}
 	}
-	if len(block.split) > 0 {
+	if len(block.split) > 0 || len(block.parts) > 0 {
 		fail(v, v.pos, "`%s` can't be read, because not all of its memory is owned%s", path_text(path),
 		     explain_missing(v, .Block, block.pointer))
 		return
@@ -3053,6 +3086,16 @@ restore_allocator :: proc(v: ^Verifier, block: ^Chunk) {
 		}
 	}
 	if block.is_unnamed {
+		taken: for chunk in v.chunks {
+			for part in chunk.parts {
+				if is_same_type(v.p, part.type, block.type) && proves(v, make_equal(v.solver, part.pointer, block.pointer)) {
+					block.allocator, block.is_unnamed, block.is_field = chunk.allocator, chunk.is_unnamed, true
+					break taken
+				}
+			}
+		}
+	}
+	if block.is_unnamed && !block.is_field {
 		search: for address in v.addresses {
 			is_type := is_same_type(v.p, address.type, block.type)
 			if !is_type || !proves(v, make_equal(v.solver, address.pointer, block.pointer)) {
@@ -3066,7 +3109,7 @@ restore_allocator :: proc(v: ^Verifier, block: ^Chunk) {
 			}
 		}
 	}
-	if block.is_unnamed {
+	if block.is_unnamed && !block.is_field {
 		for origin, i in v.origins {
 			if proves(v, make_equal(v.solver, origin.pointer, block.pointer)) {
 				block.allocator, block.is_unnamed = origin.allocator, false
@@ -3160,7 +3203,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			}
 		} else if owns_nothing(v, scope, block, value, assertion) {
 			return true
-		} else {
+		} else if !block.is_unnamed { // otherwise it can be an empty part of something
 			assume(v, make_not(v.solver, is_empty(v, value)))
 		}
 		block.value = make_value(v, block.type)
@@ -3297,7 +3340,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		} else if owns_nothing(v, scope, wanted, value, assertion) {
 			return true
 		}
-		index := find_block(v, wanted.pointer, wanted.type)
+		index := find_block(v, wanted.pointer, wanted.type, can_take = true)
 		if index < 0 {
 			fail(v, v.pos, "%s, but `%s` isn't proved%s", scope.purpose, describe_chunk(v, wanted),
 			     explain_missing(v, .Block, wanted.pointer))
@@ -3489,8 +3532,11 @@ find_arena :: proc(v: ^Verifier, allocator: Term) -> int {
 
 // Returns an index to `chunks`, -1 when the block isn't owned. Unfolds predicates and takes the field out of its block when
 // the pointer is its address. Unless `can_split` is false, it splits the path when the pointer may be one of several known
-// ones. Unless `is_whole` is false, all fields of the result must be in it.
-find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true, is_whole := true) -> int {
+// ones. Unless `is_whole` is false, all fields and elements of the result must be in it. With `can_take` also elements and parts
+// of arrays can be taken out.
+find_block :: proc(
+	v: ^Verifier, pointer: Term, type: string, can_split := true, is_whole := true, can_take := false,
+) -> int {
 	search: for !v.stopped {
 		for chunk, i in v.chunks {
 			is_candidate := chunk.kind == .Block && is_same_type(v.p, chunk.type, type)
@@ -3517,11 +3563,14 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 			if !is_same_type(v.p, address.type, type) || !proves(v, make_equal(v.solver, address.pointer, pointer)) {
 				continue
 			}
-			if address.field < 0 { // arrays can't be split
+			if address.field < 0 {
+				if can_take && take_part(v, address, can_split) {
+					continue search
+				}
 				is_in_array = true
 				continue
 			}
-			index := find_block(v, address.base, address.struct_type, can_split, is_whole = false)
+			index := find_block(v, address.base, address.struct_type, can_split, is_whole = false, can_take = can_take)
 			if index < 0 || slice.contains(v.chunks[index].split, address.field) {
 				continue
 			}
@@ -3529,6 +3578,7 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 			block := v.chunks[index]
 			part := block
 			part.pointer, part.type, part.is_field, part.split = address.pointer, address.type, true, nil
+			part.parts = nil
 			part.value = {term = OPAQUE}
 			if address.field < len(block.value.fields) {
 				part.value = block.value.fields[address.field]
@@ -3576,8 +3626,8 @@ find_block :: proc(v: ^Verifier, pointer: Term, type: string, can_split := true,
 }
 
 // Returns an index to `chunks` of owned memory with elements when the pointer is known to be inside of it or at its start,
-// otherwise -1. `fields` lead from there to the pointer. When the pointer is to a part, `offset` is where the part starts.
-// Unfolds predicates.
+// otherwise -1. Some of its elements can be taken out, see `join_used_parts`. `fields` lead from there to the pointer. When the
+// pointer is to a part, `offset` is where the part starts. Unfolds predicates.
 find_owned_array :: proc(
 	v: ^Verifier, pointer: Term, type: string,
 ) -> (index: int, fields: []Place_Field, offset: Term) {
@@ -3585,7 +3635,7 @@ find_owned_array :: proc(
 	offset = make_integer(v.solver, 0)
 	search: for {
 		if _, kind := resolve_type(v.p, type); kind == .Array {
-			if index = find_block(v, pointer, type, can_split = false); index >= 0 {
+			if index = find_block(v, pointer, type, can_split = false, is_whole = false); index >= 0 {
 				return
 			}
 		}
@@ -3657,7 +3707,242 @@ shared_region :: proc(v: ^Verifier, values: []Value, type: string) -> (region: T
 	return region_of(v, reach), true
 }
 
-// Returns all fields to the block. The result is its new index, or -1 when some of them aren't owned.
+// Takes the element or the part with the address out of its array, so that it can be owned separately. Nothing changes when it
+// isn't possible.
+take_part :: proc(v: ^Verifier, address: Field_Address, can_split: bool) -> (ok: bool) {
+	s := v.solver
+	// Everything would be equal in a contradiction, so it could go on forever.
+	if address.offset == OPAQUE || proves(v, FALSE) || proves(v, is_null(v, address.pointer)) {
+		return
+	}
+	low, base, base_type := address.offset, address.base, address.struct_type
+	outer: for _ in v.addresses { // a part of another part is taken directly from the array, unless the other one is a block
+		for chunk in v.chunks {
+			if chunk.kind == .Block && is_same_type(v.p, chunk.type, base_type) &&
+			   proves(v, make_equal(s, chunk.pointer, base)) {
+				break outer
+			}
+		}
+		for other in v.addresses {
+			if other.field < 0 && is_elements(other.type) && is_same_type(v.p, other.type, base_type) &&
+			   proves(v, make_equal(s, other.pointer, base)) {
+				low = add_offset(v, low, other.offset)
+				base, base_type = other.base, other.struct_type
+				continue outer
+			}
+		}
+		break
+	}
+	index := find_block(v, base, base_type, can_split, is_whole = false, can_take = true)
+	if index < 0 || low == OPAQUE {
+		return
+	}
+	for part in v.chunks[index].parts { // an empty part would have no other elements in common
+		if proves(v, make_equal(s, part.pointer, address.pointer)) {
+			return
+		}
+	}
+	high := make_add(s, low, address.length)
+	index = join_parts(v, index, low, high)
+	if index < 0 {
+		return
+	}
+	id := v.chunks[index].id
+	block := v.chunks[index]
+	taken := Chunk{kind = .Block, pos = block.pos, pointer = address.pointer, allocator = block.allocator, type = address.type}
+	taken.is_field, taken.is_unnamed = true, block.is_unnamed
+	sources := [2]int{id, 0} // chunks which know something about the elements
+	if !is_elements(address.type) {
+		if tracks_elements(v, block.type) {
+			element: int
+			taken.value, element = take_element(v, index, low, v.pos) or_return
+			index = chunk_index(v, id)
+			elements := v.chunks[index].elements
+			v.chunks[index].elements = slice.concatenate([][]Element{elements[:element], elements[element + 1:]})
+		} else {
+			field := Place_Field{-1, address.type, low}
+			taken.value = read_fields(v, block.value, {field}, address.type, v.pos) or_return
+		}
+	} else {
+		taken.value, taken.length = {term = ARRAY, fields = block.value.fields}, address.length
+		if block.value.array != 0 {
+			index = array_chunk(v, block.value) or_return
+			sources[1] = v.chunks[index].id
+		}
+		if tracks_elements(v, address.type) {
+			assume(v, make_not(s, make_less(s, address.length, make_integer(s, 0))))
+			elements, ranges := cut_elements(v, index, low, high)
+			for element in elements {
+				moved := Element{make_subtract(s, element.index, low), element.value}
+				taken.elements = slice.concatenate([][]Element{taken.elements, {moved}})
+			}
+			for range in ranges {
+				moved := range
+				moved.low, moved.high = make_subtract(s, range.low, low), make_subtract(s, range.high, low)
+				taken.ranges = slice.concatenate([][]Element_Range{taken.ranges, {moved}})
+			}
+			taken.lost_ranges = v.chunks[index].lost_ranges
+		}
+	}
+	index = chunk_index(v, id)
+	parts := [][]Part{v.chunks[index].parts, {{address.pointer, address.type, low, high}}}
+	v.chunks[index].parts = slice.concatenate(parts)
+	add_block(v, taken)
+	for &loan in v.loans {
+		if slice.contains(loan.chunks, sources[0]) || slice.contains(loan.chunks, sources[1]) {
+			loan.reach = join_reach(loan.reach, {chunks = {v.last_id}})
+		}
+	}
+	return true
+}
+
+// Removes elements from `low` to `high` from the array and returns what was known about them, their indices stay. The bounds
+// must be valid.
+cut_elements :: proc(
+	v: ^Verifier, array: int, low, high: Term,
+) -> (elements: []Element, ranges: []Element_Range) {
+	s := v.solver
+	inside, outside: [dynamic]Element
+	for element in v.chunks[array].elements {
+		is_outside := decide(v, make_less(s, element.index, low)) || decide(v, make_not(s, make_less(s, element.index, high)))
+		append(&outside if is_outside else &inside, element)
+	}
+	inside_ranges, outside_ranges: [dynamic]Element_Range
+	for range in v.chunks[array].ranges {
+		before, middle, after := range, range, range
+		before.high, middle.low, middle.high, after.low = low, low, high, high
+		has_low, has_high := make_not(s, make_less(s, low, range.low)), make_not(s, make_less(s, range.high, high))
+		if !proves(v, make_and(s, has_low, has_high)) { // otherwise some of the results can be empty, which is fine
+			if !decide(v, make_and(s, make_less(s, range.low, high), make_less(s, low, range.high))) {
+				append(&outside_ranges, range)
+				continue
+			}
+			if !decide(v, has_low) {
+				before.high, middle.low = before.low, range.low
+			}
+			if !decide(v, has_high) {
+				middle.high, after.low = range.high, after.high
+			}
+		}
+		append(&inside_ranges, middle)
+		for part in ([]Element_Range{before, after}) {
+			if !proves(v, make_equal(s, part.low, part.high)) {
+				append(&outside_ranges, part)
+			}
+		}
+	}
+	v.chunks[array].elements, v.chunks[array].ranges = outside[:], outside_ranges[:]
+	return inside[:], inside_ranges[:]
+}
+
+// Returns parts between `low` and `high` to the array, or all of them without `high`. The result is the new index of the array,
+// or -1 when some of them aren't owned. Parts of these parts can still be missing outside of the bounds.
+join_parts :: proc(v: ^Verifier, index: int, low := OPAQUE, high := OPAQUE) -> int {
+	s := v.solver
+	index, id := index, v.chunks[index].id
+	search: for {
+		index = chunk_index(v, id)
+		is_missing := false // the others are still returned
+		for part, i in v.chunks[index].parts {
+			is_element := !is_elements(part.type)
+			if low != OPAQUE && high != OPAQUE {
+				is_separate := make_or(s, make_not(s, make_less(s, low, part.high)), make_not(s, make_less(s, part.low, high)))
+				is_separate = make_or(s, is_separate, make_not(s, make_less(s, low, high)))
+				if proves(v, is_separate) || proves(v, make_not(s, make_less(s, part.low, part.high))) {
+					continue
+				}
+			}
+			part_index := find_block(v, part.pointer, part.type, can_split = false, is_whole = is_element)
+			if part_index < 0 {
+				if !is_element && proves(v, make_not(s, make_less(s, part.low, part.high))) {
+					continue // it has no elements, so nothing is missing
+				}
+				is_missing = true
+				index = chunk_index(v, id)
+				continue
+			}
+			block := v.chunks[part_index]
+			trace_chunk(v, "join", block)
+			ordered_remove(&v.chunks, part_index)
+			index = chunk_index(v, id)
+			array := v.chunks[index]
+			array.parts = slice.concatenate([][]Part{array.parts[:i], array.parts[i + 1:]})
+			for inner in block.parts {
+				moved := Part{inner.pointer, inner.type, make_add(s, inner.low, part.low), make_add(s, inner.high, part.low)}
+				array.parts = slice.concatenate([][]Part{array.parts, {moved}})
+			}
+			v.chunks[index] = array
+
+			joined := Reach{chunks = {id}}
+			if is_element && !is_elements(array.type) {
+				value, ok := change_element(v, array.value, part.type, part.low, block.value, v.pos, "")
+				if !ok {
+					return -1
+				}
+				v.chunks[chunk_index(v, id)].value = value
+			} else {
+				changed := array.value
+				known := index // what knows something about the elements
+				if is_element {
+					changed = add_element(v, changed, part.type, block.value)
+				} else if raw_data(changed.fields) != raw_data(block.value.fields) || len(changed.fields) != len(block.value.fields) {
+					changed.fields = slice.concatenate([][]Value{changed.fields, block.value.fields})
+				}
+				if changed.array != 0 {
+					array_index, ok := array_chunk(v, array.value)
+					if !ok {
+						return -1
+					}
+					known = array_index
+					cut_elements(v, known, part.low, part.high)
+					changed.array = new_array(v, v.arrays[abs(changed.array) - 1])
+					v.chunks[known].array, v.chunks[known].value = changed.array, changed
+					joined = {chunks = {id, v.chunks[known].id}}
+				}
+				if is_element && tracks_elements(v, array.type) {
+					v.chunks[known].elements = slice.concatenate([][]Element{v.chunks[known].elements, {{part.low, block.value}}})
+				}
+				is_tracked := is_elements(array.type) || changed.array != 0
+				for element in block.elements if is_tracked else nil {
+					moved := Element{make_add(s, element.index, part.low), element.value}
+					v.chunks[known].elements = slice.concatenate([][]Element{v.chunks[known].elements, {moved}})
+				}
+				for range in block.ranges if is_tracked else nil {
+					moved := range
+					moved.low = make_add(s, range.low, part.low)
+					moved.high = part.high if range.high == block.length else make_add(s, range.high, part.low)
+					v.chunks[known].ranges = slice.concatenate([][]Element_Range{v.chunks[known].ranges, {moved}})
+				}
+				if block.lost_ranges != "" {
+					v.chunks[known].lost_ranges = block.lost_ranges
+				}
+				v.chunks[chunk_index(v, id)].value = changed
+			}
+			for &loan in v.loans {
+				if lost, is_there := slice.linear_search(loan.chunks, block.id); is_there {
+					loan.chunks = slice.concatenate([][]int{loan.chunks[:lost], loan.chunks[lost + 1:]})
+					loan.reach = join_reach(loan.reach, joined)
+				}
+			}
+			continue search
+		}
+		return -1 if is_missing else index
+	}
+}
+
+// Returns everything to which `fields` from `find_owned_array` can lead, or the part from `offset` to `end` when there are none.
+join_used_parts :: proc(v: ^Verifier, index: int, fields: []Place_Field, offset, end: Term) -> int {
+	if len(v.chunks[index].parts) == 0 {
+		return index
+	}
+	if len(fields) == 0 {
+		return join_parts(v, index, offset, end)
+	}
+	at := fields[0].at
+	return join_parts(v, index, at, add_offset(v, at, make_integer(v.solver, 1)))
+}
+
+// Returns all fields and parts to the block. The result is its new index, or -1 when some of them aren't owned.
 join_fields :: proc(v: ^Verifier, index: int) -> int {
 	index := index
 	id := v.chunks[index].id
@@ -3697,7 +3982,7 @@ join_fields :: proc(v: ^Verifier, index: int) -> int {
 		}
 		return -1
 	}
-	return index
+	return join_parts(v, index) if len(v.chunks[index].parts) > 0 else index
 }
 
 // Says what happened to the memory and what is owned instead. `term` is a pointer, or an allocator of a missing arena.
@@ -3743,6 +4028,35 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 			}
 		}
 		break
+	}
+
+	if kind != .Arena && term >= 0 && !proves(v, is_null(v, term)) { // likewise, without some elements
+		at, type := term, ""
+		climb: for _ in 0 ..= len(v.addresses) {
+			for chunk in v.chunks {
+				if len(chunk.parts) == 0 || !proves(v, make_equal(v.solver, chunk.pointer, at)) {
+					continue
+				}
+				for part in chunk.parts {
+					is_owned := false
+					for other in v.chunks {
+						is_owned ||= other.kind == .Block && other.pointer == part.pointer
+					}
+					if !is_owned {
+						term = part.pointer
+						break climb
+					}
+				}
+			}
+			for address in v.addresses {
+				is_wanted := type == "" || is_same_type(v.p, address.type, type)
+				if is_wanted && proves(v, make_equal(v.solver, address.pointer, at)) {
+					at, type = address.base, address.struct_type
+					continue climb
+				}
+			}
+			break
+		}
 	}
 
 	b := strings.builder_make()
@@ -3802,11 +4116,16 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 		if !chunk.is_unnamed && !chunk.is_field && chunk.allocator != v.stack {
 			text = fmt.aprintf("%s from %s", text, describe_term(v, chunk.allocator))
 		}
-		text = strings.concatenate({text, describe_ranges(v, chunk, describe_term(v, chunk.pointer))})
 		for field, i in chunk.split {
 			name := struct_fields(v.p, chunk.type)[field].name
 			text = fmt.aprintf("%s%s.%s", text, " without " if i == 0 else ", ", name)
 		}
+		for part, i in chunk.parts {
+			low, high := describe_number(v, part.low), describe_number(v, part.high)
+			range := fmt.aprintf("%s:%s", low, high) if is_elements(part.type) else low
+			text = fmt.aprintf("%s%s[%s]", text, " without " if i == 0 else ", ", range)
+		}
+		text = strings.concatenate({text, describe_ranges(v, chunk, describe_term(v, chunk.pointer))})
 		return text
 	case .Shared:
 		pointer := describe_term(v, chunk.pointer)

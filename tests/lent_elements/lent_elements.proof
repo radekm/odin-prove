@@ -1,0 +1,84 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+proc push:
+    borrows owns list and nodes(list.first, a)
+
+proc destroy:
+    borrows owns list
+    requires nodes(list.first, a)
+    ensures list.first == nil
+    loop 1:
+        invariant nodes(n, a)
+
+predicate table(t: ^Table, a: Allocator):
+    owns t from a and each list in t.buckets: nodes(list.first, a)
+
+proc add:
+    borrows table(t, a)
+
+proc destroy_table:
+    requires table(t, a)
+    loop 1:
+        invariant owns t from a and each l in t.buckets[index(list):]: nodes(l.first, a)
+
+proc on_stack:
+
+proc move:
+    borrows owns from and owns to
+    ensures from.first == old(to.first) and to.first == old(from.first)
+
+proc in_slice:
+    requires owns lists from a and each l in lists: nodes(l.first, a)
+    loop 1:
+        invariant owns lists from a and each l in lists: nodes(l.first, a)
+    loop 2:
+        invariant owns lists from a and each l in lists: nodes(l.first, a)
+    loop 3:
+        invariant owns lists from a and each l in lists[index(list):]: nodes(l.first, a)
+
+proc sort:
+    borrows owns xs
+
+proc sort_names:
+    borrows owns names and each x in names: live x
+
+proc reverse:
+    borrows owns nodes and each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes and each n in nodes: owns n from a
+
+proc destroy_nodes:
+    borrows owns nodes
+    requires each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes[index(n):]: owns m from a
+
+proc parts:
+    requires owns nodes from a and each n in nodes: owns n from a
+
+proc dynamic_parts:
+    loop 1:
+        invariant owns nodes from a and each n in nodes: owns n from a
+
+proc fixed_parts:
+
+proc reverse_fixed:
+    borrows owns nodes
+    requires each n in nodes^: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes^[index(n):]: owns m from a
+
+proc grow:
+    borrows owns xs and owns xs^
+
+proc rows:
+    borrows owns rows
+    requires each row in rows: owns row
+    loop 1:
+        invariant owns rows and each row in rows: owns row
+    loop 2:
+        invariant owns rows and each r in rows[index(row):]: owns r
+
+proc field_of_element:
+    borrows owns tables and each t in tables: each l in t.buckets: nodes(l.first, a)

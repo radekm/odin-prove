@@ -42,17 +42,19 @@ Modes:
            after they lose a part of it, variables behave like in `variables`
   previous `old` in comparisons, conditions, predicates and after `owns`, procedures move and free nodes of a list, callers
            then lose some of them and use the others under different names, variables behave like in `variables`
+  owned    `each` with ownership, elements of slices and dynamic arrays are freed, replaced, moved, removed and inserted at
+           various indices, procedures go through them by all kinds of loops and give each other whole arrays or their parts
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -129,6 +131,7 @@ use_N :: proc(n: ^Node) { if n != nil { n.value += 1; if m := n.next; m != nil {
 drop :: proc(n: ^Node, a: Allocator) { n := n; for n != nil { m := n.next; free(n, a); n = m } }
 grow :: proc(x: ^Box) { append(&x.text, "abc") }
 '''
+if mode=='owned': HEAD='#+feature dynamic-literals\n'+HEAD+'Leaf :: struct { value: int }\nItem :: struct { leaf: ^Leaf, text: string, is_on: bool }\ntouched: int\n'
 if mode=='previous': HEAD+='Ends :: struct { first, last: ^Node, is_set: bool }\n'
 PREVIOUS='''predicate row(n: ^Node, a: Allocator):
     n == nil or (owns n from a and row(n.next, a))
@@ -168,6 +171,7 @@ if mode in ('variables','fields'):
     preds.append('predicate u2(n: ^Node, a: Allocator):\n    n == nil or (owns n and u2(n.next, a) and n.other in a)\n')
 TY={'b':'bool','R':'(n: ^Node, ok: bool)','O':'^Box','E':'[2]string','F':'[2]^Node','G':'[2]Node','H':'[3]int','L':'^[2]^Node','M':'^[2]string','I':'[]int','W':'[]Node','Z':'[]^Node','B':'^Big','Q':'^^Node','N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node','C':'^Pair','T':'^string'}
 TY|={'1':'[dynamic]int','2':'[dynamic]string','3':'[dynamic]^Node','4':'[dynamic]u8','5':'^[dynamic]int','6':'^[dynamic]string','7':'^[dynamic]^Node','8':'^[dynamic]u8','K':'^Store','i':'^int','A':'^strings.Builder','U':'^Box','u':'^Ends','j':'Box','J':'(first, last: ^Node)','D':'(res: strings.Builder, err: runtime.Allocator_Error)','Y':'(n: ^Node, err: runtime.Allocator_Error)'}
+TY|={'sL':'[]^Leaf','dL':'[dynamic]^Leaf','pL':'^[dynamic]^Leaf','sT':'[]string','dT':'[dynamic]string','pT':'^[dynamic]string','sI':'[]Item','dI':'[dynamic]Item','pI':'^[dynamic]Item','L':'^Leaf' if mode=='owned' else '^[2]^Node','n':'int'}
 CTX={'a':'context.allocator','b':'context.temp_allocator'}
 class P:
     fails=None # the type of the error, when the procedure has no other result
@@ -2020,6 +2024,149 @@ def gen_previous(i):  # variables are written like in `gen_variables`
         else: use()
     use(); R.random()<.5 and use()
     return p
+def gen_owned(i):  # leaves are always from `a`, arrays from `b`
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.bor=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None
+    def L(x,ind=1): p.lines.append(chr(9)*ind+x)
+    def new(k): p.n+=1; return f'{k}{p.n}'
+    def pool(role,e=None,t=None): return [q for q in procs if q.role==role and (not e or q.elem==e) and (not t or q.shape==t)][-12:]
+    def body(e,x,w=None):  # what is owned by the element `x`, with `w` it's `m`aybe missing or its allocator isn't known (`u`)
+        if e=='L': return f'owns {x}' if w=='u' else f'({x} == nil or owns {x} from a)' if w=='m' else f'owns {x} from a'
+        if e=='T': return f'owns {x}' if w=='u' else f'owns {x} from a'
+        return f'(owns {x}.text from a and ({x}.is_on ==> owns {x}.leaf from a))' if w!='m' else f'(owns {x}.text from a and ({x}.leaf == nil or owns {x}.leaf from a))'
+    def each(v,e,w,part=''): x=new('x'); return f'each {x} in {v}{part}: {body(e,x,w)}'
+    def fresh(e,ind):  # a new owned element or an empty one
+        v=new('n')
+        if e=='L': L(f'{v} := new(Leaf, a)',ind); R.random()<.5 and L(f'if {v} == nil {{ return{RET} }}',ind)
+        elif e=='T': L(f'{v} := strings.clone("abc", a)',ind)
+        else: L(f'{v}: Item',ind); R.random()<.6 and L(f'{v}.text = strings.clone("abc", a)',ind); R.random()<.6 and L(f'{v}.leaf = new(Leaf, a); {v}.is_on = {v}.leaf != nil',ind)
+        L(f'_ = {v}',ind); return v
+    def lose(e,x,ind):
+        if e=='L': L(f'free({x}, a)',ind)
+        elif e=='T': L(f'delete({x}, a)',ind)
+        else: L(f'delete({x}.text, a)',ind); R.random()<.9 and L(f'if {x}.is_on {{ free({x}.leaf, a) }}' if R.random()<.85 else f'free({x}.leaf, a)',ind)
+    def touch(e,x,ind):
+        v=new('t')
+        if e=='L': L(f'if {v} := {x}; {v} != nil {{ {v}.value += 1 }}',ind)
+        elif e=='T': L(f'if {v} := {x}; len({v}) > 0 {{ touched += int({v}[0]) }}',ind)
+        else: L(f'if {v} := {x}; {v}.is_on && {v}.leaf != nil {{ {v}.leaf.value += 1; touched += len({v}.text) }}' if R.random()<.5 else f'if {v} := {x}.text; len({v}) > 0 {{ touched += int({v}[0]) }}',ind)
+    EMPTY={'L':'nil','T':'""','I':'{}'}; RET=''
+    def scene(v,q,e,ind=1,extra=()):  # one change of the array `v`, `q` is a pointer to it, or None for slices
+        idx=lambda: ch('0','0','1','k',f'len({v}) - 1',*extra); i1,i2,i3=idx(),idx(),idx(); c=R.random()
+        if R.random()<.7: i2=i1
+        need=new('c'); L(f'if {need} := len({v}); {need} > {ch(1,1,2)} && k < {need} {{',ind); ind+=1
+        def one():
+            c=R.random(); x=f'{v}[{i1}]'; part=ch(x,x,x,f'{v}[:][{i1}]',f'{v}[1:][0]',f'{v}[0:k + 1][k]')
+            if c<.3:
+                w=part
+                if R.random()<.4: w=new('o'); L(f'{w} := {part}; _ = {w}',ind)
+                elif R.random()<.2 and e=='L': w=new('p'); L(f'{w} := &{part}',ind); w+='^'
+                lose(e,w,ind); u=R.random(); z=f'{v}[{i2}]' if R.random()<.8 or not w.endswith('^') else w
+                if u<.3 or not q and u<.5: n=EMPTY[e]; L(f'{z} = {n}',ind)
+                elif u<.55 or not q: n=fresh(e,ind); L(f'{z} = {n}',ind)
+                elif u<.95: L(ch(f'ordered_remove({q}, {i2})',f'unordered_remove({q}, {i2})',f'remove_range({q}, {i2}, {i2} + 1)',f'pop({q})',f'pop_front({q})',f'_, _ = pop_safe({q})'),ind)
+                if R.random()<.15: touch(e,w,ind)
+            elif c<.42: L(f'{v}[{i1}], {v}[{i3}] = {v}[{i3}], {v}[{i1}]',ind)
+            elif c<.5: touch(e,x,ind)
+            elif c<.58: w=new('o'); L(f'{w} := {x}',ind); L(f'{v}[{i2}] = {EMPTY[e]}',ind); lose(e,w,ind)
+            elif c<.62 and e=='I': L(ch(f'if {x}.is_on {{ free({x}.leaf, a) }}; {x}.is_on = false',f'if !{x}.is_on {{ {x}.leaf = new(Leaf, a); {x}.is_on = {x}.leaf != nil }}',f'{x}.is_on = {ch("false","true")}',f'delete({x}.text, a); {x}.text = ""',f'free({x}.leaf, a); {x}.leaf = nil; {x}.is_on = false'),ind)
+            elif c<.66: L(f'copy({v}[1:], {v}[:])' if R.random()<.5 else f'{v}[{i1}] = {v}[{i2}]',ind)
+            elif q and c<.78:
+                w=new('o'); t=ch('pop','pop_front','safe'); 
+                if t=='safe': L(f'{w}, _ := {ch("pop_safe","pop_front_safe")}({q})',ind)
+                elif R.random()<.5: L(f'{w} := {t}({q})',ind)
+                else: L(f'{w} := {x}; {ch("ordered_remove","unordered_remove")}({q}, {i2})',ind)
+                L(f'_ = {w}',ind); u=R.random()
+                if u<.6: lose(e,w,ind)
+                if u>.5: L(ch(f'append({q}, {w})',f'inject_at({q}, {ch("0","1","len("+v+")")}, {w})'),ind)
+                if R.random()<.3: touch(e,w,ind)
+            elif q and c<.92:
+                n=fresh(e,ind); m=fresh(e,ind) if R.random()<.25 else None; xs=n+(f', {m}' if m else ''); u=R.random(); at=ch(i1,'0',f'len({v})',f'len({v}) + 2','k','9')
+                if u<.3: L(f'append({q}, {xs})',ind)
+                elif u<.45 and not m: L(f'if {new("c")} := append({q}, {n}); c{p.n} == 0 {{',ind); lose(e,n,ind+1); L('}',ind)
+                elif u<.75:
+                    t=new('c'); f=ch('inject_at','inject_at','assign_at')
+                    if f=='assign_at' and R.random()<.8: lose(e,f'{v}[1]',ind); L(f'{v}[1] = {EMPTY[e]}',ind); at='1'; m and lose(e,m,ind); xs=n
+                    L(f'if {t}, _ := {f}({q}, {at}, {xs}); !{t} {{',ind); lose(e,n,ind+1); L('}',ind)
+                else: L(f'{ch("inject_at","assign_at")}({q}, {at}, {xs})',ind)
+                if R.random()<.15: touch(e,n,ind)
+            elif q: L(ch(f'reserve({q}, {ch(0,30)})',f'shrink({q}{ch("",", 1")})',f'resize({q}, {ch(0,1,2,8)})',f'clear({q})',f'append_nothing({q})',f'remove_range({q}, {ch(0,1)}, {ch(1,2)})',f'resize({q}, len({v}) {ch("+ 1","- 1")})'),ind)
+        for _ in range(ch(1,1,2)): one()
+        L('}',ind-1)
+    def whole(v,e,w,al='b'): return f'owns {v}'+(f' from {al}' if al else '')+f' and {each(v,e,w)}'
+    def eat(v,e,w,own,ind=1):  # frees all elements, `own` says that the array is owned
+        c=R.random(); x=new('e'); h=f'{own} and '; off=R.random()<.06
+        if c<.35: p.loops.append([h+each(v,e,w,f'[index({x}):]')]); L(f'for {x} in {v} {{',ind); lose(e,x,ind+1); R.random()<.1 and touch(e,ch(x,f'{v}[0]'),ind+1); L('}',ind)
+        elif c<.5: j=new('j'); p.loops.append([h+each(v,e,w,f'[{j}:]')]); L(f'for {x}, {j} in {v} {{',ind); L(f'_ = {x}',ind+1); lose(e,f'{v}[{j}]' if R.random()<.5 else x,ind+1); L('}',ind)
+        elif c<.65: j=new('j'); p.loops.append([h+each(v,e,w,f'[{j}:]')]); L(f'for {j} in {ch(0,0,0,1)} ..< len({v}) {{',ind); lose(e,f'{v}[{j}{" - 1" if off else ""}]',ind+1); L('}',ind)
+        elif c<.8: j=new('j'); p.loops.append([h+each(v,e,w,f'[{j}:]')]); L(f'for {j} := 0; {j} < len({v}); {j} += {2 if off else 1} {{',ind); lose(e,f'{v}[{j}]',ind+1); L('}',ind)
+        elif c<.9: j=new('j'); p.loops.append([h+each(v,e,w,f'[:{j}]')]); L(f'for {j} := len({v}); {j} > 0; {j} -= 1 {{',ind); lose(e,f'{v}[{j} - 1]',ind+1); L('}',ind)
+        else: p.loops.append([h+each(v,e,w)]); L(f'for &{x} in {v} {{',ind); lose(e,x,ind+1); L(f'{x} = {EMPTY[e]}',ind+1); L('}',ind)
+    def fill(v,q,e,w,own,count):
+        h=f'{own} and '; c=R.random(); j=new('j')
+        if q:
+            p.loops.append([h+each(v,e,w)]); L(f'for _ in 0 ..< {count} {{'); n=fresh(e,2); e=='L' and w!='m' and L(f'if {n} == nil {{ break }}',2); L(f'append({q}, {n})' if R.random()<.85 else f'inject_at({q}, 0, {n})',2); L('}')
+        elif c<.5: p.loops.append([h+each(v,e,w,f'[:{j}]')]); L(f'for {j} in 0 ..< len({v}) {{'); n=fresh(e,2); L(f'{v}[{j}] = {n}',2); L('}')
+        else: x=new('e'); p.loops.append([h+each(v,e,w,ch(f'[:{j}]',''))]); L(f'for &{x}, {j} in {v} {{'); n=fresh(e,2); L(f'_ = {j}',2); L(f'{x} = {n}' if R.random()<.5 else f'{v}[{j}] = {n}',2); L('}')
+    e=p.elem=ch('L','L','L','T','I'); w=p.weak=ch('m','m',None) if e!='T' else None; c=R.random()
+    p.role='make' if i<4 or c<.15 else 'change' if c<.45 else 'eat' if c<.57 else 'read' if c<.66 else 'part' if c<.74 else 'use'
+    if p.role=='make':
+        t=p.shape=ch('s','d'); p.ret=t+e; RET=' nil' if t=='s' else ' {}'; p.ens=[whole('return',e,w)]; n=ch('1','2','3','k','k')
+        L(f'xs := make({TY[t+e]}, {"" if t=="d" and R.random()<.6 else n+", "}b)')
+        if R.random()<.85: fill('xs','&xs' if t=='d' else None,e,w,'owns xs from b',n)
+        if R.random()<.4: scene('xs','&xs' if t=='d' else None,e)
+        L('return xs'); return p
+    if p.role=='change':
+        t=p.shape=ch('s','p','p'); p.params=[('xs',t+e)]; v='xs' if t=='s' else 'xs^'; q='xs' if t=='p' else None; h='owns xs and ' if q else ''; al=ch(None,'b'); p.bor=[h+whole(v,e,w,al)]
+        if R.random()<.3: j=new('e'); p.loops.append([h+whole(v,e,w,al)]); L(f'for {j} in {v} {{'); touch(e,j,2) if R.random()<.7 else scene(v,None,e,2); L('}')
+        if q and R.random()<.2:  # keeps only some elements
+            j,x=new('j'),new('e'); own=f'{h}owns {v}'; p.loops.append([f'{own} and {each(v,e,w,f"[:{j}]")} and {each(v,e,w,f"[index({x}):]")}']); L(f'{j} := 0'); L(f'for {x} in {v} {{'); L(f'if k > {ch(2,3)} {{',2); lose(e,x,3); L('} else {',2); L(f'{v}[{j}] = {x}',3); L(f'{j} += 1',3); L('}',2); L('}'); L(f'resize({q}, {j})')
+        for _ in range(ch(1,1,2)): scene(v,q,e)
+        return p
+    if p.role=='eat':
+        t=p.shape=ch('s','d'); p.params=[('xs',t+e)]; p.req=[whole('xs',e,w)]; scene('xs',None,e) if R.random()<.2 else 0; eat('xs',e,w,'owns xs from b'); R.random()<.15 and touch(e,'xs[0]',1); L('delete(xs)' if t=='d' else 'delete(xs, b)'); return p
+    if p.role=='read':
+        p.shape='s'; p.params=[('xs','s'+e)]; 
+        if e=='L': p.ret='L'; p.ens=['return via xs']; L('for x in xs { if x != nil && x.value >= k { return x } }'); L('return nil')
+        elif e=='T': p.ret='S'; p.ens=['return via xs']; L('if len(xs) == 0 { return "" }'); L('return xs[len(xs) - 1][:1]' if R.random()<.4 else 'return xs[0]')
+        else: j=new('e'); L(f'for &{j} in xs {{'); L(ch(f'if {j}.leaf != nil {{ {j}.leaf.value += 1 }}',f'{j}.is_on = true',f'touched += len({j}.text)'),2); L('}')
+        return p
+    if p.role=='part':  # owns only some elements
+        p.shape='s'; p.params=[('xs','s'+e),('m','n')]; low=p.low=R.random()<.5; part='[m:]' if low else '[:m]'; p.req=[f'owns xs and {each("xs",e,w,part)}']; j=new('j')
+        if R.random()<.3: p.bor,p.req=p.req,[]; L(f'if {ch("m < len(xs)","m > 0")} {{'); touch(e,f'xs[{ch("m","m - 1","0")}]',2); L('}')
+        else: p.loops.append([f'owns xs and {each("xs",e,w,f"[{j}:]" if low else f"[{j}:m]")}']); L(f'for {j} := {"m" if low else 0}; {j} < {"len(xs)" if low else "m"}; {j} += 1 {{'); lose(e,f'xs[{j}]',2); L('}')
+        return p
+    # A caller, it makes an array, changes it and frees it.
+    if R.random()<.2: p.arena['a']='borrows'
+    t=p.shape=ch('s','d','d'); qs=pool('make',e,t)
+    if qs and R.random()<.7: q=R.choice(qs); w=q.weak; p.calls.add(q.i); L(f'xs := f{q.i}(k, a, b)')
+    else: L(f'xs := make({TY[t+e]}, {ch("","3, ") if t=="d" else "3, "}b)'); fill('xs','&xs' if t=='d' else None,e,w,'owns xs from b',3)
+    Q='&xs' if t=='d' else None; out=None
+    if R.random()<.35:  # one element is freed, moved or borrowed, then another one is used, it's accepted only when they surely differ
+        o,i,j=new('o'),R.randrange(3),R.randrange(4); z='.text' if e=='I' else ''; L('if len(xs) < 3 { return }'); rs=[q for q in pool('read',e) if q.ret]; kind='L' if e=='L' else 'T'
+        if rs and R.random()<.4: q=R.choice(rs); p.calls.add(q.i); L(f'{o} := f{q.i}(xs[{ch("",1,2)}:], k, a, b); _ = {o}'); lose(kind,f'xs[{i}]{z}',1); touch(kind,o,1)
+        else:
+            L(f'{o} := xs[{i}]{z}; _ = {o}'); n=ch('nil' if e=='L' else '{}','xs[1]')
+            for _ in range(ch(1,1,2)): L(ch(f'ordered_remove(&xs, {ch(0,1)})','_ = pop_front(&xs)',f'unordered_remove(&xs, {ch(0,1)})',f'inject_at(&xs, {ch(0,1)}, {n})','_ = pop(&xs)','remove_range(&xs, 0, 2)','clear(&xs)','resize(&xs, 2)','append_nothing(&xs)','xs[0], xs[1] = xs[1], xs[0]') if Q else ch('xs[0], xs[1] = xs[1], xs[0]',f'xs[1] = {n}','copy(xs, xs[1:])'))
+            lose(kind,o,1); L(f'if len(xs) > {j} {{'); touch(e,f'xs[{j}]',2); R.random()<.4 and lose(kind,f'xs[{j}]{z}',2); L('}')
+        return p
+    for _ in range(ch(1,2,3,4)):
+        c=R.random(); qs=[q for q in pool('change',e) if (q.shape=='s' or Q) and (q.weak==w or R.random()<.1)]
+        if c<.3 and qs: q=R.choice(qs); p.calls.add(q.i); L(f'f{q.i}({"&xs" if q.shape=="p" else "xs" if t=="s" else "xs[:]" if R.random()<.05 else "xs"}, k, a, b)') if q.shape=='p' or t=='s' else 0
+        elif c<.45 and pool('read',e):
+            q=R.choice(pool('read',e)); p.calls.add(q.i); g=f'f{q.i}(xs[{ch("","1" if R.random()<.3 else "")}:], k, a, b)'
+            if q.ret: out=new('r'); L(f'{out} := {g}; _ = {out}')
+            else: L(g)
+        elif c<.55 and pool('part',e) and t=='s': q=R.choice(pool('part',e)); p.calls.add(q.i); m=ch('0','1','len(xs)','k'); L(f'if {m} <= len(xs) {{'); L(f'f{q.i}(xs, {m}, k, a, b)',2); R.random()<.3 and touch(e,'xs[0]',2); L('}')
+        elif c<.62: out=new('r'); L(f'if len(xs) == 0 {{ return }}'); L(f'{out} := xs[{ch(0,"len(xs) - 1")}]{".text" if e=="I" else ""}; _ = {out}')
+        elif c<.68: j=new('e'); p.loops.append([ch('xs via xs','owns xs from b and '+each('xs',e,w))]); L(f'for {j} in xs {{'); touch(e,j,2); L('}')
+        elif c<.73 and p.arena: L('free_all(a)')
+        else: scene('xs',Q,e)
+        if out and R.random()<.5: touch('L' if e=='L' else 'T',out,1)
+    qs=[q for q in pool('eat',e,t) if q.weak==w or R.random()<.1]
+    if qs and R.random()<.5: q=R.choice(qs); p.calls.add(q.i); L(f'f{q.i}(xs, k, a, b)')
+    else: eat('xs',e,w,'owns xs from b'); R.random()<.2 and touch(e,'xs[0]',1); L('delete(xs)' if t=='d' else 'delete(xs, b)')
+    if out and R.random()<.3: touch('L' if e=='L' else 'T',out,1)
+    return p
 def call_end(l,i):  # index after the call whose name starts at `i`
     depth=0
     for j in range(l.index('(',i),len(l)):
@@ -2243,7 +2390,7 @@ for rnd in range(ROUNDS):
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:

@@ -67,8 +67,6 @@ change_trusted :: proc() {
 
 change_unproved :: proc() {
 	assigned_by_unproved = nil
-	when true { // ERROR: statement isn't supported yet
-	}
 	using used_by_using // ERROR: statement isn't supported yet
 	inner.names = nil // ERROR: this global variable isn't supported yet: `inner`
 }

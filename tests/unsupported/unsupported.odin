@@ -1,6 +1,7 @@
 package unsupported
 
 import "base:runtime"
+import "core:slice"
 import "core:strings"
 
 Allocator :: runtime.Allocator
@@ -77,8 +78,6 @@ control_flow :: proc(x: int, xs: []int, u: union {int}, pair: Pair) {
 	label: switch pair { // ERROR: `switch` over type `Pair` isn't supported yet
 	case {}: // ERROR: `case` of type `Pair` isn't supported yet
 	}
-	when ODIN_DEBUG { // ERROR: statement isn't supported yet
-	}
 	#reverse for y in xs { // ERROR: only `for` through numbers, slices, arrays and iterators is supported yet
 		_ = y
 	}
@@ -144,8 +143,8 @@ calls :: proc(f: proc(), a: Allocator, s: string) {
 	_, _, _, _ = xs, t, maps, empty
 }
 
-generic :: proc(x: $T) -> T { // ERROR: generic procedures aren't supported yet
-	return x
+library_generic :: proc(xs: []int) {
+	slice.reverse(xs) // ERROR: `slice.reverse` has no contract
 }
 
 without_bounds_checks :: proc(xs: []int, i: int) -> int #no_bounds_check { // ERROR: `#no_bounds_check` isn't supported yet

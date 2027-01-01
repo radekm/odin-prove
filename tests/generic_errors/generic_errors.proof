@@ -1,0 +1,64 @@
+proc release:
+    requires owns x from a
+
+proc use_release:
+    requires owns x from a
+
+proc use_release_twice:
+    requires owns xs from a
+
+proc read_freed:
+    requires owns x from a
+
+proc use_read_freed:
+    requires owns x from a and owns y from a
+
+proc store:
+    requires x in a
+    ensures return in a
+
+proc use_store:
+
+proc store_unknown:
+    ensures return in a
+
+proc use_store_unknown:
+
+proc nested:
+    requires owns x from a
+
+proc nested.inner:
+    requires owns x from a
+
+proc use_nested:
+    requires owns x from a
+
+proc first:
+    ensures return via xs
+
+proc use_first:
+    requires owns xs from a and owns ys from a and (each y in ys: y in b)
+
+proc use_first_string:
+    requires owns xs from a and (each x in xs: owns x from a)
+
+proc free_left:
+    requires owns x from a
+
+proc use_free_left:
+    requires owns x from a and owns y from a
+
+proc free_twice:
+    requires owns x from a
+
+proc use_free_twice:
+    requires owns x from a and owns y from a and owns z from a
+
+proc free_by_name:
+    requires owns x from a
+
+proc use_free_by_name:
+    requires owns x from a and owns y from a
+
+proc free_in_when:
+    requires owns x from a

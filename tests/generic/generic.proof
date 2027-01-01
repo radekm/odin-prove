@@ -1,0 +1,67 @@
+proc store:
+    requires x in a
+    ensures return in a
+
+proc use_store:
+    requires name in a
+
+proc release:
+    requires owns x from a
+
+proc use_release:
+
+proc swap:
+    borrows owns x and owns y
+
+proc use_swap:
+
+proc last:
+    ensures return via xs
+
+proc use_last:
+    ensures return via names
+
+proc depth:
+
+proc store_twice:
+    requires x in a
+    ensures p in a and q in a
+
+proc use_store_twice:
+
+proc first_of:
+    ensures return via xs
+
+proc make_it:
+    ensures owns return from a
+
+proc use_constants:
+
+proc size_of_value:
+
+proc size_of_slice:
+
+proc use_group:
+
+proc outer:
+    requires xs in a
+    loop 3:
+        invariant p in a
+
+proc outer.inner:
+    requires x in a
+    ensures return in a
+
+proc outer.generic_inner:
+    ensures return via x
+
+proc use_outer:
+    requires names in a and numbers in a and others in a
+
+proc never_called:
+    ensures return via x
+
+proc never_called.nested:
+
+proc in_when:
+    requires owns p from a

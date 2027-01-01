@@ -205,6 +205,7 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 			continue
 		}
 		v.procedure = procedure
+		p.instance = procedure.instance
 		v.stopped = false
 		clear(&v.steps)
 		clear(&v.checkpoints)
@@ -244,7 +245,8 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 			{
 				context.allocator = virtual.arena_allocator(&arena)
 				if v.path_count == 1 {
-					trace(v, "%s in %s", procedure.name, filepath.base(procedure.file.fullpath), is_heading = true)
+					types := strings.concatenate({" with ", procedure.instance.text}) if procedure.instance != nil else ""
+					trace(v, "%s in %s%s", procedure.name, filepath.base(procedure.file.fullpath), types, is_heading = true)
 					trace(v, "path 1", is_heading = true)
 				}
 				if execute_path(v) {
@@ -330,6 +332,10 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	append(&v.allocators, v.static, v.live, v.stack, v.forever)
 	v.params = make([]Value, len(procedure.params))
 	for param, i in procedure.params {
+		if param.is_constant {
+			v.params[i] = constant_param(v, param)
+			continue
+		}
 		if _, kind := resolve_type(v.p, param.type); !is_trusted && kind == .Unknown && param.type != "Source_Code_Location" {
 			stop_unsupported(v, lit.pos, "parameter `%s` with type `%s`", param.name, param.type)
 			return
@@ -616,7 +622,7 @@ add_checkpoint :: proc(v: ^Verifier, expr: ^ast.Expr, can_pass: bool) {
 }
 
 expr_text :: proc(v: ^Verifier, expr: ^ast.Expr) -> string {
-	return v.procedure.file.src[expr.pos.offset:expr.end.offset]
+	return source_text(v.p, v.procedure.file, expr.pos.offset, expr.end.offset)
 }
 
 field_index :: proc(p: ^Program, struct_type, name: string) -> int {
@@ -1520,6 +1526,11 @@ constant_value :: proc(v: ^Verifier, entity: int, type: string) -> Value {
 	return make_value(v, type)
 }
 
+// The value of `$N`. Types have none.
+constant_param :: proc(v: ^Verifier, param: Variable) -> Value {
+	return constant_value(v, param.entity, param.type) if param.type != "typeid" else {term = OPAQUE}
+}
+
 // `variable` must have a supported default value. It's evaluated by the caller, for a result by the procedure itself.
 default_value :: proc(v: ^Verifier, file: ^ast.File, variable: Variable) -> Value {
 	kind, entity := default_kind(v.p, file, variable)
@@ -1652,6 +1663,8 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		if is_context(param) {
 			index, _ := slice.linear_search(CONTEXT_PARAMS, param.name)
 			args[i] = v.contexts[index] if index < len(v.contexts) else make_value(v, param.type)
+		} else if param.is_constant && callee.builtin == .None {
+			args[i] = constant_param(v, param)
 		} else if call.args[i] == nil {
 			args[i] = default_value(v, callee.file, param)
 		}
@@ -1664,7 +1677,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 		index, _ := slice.linear_search(call.args, value)
 		param_type := callee.params[index].type
-		if (callee.builtin == .New || callee.builtin == .Make || callee.builtin == .Make_Dynamic) && index == 0 {
+		if callee.params[index].is_constant {
 			continue
 		}
 		if literal := slice_literal(v.p, value, param_type); literal != nil {
@@ -1697,7 +1710,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			text := param.name
 			arg := call.args[i]
 			if !is_context(param) {
-				text = expr_text(v, arg) if arg != nil else call.callee.file.src[param.default.pos.offset:param.default.end.offset]
+				text = expr_text(v, arg) if arg != nil else source_text(v.p, call.callee.file, param.default.pos.offset, param.default.end.offset)
 			}
 			check_allocator(v, expr, args[i].term, text, arg.pos if arg != nil else expr.pos) or_return
 		}

@@ -11,11 +11,12 @@ import "core:strconv"
 import "core:strings"
 
 Variable :: struct {
-	name:     string,
-	type:     string,
-	entity:   int, // -1 when it isn't exported
-	default:  ^ast.Expr, // value of a parameter or a result, usually nil
-	no_alias: bool, // the parameter has `#no_alias`
+	name:        string,
+	type:        string,
+	entity:      int, // -1 when it isn't exported
+	default:     ^ast.Expr, // value of a parameter or a result, usually nil
+	no_alias:    bool, // the parameter has `#no_alias`
+	is_constant: bool, // it's `$T` or `$N`, so its value is known when the program is compiled
 }
 
 Default_Kind :: enum {
@@ -97,6 +98,9 @@ Procedure :: struct {
 	proof:   ^Proc_Proof, // nil when there is none
 	failed:  bool, // something was reported, so it isn't proved
 
+	origin:   Source_Place, // of its name, `instance` is always -1, only for the checked package
+	instance: ^Instance, // in which it is, usually nil
+
 	keeps_garbage: bool, // new elements aren't zeroed, only for some of `builtin`
 
 	returns_memory: bool, // some assertion in `ensures` has `returned`
@@ -120,6 +124,7 @@ Names :: struct {
 	params:      []Variable,
 	results:     []Variable,
 	has_results: bool, // otherwise they aren't known yet
+	is_generic:  bool, // types depend on the use of the procedure
 	in_loop:     bool, // it's an invariant, so unnamed results aren't known yet
 	locals:      []Variable, // later ones hide earlier ones, `entity` is -1 when it has no value outside of the loop's body
 	predicate:   ^Predicate, // the one whose body it is, or nil
@@ -332,7 +337,8 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		if kind := path_kind(p, source); kind == .Allocator {
 			report(p, .Error, source.pos, "`via` can't be used with allocators, write `p in a` here")
 			return
-		} else if kind == .Nil || source.root == .Empty_String || is_plain(p, path_type(source)) {
+		} else if kind == .Nil || source.root == .Empty_String ||
+		   is_plain(p, path_type(source)) && !(names.is_generic && is_plain(p, path_type(assertion.values[0]))) {
 			report(p, .Error, source.pos, "expected a value with pointers, found type `%s`", path_type(source))
 			return
 		}
@@ -352,6 +358,15 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 	case .And:
 		for part in assertion.parts {
 			bind_assertion(p, names, part) or_return
+		}
+		if each != nil {
+			parts: [dynamic]^Assertion
+			for part in assertion.parts {
+				if part.kind != .And || len(part.parts) > 0 { // others say nothing, see below
+					append(&parts, part)
+				}
+			}
+			assertion.parts = parts[:]
 		}
 
 	case .Each:
@@ -396,6 +411,10 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		inner.eaches = slice.concatenate([][]^Assertion{names.eaches, {assertion}})
 		inner.is_guarded ||= path_kind(p, values[0]) != .Array // when there is an element, its memory is owned
 		bind_assertion(p, &inner, body) or_return
+		if body.kind == .And && len(body.parts) == 0 {
+			assertion^ = body^
+			return true
+		}
 		if names.predicate == nil && len(names.eaches) == 0 { // others aren't bound yet, `bind_predicates` checks them
 			check_elements_without_arena(p, body) or_return
 		}
@@ -428,6 +447,16 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				report(p, .Error, values[0].pos, "`live` is needed here only for values behind pointers from `owns`, like `live p^`")
 				return
 			}
+		}
+		if names.is_generic && assertion.kind != .Owns && is_plain(p, path_type(values[0])) {
+			// There are no pointers, so it always holds.
+			if assertion.kind == .Live {
+				assertion^ = {kind = .And, pos = assertion.pos}
+				return true
+			}
+			nil_path := Path{pos = values[0].pos, name = "nil", root = .Nil}
+			nil_path.types = slice.clone([]string{"untyped nil"})
+			values[0] = nil_path
 		}
 		#partial switch path_kind(p, values[0]) {
 		case .Pointer, .Slice, .Dynamic, .String:
@@ -542,6 +571,10 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			report(p, .Error, allocator.pos, "expected an allocator, found type `%s`%s", path_type(allocator^),
 			       ", memory reachable from a value is written as `p via x`" if assertion.kind == .In else "")
 			return
+		}
+		if each != nil && values[0].root == .Nil {
+			assertion^ = {kind = .And, pos = assertion.pos}
+			return true
 		}
 		if names.predicate != nil && (allocator.root != .Param || len(allocator.steps) > 0) {
 			report(p, .Error, allocator.pos, "allocators in a predicate must be its parameters")
@@ -794,6 +827,7 @@ bind_contracts :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) -> (
 			params      = procedure.params,
 			results     = procedure.results,
 			has_results = contract.kind == .Ensures,
+			is_generic  = procedure.instance != nil,
 		}
 		if !bind_assertion(p, &names, contract.assertion) {
 			ok = false
@@ -821,7 +855,8 @@ make_procedure :: proc(
 				for field_name in field.names {
 					// Values of polymorphic parameters are written as `$T`.
 					name := field_name
-					if poly, is_poly := name.derived_expr.(^ast.Poly_Type); is_poly {
+					poly, is_poly := name.derived_expr.(^ast.Poly_Type)
+					if is_poly {
 						name = poly.type
 					}
 					text := ""
@@ -830,7 +865,9 @@ make_procedure :: proc(
 					}
 					entity := find_entity(p, file, name.pos.offset, is_definition = true)
 					no_alias := .No_Alias in field.flags
-					append(&list, Variable{name = text, entity = entity, default = field.default_value, no_alias = no_alias})
+					variable := Variable{name = text, entity = entity, default = field.default_value, no_alias = no_alias}
+					variable.is_constant = is_poly
+					append(&list, variable)
 				}
 				if len(field.names) == 0 {
 					append(&list, Variable{entity = -1})
@@ -852,6 +889,9 @@ make_procedure :: proc(
 	}
 	procedure = new_clone(Procedure{name = name, entity = entity, file = file, lit = lit})
 	param_types, result_types := proc_types(p.semantics.types[e.type])
+	if instance := p.instances[entity]; instance != nil {
+		param_types, result_types = instance.params, instance.results
+	}
 	procedure.params = make_variables(p, file, lit.type.params, param_types) or_return
 	procedure.results = make_variables(p, file, lit.type.results, result_types) or_return
 	if e.pkg == "runtime" {
@@ -1017,7 +1057,8 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 	if callee == nil {
 		return nil
 	}
-	if callee.builtin == .None && callee.proof == nil {
+	is_unknown_use := callee.builtin == .None && is_generic(callee.lit) && entity_index not_in p.instances
+	if callee.builtin == .None && callee.proof == nil && !(is_unknown_use && library == "") {
 		if entity.file >= 0 && p.semantics.files[entity.file] in p.exported {
 			report(p, .Error, pos, "`%s` has no contract, `proc %s:` is missing", callee.name, callee.name)
 		} else if library != "" {
@@ -1027,6 +1068,10 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 			report(p, .Error, pos, "`%s.%s` has no contract, only packages distributed with Odin can have them yet",
 			       entity.pkg, entity.name)
 		}
+		return nil
+	}
+	if is_unknown_use {
+		report(p, .Error, pos, "this use of generic `%s` isn't supported yet", callee.name)
 		return nil
 	}
 	return callee
@@ -1212,8 +1257,16 @@ literal_part :: proc(
 // Returns nil when the argument isn't a slice literal without a type.
 slice_literal :: proc(p: ^Program, arg: ^ast.Expr, param_type: string) -> ^ast.Comp_Lit {
 	literal, is_literal := arg.derived_expr.(^ast.Comp_Lit)
-	_, kind := resolve_type(p, param_type)
-	return literal if is_literal && literal.type == nil && kind == .Slice else nil
+	if _, kind := resolve_type(p, param_type); !is_literal || kind != .Slice {
+		return nil
+	}
+	if literal.type != nil {
+		array, is_array := literal.type.derived_expr.(^ast.Array_Type)
+		if !is_array || array.len != nil || array.tag != nil {
+			return nil
+		}
+	}
+	return literal
 }
 
 // Types of all values of the expression, a call can have several of them or none. It must be bound.
@@ -1283,7 +1336,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 	reject :: proc(b: ^Binder, node: ^ast.Node, what: string) {
 		b.procedure.failed = true
-		text := b.procedure.file.src[node.pos.offset:min(node.end.offset, len(b.procedure.file.src))]
+		text := source_text(b.p, b.procedure.file, node.pos.offset, node.end.offset)
 		first_line := text
 		if i := strings.index_any(text, "\r\n"); i >= 0 {
 			first_line = strings.concatenate({strings.trim_space(text[:i]), " ..."})
@@ -1877,7 +1930,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				ok = result != ""
 			}
 			for param, i in callee.params if !(callee.builtin in ARRAY_BUILTINS) else nil {
-				if is_context(param) {
+				if is_context(param) || param.is_constant && callee.builtin == .None {
 					continue
 				}
 				arg := args[i]
@@ -1922,8 +1975,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				ok &&= bind_expr(b, arg, param.type) != ""
 			}
-			for arg in args {
-				if arg == nil || len(value_types(b.procedure, arg)) < 2 {
+			for arg, i in args {
+				if arg == nil || i < len(callee.params) && callee.params[i].is_constant || len(value_types(b.procedure, arg)) < 2 {
 					continue
 				}
 				if call, is_call := ast.unparen_expr(arg).derived_expr.(^ast.Call_Expr); is_call {
@@ -1985,6 +2038,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			names := names
 			names.proofs, names.params, names.results = b.proofs, b.procedure.params, b.procedure.results
 			names.has_results, names.in_loop, names.locals = true, true, visible[:]
+			names.is_generic = b.procedure.instance != nil
 			for invariant in loop.proof.invariants {
 				if !bind_assertion(b.p, &names, invariant) || !check_live_sources(b.p, b.procedure, invariant, in_loop = true) {
 					b.procedure.failed = true
@@ -2322,10 +2376,42 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 	}
 
 	b := &Binder{p = p, procedure = procedure, proofs = proofs}
-	if type := p.semantics.types[p.semantics.entities[procedure.entity].type]; strings.contains(type, "$") {
-		b.procedure.failed = true
-		report(p, .Error, lit.pos, "generic procedures aren't supported yet")
-		return
+	for variables in ([][]Variable{procedure.params, procedure.results}) {
+		for variable in variables {
+			if strings.contains(variable.type, "$") {
+				b.procedure.failed = true
+				report(p, .Error, lit.pos, "generic type `%s` isn't supported yet", variable.type)
+				return
+			}
+		}
+	}
+	if procedure.instance != nil && procedure.instance.is_shared {
+		types := slice.concatenate([][]string{procedure.instance.params, procedure.instance.results})
+		for _, value in procedure.instance.values {
+			types = slice.concatenate([][]string{types, {value.type}})
+		}
+		KEYWORDS := []string{"proc", "struct", "enum", "union", "distinct", "dynamic", "map", "matrix", "bit_set"}
+		for type in types {
+			for start := 0; start < len(type); {
+				end := start
+				for end < len(type) && is_name_byte(type[end]) {
+					end += 1
+				}
+				name := type[start:end]
+				is_field := end < len(type) && type[end] == ':'
+				if name == "" || is_field || '0' <= name[0] && name[0] <= '9' || slice.contains(KEYWORDS, name) {
+					start = max(end, start + 1)
+					continue
+				}
+				definition, is_known := p.types[name]
+				if is_known && definition == "" || !is_known && !slice.contains(BASIC_TYPES, name) {
+					b.procedure.failed = true
+					report(p, .Error, lit.pos, "uses with type `%s` can't be told apart, several types could have this name", name)
+					return
+				}
+				start = end
+			}
+		}
 	}
 	if .No_Bounds_Check in lit.tags || .No_Bounds_Check in lit.type.tags {
 		b.procedure.failed = true
@@ -2353,5 +2439,75 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			reject(b, result.default, "this default value of a result isn't supported yet")
 		}
 	}
+
+	// Replaces `when` by statements of its chosen branch, they belong to the scope around. Loops already have their numbers,
+	// so the numbers are the same in all instances.
+	chosen := ast.Visitor {
+		visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+			add_chosen :: proc(b: ^Binder, chosen: ^[dynamic]^ast.Stmt, stmts: []^ast.Stmt) {
+				generated := b.p.generated[b.procedure.file.fullpath]
+				for stmt in stmts {
+					if generated != nil {
+						if segment := find_segment(generated, stmt.pos.offset); segment.origin == segment.end {
+							continue // added by `instantiate`
+						}
+					}
+					when_stmt, is_when := stmt.derived_stmt.(^ast.When_Stmt)
+					if !is_when {
+						if expr_stmt, is_expr := stmt.derived_stmt.(^ast.Expr_Stmt); is_expr {
+							if call, is_call := expr_stmt.expr.derived_expr.(^ast.Call_Expr); is_call {
+								directive, is_directive := call.expr.derived_expr.(^ast.Basic_Directive)
+								if is_directive && directive.name == "assert" {
+									continue // the compiler checks it
+								}
+							}
+						}
+						append(chosen, stmt)
+						continue
+					}
+					inactive := b.p.exported[b.procedure.file.fullpath].inactive
+					chosen_count := 0
+					for branch in ([]^ast.Stmt{when_stmt.body, when_stmt.else_stmt}) {
+						is_chosen := branch != nil
+						for i := 0; i < len(inactive) && is_chosen; i += 2 {
+							is_chosen = int(inactive[i]) != branch.pos.offset
+						}
+						if !is_chosen {
+							continue
+						}
+						chosen_count += 1
+						if chosen_count > 1 { // the compiler hasn't checked it
+							reject(b, when_stmt, "it isn't known which branch is used")
+							continue
+						}
+						if block, is_block := branch.derived_stmt.(^ast.Block_Stmt); is_block {
+							add_chosen(b, chosen, block.stmts)
+						} else {
+							add_chosen(b, chosen, {branch})
+						}
+					}
+				}
+			}
+			if node == nil {
+				return nil
+			}
+			b := (^Binder)(v.data)
+			#partial switch n in node.derived {
+			case ^ast.Proc_Lit:
+				return nil
+			case ^ast.Block_Stmt:
+				stmts: [dynamic]^ast.Stmt
+				add_chosen(b, &stmts, n.stmts)
+				n.stmts = stmts[:]
+			case ^ast.Case_Clause:
+				stmts: [dynamic]^ast.Stmt
+				add_chosen(b, &stmts, n.body)
+				n.body = stmts[:]
+			}
+			return v
+		},
+		data = b,
+	}
+	ast.walk(&chosen, lit.body)
 	bind_stmt(b, lit.body)
 }

@@ -37,6 +37,9 @@ add_type :: proc(p: ^Program, entity_index: int) {
 		return // an alias like `c.int`, the export writes it as `i32`
 	}
 	definition := p.semantics.types[entity.type]
+	if strings.has_prefix(definition, "$") { // `$T`, types never mention it by this name
+		return
+	}
 	old_index, found := p.type_entities[entity.name]
 	if !found {
 		p.types[entity.name] = definition
@@ -209,6 +212,13 @@ find_named :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr) -> Declaration
 // The value of an integer constant.
 integer_constant :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16) -> (value: i128, ok: bool) {
 	LIMIT :: 1 << 62
+	if ident, is_ident := ast.unparen_expr(expr).derived_expr.(^ast.Ident); is_ident { // it can be `$N`
+		entity := find_entity(p, file, ident.pos.offset)
+		if entity >= 0 && p.semantics.entities[entity].kind == .Constant {
+			value, ok = strconv.parse_i128(p.semantics.entities[entity].value)
+			return value, ok && -LIMIT < value && value < LIMIT
+		}
+	}
 	found := find_named(p, file, expr)
 	if found.value == nil || depth == 0 {
 		return
@@ -245,6 +255,11 @@ integer_constant :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth :=
 type_from_ast :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16) -> string {
 	if depth == 0 {
 		return ""
+	}
+	if ident, is_ident := ast.unparen_expr(expr).derived_expr.(^ast.Ident); is_ident {
+		if type, is_param := p.type_params[find_entity(p, file, ident.pos.offset)]; is_param {
+			return type
+		}
 	}
 	found := find_named(p, file, expr)
 	if found.value == nil && found.name != "" {
@@ -537,6 +552,10 @@ complete_types :: proc(p: ^Program) {
 	for name, index in p.type_entities {
 		if strings.has_suffix(p.types[name], "fields...}") {
 			entity := &p.semantics.entities[index]
+			if entity.file < 0 { // it's generic
+				p.types[name] = ""
+				continue
+			}
 			file := load_file(p, p.semantics.files[entity.file])
 			type := find_declaration(file, entity.offset) if file != nil else {}
 			for type.value != nil {

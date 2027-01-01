@@ -50,11 +50,11 @@ trace_chunk :: proc(v: ^Verifier, sign: string, chunk: Chunk, reason := "") {
 
 // The first line of the code.
 code_at :: proc(v: ^Verifier, pos: tokenizer.Pos) -> string {
-	line := v.procedure.file.src[pos.offset:]
+	line := source_text(v.p, v.procedure.file, pos.offset, len(v.procedure.file.src))
 	if end := strings.index_byte(line, '\n'); end >= 0 {
 		line = line[:end]
 	}
-	return fmt.aprintf("%d:%d %s", pos.line, pos.column, strings.trim_space(line))
+	return fmt.aprintf("%s %s", position_text(v.p, pos), strings.trim_space(line))
 }
 
 // Prints everything known at this place.

@@ -45,14 +45,17 @@ Diagnostic_Kind :: enum {
 }
 
 Diagnostic :: struct {
-	kind: Diagnostic_Kind,
-	pos:  tokenizer.Pos,
-	text: string,
+	kind:     Diagnostic_Kind,
+	pos:      tokenizer.Pos,
+	text:     string,
+	instance: ^Instance, // the one with the error, nil outside of generic procedures
 }
 
 Program :: struct {
 	check_nil:       bool, // every accessed pointer must be proved not to be `nil`
 	trace:           Trace_Options,
+	directory:       string, // the checked package
+	flags:           []string, // for `odin check`
 	semantics:       tool_format.Semantics,
 	exported:        map[string]^tool_format.Exported_File, // by full path, only files of the checked package
 	files:           map[string]^ast.File, // by full path, filled lazily
@@ -69,6 +72,13 @@ Program :: struct {
 	procs:           [dynamic]^Procedure, // of the checked package
 	callees:         map[int]^Procedure, // by entity, contains `procs` too, nil when the contract is wrong
 	diagnostics:     [dynamic]Diagnostic,
+
+	generics:        map[Source_Place]Generic_Declaration, // those of the checked package by names in the original source code
+	generated:       map[string]^Generated_File, // by full path, empty when no generic procedure is called
+	instances:       map[int]^Instance, // by entity
+	type_params:     map[int]string, // types for `$T` in instances by entity
+	instance:        ^Instance, // the one being verified or bound, nil outside of generic procedures
+	unused:          [dynamic]string, // generic procedures which are never called, and those nested in them
 }
 
 main :: proc() {
@@ -124,7 +134,8 @@ main :: proc() {
 	counts: [Diagnostic_Kind]int
 	for d in program.diagnostics {
 		counts[d.kind] += 1
-		fmt.printfln("%s(%d:%d) %v: %s", d.pos.file, d.pos.line, d.pos.column, d.kind, d.text)
+		instance := strings.concatenate({"with ", d.instance.text, ": "}) if d.instance != nil else ""
+		fmt.printfln("%s(%d:%d) %v: %s%s", d.pos.file, d.pos.line, d.pos.column, d.kind, instance, d.text)
 	}
 	fmt.printfln("%d errors, %d unproved", counts[.Error], counts[.Unproved])
 	fmt.print(summarize(program))
@@ -138,25 +149,31 @@ main :: proc() {
 
 // Lists procedures which the result relies on, although they aren't proved.
 summarize :: proc(p: ^Program) -> string {
-	proved_count, total_count := 0, 0
+	// Instances of one procedure are counted together, it's proved only when all of them are.
+	is_proved: map[Source_Place]bool
 	not_proved, trusted: [dynamic]string
 	for procedure in p.procs {
 		if procedure.proof != nil && procedure.proof.trusted {
-			append(&trusted, procedure.name)
+			if !slice.contains(trusted[:], procedure.name) {
+				append(&trusted, procedure.name)
+			}
 		} else if procedure.failed {
-			append(&not_proved, procedure.name)
-			total_count += 1
-		} else if procedure.lit.body != nil {
-			proved_count += 1
-			total_count += 1
+			if is_proved[procedure.origin] or_else true {
+				append(&not_proved, procedure.name)
+			}
+			is_proved[procedure.origin] = false
+		} else if procedure.lit.body != nil && procedure.origin not_in is_proved {
+			is_proved[procedure.origin] = true
 		}
 	}
+	total_count := len(is_proved)
+	proved_count := total_count - len(not_proved)
 	for _, callee in p.callees {
 		if callee != nil && callee.builtin == .None && callee.proof != nil && !slice.contains(p.procs[:], callee) {
 			append(&trusted, callee.name)
 		}
 	}
-	if len(p.procs) == 0 {
+	if len(p.procs) + len(p.unused) == 0 {
 		return "" // there are none, or proofs can't be parsed
 	}
 	b := strings.builder_make()
@@ -169,31 +186,83 @@ summarize :: proc(p: ^Program) -> string {
 		slice.sort(trusted[:])
 		fmt.sbprintfln(&b, "trusted: %s", strings.join(trusted[:], ", "))
 	}
+	if len(p.unused) > 0 {
+		unused := slice.clone(p.unused[:])
+		slice.sort(unused)
+		fmt.sbprintfln(&b, "generic and never called, so not verified: %s", strings.join(unused, ", "))
+	}
 	return strings.to_string(b)
 }
 
 report :: proc(p: ^Program, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: string, args: ..any) {
-	append(&p.diagnostics, Diagnostic{kind, pos, fmt.aprintf(format, ..args)})
+	diagnostic := Diagnostic{kind, original_pos(p, pos), fmt.aprintf(format, ..args), p.instance if kind == .Error else nil}
+	if p.instance != nil { // others can have the same problem
+		for d in p.diagnostics {
+			if d.kind == kind && d.pos == diagnostic.pos && d.text == diagnostic.text {
+				return
+			}
+		}
+	}
+	append(&p.diagnostics, diagnostic)
+}
+
+run_odin :: proc(command: []string, is_quiet := false) -> (stdout: string, ok: bool) {
+	state, out, err_out, err := os.process_exec({command = command}, context.allocator)
+	if err != nil {
+		fmt.eprintfln("Cannot run odin: %v", err)
+		return "", false
+	}
+	if !state.success || state.exit_code != 0 {
+		if !is_quiet {
+			fmt.eprint(string(out))
+			fmt.eprint(string(err_out))
+		}
+		return "", false
+	}
+	return string(out), true
+}
+
+// With `overlay` it prints no errors of the compiler, because they would be about the generated source code.
+export_semantics :: proc(p: ^Program, overlay := "") -> (semantics: tool_format.Semantics, ok: bool) {
+	semantics_file, temp_err := os.create_temp_file("", "odin-prove-*.cbor")
+	if temp_err != nil {
+		fmt.eprintfln("Cannot create a temporary file: %v", temp_err)
+		return
+	}
+	semantics_path := strings.clone(os.name(semantics_file))
+	os.close(semantics_file)
+	defer os.remove(semantics_path)
+
+	command: [dynamic]string
+	append(&command, "odin", "check", p.directory, "-no-entry-point", "-export-semantics:cbor")
+	append(&command, strings.concatenate({"-export-semantics-file:", semantics_path}))
+	for flag in p.flags {
+		is_about_style := strings.has_prefix(flag, "-vet") || flag == "-strict-style" || flag == "-warnings-as-errors"
+		if overlay == "" || !is_about_style {
+			append(&command, flag)
+		}
+	}
+	if overlay != "" {
+		append(&command, strings.concatenate({"-overlay:", overlay}))
+	}
+	run_odin(command[:], is_quiet = overlay != "") or_return
+
+	data, read_err := os.read_entire_file(semantics_path, context.allocator)
+	if read_err != nil {
+		fmt.eprintfln("Cannot read %s: %v", semantics_path, read_err)
+		return
+	}
+	if err := tool_format.unmarshal_semantics(data, &semantics); err != nil {
+		fmt.eprintfln("Cannot decode the output of `odin check -export-semantics`: %v", err)
+		return
+	}
+	return semantics, true
 }
 
 // Everything is allocated with `context.allocator` and never freed. Prints why when it fails.
 check :: proc(
 	target: string, flags: []string, check_nil := false, contracts := "", trace_options := Trace_Options{},
 ) -> (p: ^Program, ok: bool) {
-	run_odin :: proc(command: []string) -> (stdout: string, ok: bool) {
-		state, out, err_out, err := os.process_exec({command = command}, context.allocator)
-		if err != nil {
-			fmt.eprintfln("Cannot run odin: %v", err)
-			return "", false
-		}
-		if !state.success || state.exit_code != 0 {
-			fmt.eprint(string(out))
-			fmt.eprint(string(err_out))
-			return "", false
-		}
-		return string(out), true
-	}
-
 	// Before dev-2026-12a larger structures were passed by reference, so the callee could change or free its parameter.
 	// The version is written as `odin version dev-2026-12-nightly:0cb00f8`, only the hash differs from dev-2026-12.
 	version := strings.trim_space(run_odin({"odin", "version"}) or_return)
@@ -221,34 +290,13 @@ check :: proc(
 		return nil, false
 	}
 
-	semantics_file, temp_err := os.create_temp_file("", "odin-prove-*.cbor")
-	if temp_err != nil {
-		fmt.eprintfln("Cannot create a temporary file: %v", temp_err)
-		return nil, false
-	}
-	semantics_path := strings.clone(os.name(semantics_file))
-	os.close(semantics_file)
-	defer os.remove(semantics_path)
-
-	command: [dynamic]string
-	append(&command, "odin", "check", directory, "-no-entry-point", "-export-semantics:cbor")
-	append(&command, strings.concatenate({"-export-semantics-file:", semantics_path}))
-	append(&command, ..flags)
-	run_odin(command[:]) or_return
-
-	data, read_err := os.read_entire_file(semantics_path, context.allocator)
-	if read_err != nil {
-		fmt.eprintfln("Cannot read %s: %v", semantics_path, read_err)
-		return nil, false
-	}
-	if err := tool_format.unmarshal_semantics(data, &p.semantics); err != nil {
-		fmt.eprintfln("Cannot decode the output of `odin check -export-semantics`: %v", err)
-		return nil, false
-	}
+	p.directory, p.flags = directory, flags
+	p.semantics = export_semantics(p) or_return
 	if len(p.semantics.exported) == 0 {
 		fmt.eprintfln("Semantics of %s weren't exported", target)
 		return nil, false
 	}
+	instantiate(p)
 	for _, i in p.semantics.entities {
 		add_type(p, i)
 	}
@@ -303,8 +351,9 @@ check :: proc(
 			outer:    string, // name of the procedure being visited
 			known:    map[^ast.Proc_Lit]struct{}, // those with a name
 			foreign_end: int, // offset where the last `foreign` block ends
+			is_unused:   bool, // it's in a generic procedure which is never called
 		}
-		collector := Collector{p, file, &exported, "", nil, 0}
+		collector := Collector{p, file, &exported, "", nil, 0, false}
 		visitor := ast.Visitor {
 			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
 				if node == nil {
@@ -320,6 +369,9 @@ check :: proc(
 				#partial switch n in node.derived {
 				case ^ast.Proc_Lit:
 					if n not_in c.known {
+						if c.is_unused {
+							return nil
+						}
 						report(c.p, .Error, n.pos, "procedure without a name isn't supported yet")
 						return nil
 					}
@@ -389,8 +441,29 @@ check :: proc(
 						return v
 					}
 					c.known[lit] = {}
-					name := ident.name if c.outer == "" else strings.concatenate({c.outer, ".", ident.name})
 					entity := find_entity(c.p, c.file, ident.pos.offset, is_definition = true)
+					origin := origin_of(c.p, c.file.fullpath, ident.pos.offset)
+					instance := c.p.instances[entity]
+					name := ident.name if instance == nil else instance.declaration.name.name
+					if c.outer != "" {
+						name = strings.concatenate({c.outer, ".", name})
+					}
+					if c.is_unused || is_generic(lit) && instance == nil {
+						declaration := c.p.generics[{origin.path, origin.offset, -1}]
+						for _, other in c.p.instances {
+							if other.declaration == declaration {
+								return nil
+							}
+						}
+						if !slice.contains(c.p.unused[:], name) {
+							append(&c.p.unused, name)
+						}
+						outer, was_unused := c.outer, c.is_unused
+						c.outer, c.is_unused = name, true
+						ast.walk(v, lit.body)
+						c.outer, c.is_unused = outer, was_unused
+						return nil
+					}
 					procedure: ^Procedure
 					if entity >= 0 {
 						procedure, _ = make_procedure(c.p, name, entity, c.file, lit)
@@ -398,6 +471,14 @@ check :: proc(
 					if procedure == nil {
 						report(c.p, .Error, ident.pos, "the declaration of `%s` isn't supported yet", name)
 						return nil
+					}
+					procedure.origin = {origin.path, origin.offset, -1}
+					if origin.instance >= 0 {
+						for _, other in c.p.instances {
+							if other.id == origin.instance {
+								procedure.instance = other
+							}
+						}
 					}
 					append(&c.p.procs, procedure)
 					c.p.callees[entity] = procedure
@@ -423,18 +504,34 @@ check :: proc(
 
 	// All contracts are needed before the first call is bound.
 	are_contracts_bound := bind_predicates(p, proofs)
-	bound_proofs: map[string]struct{}
+	bound_proofs: map[string]Source_Place // declarations by names
+	defer p.instance = nil
 	for procedure in p.procs {
 		proof := proofs.procs[procedure.name]
 		if proof == nil {
 			continue
 		}
-		if procedure.name in bound_proofs {
+		p.instance = procedure.instance
+		if (bound_proofs[procedure.name] or_else procedure.origin) != procedure.origin {
 			report(p, .Error, proof.pos, "there are several procedures `%s`", procedure.name)
 			procedure.failed = true
 			continue
 		}
-		bound_proofs[procedure.name] = {}
+		bound_proofs[procedure.name] = procedure.origin
+		if procedure.instance != nil { // types are different in each of them
+			proof = new_clone(proof^)
+			proof.contracts = slice.clone(proof.contracts)
+			for &contract in proof.contracts {
+				contract.assertion = clone_assertion(contract.assertion)
+			}
+			proof.loops = slice.clone(proof.loops)
+			for &loop in proof.loops {
+				loop.invariants = slice.clone(loop.invariants)
+				for &invariant in loop.invariants {
+					invariant = clone_assertion(invariant)
+				}
+			}
+		}
 		procedure.proof = proof
 		procedure.failed = !bind_contracts(p, procedure, proofs)
 		are_contracts_bound &&= !procedure.failed
@@ -455,17 +552,20 @@ check :: proc(
 			}
 		}
 	}
+	p.instance = nil
 	for name, proof in proofs.procs {
-		if name not_in bound_proofs {
+		if name not_in bound_proofs && !slice.contains(p.unused[:], name) {
 			report(p, .Error, proof.pos, "procedure `%s` doesn't exist in the package", name)
 		}
 	}
 
 	for procedure in p.procs {
 		if procedure.lit.body != nil && (procedure.proof == nil || !procedure.proof.trusted) {
+			p.instance = procedure.instance
 			bind_proc(p, procedure, proofs)
 		}
 	}
+	p.instance = nil
 	if p.trace.procedure != "" {
 		is_found := false
 		for procedure in p.procs {
@@ -538,13 +638,19 @@ load_file :: proc(p: ^Program, path: string) -> ^ast.File {
 		return file
 	}
 	p.files[path] = nil
-	src, err := os.read_entire_file(path, context.allocator)
-	if err != nil {
-		return nil
+	src: string
+	if generated := p.generated[path]; generated != nil {
+		src = generated.text
+	} else {
+		data, err := os.read_entire_file(path, context.allocator)
+		if err != nil {
+			return nil
+		}
+		src = string(data)
 	}
 	file := ast.new(ast.File, {file = path}, tokenizer.Pos{file = path, offset = len(src)})
 	file.fullpath = path
-	file.src = string(src)
+	file.src = src
 	odin_parser := parser.default_parser()
 	if !parser.parse_file(&odin_parser, file) || file.syntax_error_count > 0 {
 		return nil

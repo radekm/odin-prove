@@ -401,8 +401,9 @@ find_state :: proc(v: ^Verifier, state: State, contracts: []Contract = nil, with
 add_diagnostic :: proc(v: ^Verifier, kind: Diagnostic_Kind, pos: tokenizer.Pos, format: string, args: ..any) {
 	v.procedure.failed = true
 	trace(v, "%v: %s", kind, fmt.tprintf(format, ..args))
+	original := original_pos(v.p, pos)
 	for d in v.p.diagnostics {
-		if d.kind == kind && d.pos == pos {
+		if d.kind == kind && d.pos == original { // other instances can have the same problem
 			return
 		}
 	}
@@ -1559,7 +1560,9 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 	}
 	live: [dynamic]Live_Place
 	for param, i in procedure.params {
-		collect_live(p, &live, mentioned[:], {param = i, name = param.name, type = param.type})
+		if !param.is_constant {
+			collect_live(p, &live, mentioned[:], {param = i, name = param.name, type = param.type})
+		}
 	}
 	for contract in procedure.proof.contracts if procedure.proof != nil else nil {
 		if contract.kind != .Ensures {
@@ -3304,8 +3307,8 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 				}
 				for chunk in v.chunks {
 					if reason == "" && chunk.kind == .Block && chunk.pointer == wanted.pointer {
-						reason = fmt.aprintf("\n\towned here: `%s` (from %d:%d)", describe_chunk(v, chunk), chunk.pos.line,
-						                     chunk.pos.column)
+						reason = fmt.aprintf("\n\towned here: `%s` (from %s)", describe_chunk(v, chunk),
+						                     position_text(v.p, chunk.pos))
 					}
 				}
 				fail(v, v.pos, "%s, but it isn't proved that `%s` uses allocator `%s`%s", scope.purpose,
@@ -4064,7 +4067,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 	explain: for term >= 0 { // it's for structures and arrays, they can have several pointers
 		#reverse for lost in v.lost {
 			if mentions(v, lost.chunk, kind, term) {
-				fmt.sbprintf(&b, "\n\tlost at %d:%d: %s", lost.lost_pos.line, lost.lost_pos.column, lost.reason)
+				fmt.sbprintf(&b, "\n\tlost at %s: %s", position_text(v.p, lost.lost_pos), lost.reason)
 				break explain
 			}
 		}
@@ -4094,7 +4097,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 			continue
 		}
 		separator := ", " if owns_something else ""
-		fmt.sbprintf(&b, "%s`%s` (from %d:%d)", separator, text, chunk.pos.line, chunk.pos.column)
+		fmt.sbprintf(&b, "%s`%s` (from %s)", separator, text, position_text(v.p, chunk.pos))
 		owns_something = true
 	}
 	if !owns_something {
@@ -4106,7 +4109,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 		is_global := chunk.allocator == v.forever && strings.has_prefix(name, "&")
 		if chunk.allocator != v.static && !is_global && name != "?" && name != "nil" {
 			strings.write_string(&b, "\n\tavailable here: " if is_first else ", ")
-			fmt.sbprintf(&b, "`%s` (from %d:%d)", describe_chunk(v, chunk), chunk.pos.line, chunk.pos.column)
+			fmt.sbprintf(&b, "`%s` (from %s)", describe_chunk(v, chunk), position_text(v.p, chunk.pos))
 			is_first = false
 		}
 	}

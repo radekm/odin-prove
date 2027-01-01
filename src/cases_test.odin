@@ -45,7 +45,8 @@ test_cases :: proc(t: ^testing.T) {
 					is_found := false
 					for d, j in p.diagnostics {
 						is_here := d.pos.line == i + 1 && d.pos.file == entry.fullpath
-						if is_here && d.kind == kind && strings.contains(d.text, expected) {
+						text := strings.concatenate({"with ", d.instance.text, ": ", d.text}) if d.instance != nil else d.text
+						if is_here && d.kind == kind && strings.contains(text, expected) {
 							found[j], is_found = true, true
 						}
 					}
@@ -74,6 +75,8 @@ test_summary :: proc(t: ^testing.T) {
 	expect_summary(t, "scratch_arena", "1 of 1 procedures proved\ntrusted: strings.clone, strings.concatenate\n")
 	expect_summary(t, "summary",
 	               "1 of 4 procedures proved\nnot proved: outer.inner, unsupported, wrong\ntrusted: never_called\n")
+	expect_summary(t, "generic",
+	               "22 of 22 procedures proved\ngeneric and never called, so not verified: never_called, never_called.nested\n")
 	expect_summary(t, "endless_predicates", "0 of 1 procedures proved\nnot proved: look\n") // nothing is verified
 }
 
@@ -89,7 +92,8 @@ test_examples :: proc(t: ^testing.T) {
 		testing.expect_value(t, summarize(p), expected)
 	}
 	expect_example(t, "intrusive_list", `15 of 15 procedures proved
-trusted: iterate_next, iterate_prev, iterator_from_node, iterator_head, iterator_tail, remove_by_proc, remove_by_proc_contextless
+trusted: remove_by_proc, remove_by_proc_contextless
+generic and never called, so not verified: iterate_next, iterate_prev, iterator_from_node, iterator_head, iterator_tail
 `)
 	expect_example(t, "slashpath", `17 of 17 procedures proved
 trusted: strings.clone, strings.contains, strings.join, strings.last_index, strings.split, utf8.decode_rune_in_string

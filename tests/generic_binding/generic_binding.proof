@@ -1,0 +1,33 @@
+proc owned_number:
+    requires owns x from a // ERROR: expected a pointer, a slice or a string, found type `int`
+
+proc owned_structure:
+    requires owns x from a // ERROR: expected a pointer, a slice or a string, found type `Item`
+
+proc use_owned:
+
+proc takes_box:
+
+proc use_box:
+
+proc passed:
+
+proc use_passed:
+
+proc generic_by_value:
+
+proc use_by_value:
+
+proc use_by_value.id:
+
+proc use_without_contract:
+
+proc take_same:
+
+proc use_same:
+
+proc use_other_same:
+
+trusted proc variadic: // UNPROVED: the contract of `variadic` is trusted
+
+proc use_variadic:

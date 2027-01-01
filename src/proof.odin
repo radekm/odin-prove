@@ -99,6 +99,22 @@ opposite_kind :: proc(kind: Assertion_Kind) -> (opposite: Assertion_Kind, ok: bo
 	return
 }
 
+// Only for assertions which aren't bound yet.
+clone_assertion :: proc(assertion: ^Assertion) -> ^Assertion {
+	clone := new_clone(assertion^)
+	clone.values = slice.clone(assertion.values)
+	clone.parts = slice.clone(assertion.parts)
+	for &part in clone.parts {
+		part = clone_assertion(part)
+	}
+	for bound in ([]^^Path{&clone.low, &clone.high}) {
+		if bound^ != nil {
+			bound^ = new_clone(bound^^)
+		}
+	}
+	return clone
+}
+
 Path_Root :: enum {
 	Unbound,
 	Nil,

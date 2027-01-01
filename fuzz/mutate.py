@@ -9,11 +9,11 @@ With `-tests` it runs only the tests, which is much faster.
 import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
-# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past` and
-# `nil`
+# `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past`,
+# `nil` and `owned`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
 # `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
-# `returned`, `previous` and `slices`
+# `returned`, `previous`, `slices` and `owned`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -42,8 +42,8 @@ M={
 'loansource':('heap','			if allocator == other || is_param && other == v.live {','			if allocator == other || is_param {'),
 'loanpart':('heap','		if !slice.contains(outer_reach.chunks, id) {\n			return false','		if false {\n			return false'),
 'loanfrom':('heap','		is_source := !has_source || is_place_in(v.p, place, assertion.values[1])\n','		is_source := !(has_source && !is_place_in(v.p, place, assertion.values[1]) || !has_source && i == 0)\n'),
-'loanflag':('heap','				if depends_on_numbers(v.p, chunk.predicate.body) {\n','				if false && depends_on_numbers(v.p, chunk.predicate.body) {\n'),
-'loanflagcall':('heap','				is_changed := depends_on_numbers(v.p, chunk.predicate.body)\n','				is_changed := false\n'),
+'loanflag':('heap','\t\t\t\tif depends_on_numbers(v.p, chunk.predicate) {\n','\t\t\t\tif false && depends_on_numbers(v.p, chunk.predicate) {\n'),
+'loanflagcall':('heap','\t\t\t\tis_changed := depends_on_numbers(v.p, chunk.predicate)\n','\t\t\t\tis_changed := false\n'),
 'walksource':('heap','	if source.is_loan && find_loan(v, source.region) < 0 {','	if false && source.is_loan {'),
 'walkpart':('heap','	if !is_part_of(v, region_of(v, reach), region) {','	if false && len(reach.chunks) > 0 {'),
 'walkreach':('heap','	region := region_of(v, reach)\n	add_shared','	region := region_of(v, {allocators = reach.allocators})\n	add_shared'),
@@ -101,8 +101,8 @@ M={
 'slicedelete':('verify','	index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n		if index < 0 {\n			fail(v, expr.pos, "`%s` needs `%s`, which','	index, _ := find_owned_array(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n		if index < 0 {\n			fail(v, expr.pos, "`%s` needs `%s`, which'),
 'sliceempty':('verify','		if decide(v, is_null(v, pointer)) {\n			break','		if decide(v, is_empty(v, args[0])) {\n			break'),
 'sliceown':('heap','		index := find_block(v, wanted.pointer, wanted.type)\n','		index, _ := find_owned_array(v, wanted.pointer, wanted.type)\n'),
-'slicepartempty':('verify','		assume(v, make_equal(s, is_empty(v, part), make_equal(s, low, high)))\n','		assume(v, is_empty(v, part))\n'),
-'slicehigh':('verify','			part.fields[1].term = high\n','			part.fields[1].term = make_integer(s, 0)\n'),
+'slicepartempty':('verify','		part.fields[1].term = make_subtract(s, high, low)\n','		part.fields[1].term = make_subtract(s, high, low)\n		assume(v, is_empty(v, part))\n'),
+'slicehigh':('verify','		part.fields[1].term = make_subtract(s, high, low)\n','		part.fields[1].term = make_integer(s, 0) if low == zero else make_subtract(s, high, low)\n'),
 'slicemoved':('heap','				return check_shared(v, base, base_type, allocator, pos, base_purpose)\n','				_, _, _ = base, base_type, base_purpose\n				return true\n'),
 'slicelivepart':('heap','					check_live(v, visited, contents, memory_type(v.p, type), pos, purpose) or_return\n','					_ = contents\n'),
 'slicestored':('verify','	if is_static(v, element, type) {\n','	if is_static(v, element, type) || true {\n'),
@@ -159,13 +159,13 @@ M={
 'arrayroot':('verify','		case ^ast.Index_Expr:\n			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); kind != .Array {','		case ^ast.Index_Expr:\n			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); true || kind != .Array {'),
 'arrayread':('verify','	if is_element {\n		share(','	if is_element && !is_plain(v.p, type) && len(values) > 0 {\n		return values[len(values) - 1]\n	}\n	if is_element {\n		share('),
 'arrayfree':('heap',"			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				continue\n			}\n","			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				return find_block(v, address.base, address.struct_type, can_split)\n			}\n"),
-'arrayoutside':('verify','			check_index(v, e, make_integer(v.solver, array_length(array))) or_return\n			place.fields','			check_index(v, e, make_integer(v.solver, array_length(array) + 9)) or_return\n			place.fields'),
+'arrayoutside':('verify','			element.at = check_index(v, e, make_integer(v.solver, array_length(array))) or_return\n			place.fields','			element.at = check_index(v, e, make_integer(v.solver, array_length(array) + 9)) or_return\n			place.fields'),
 'arraysizes':('types','		return a_definition[:a_end] == b_definition[:b_end] &&\n','		return b_end > 0 &&\n'),
 'structfield':('verify','				value.fields[index] = part //','				_ = part //'),
 'structname':('bind','		if field.name != ident.name {\n','		if i != order {\n'),
 'structposition':('bind','		return order, fields[order].type, value, true','		return len(fields) - 1 - order, fields[order].type, value, true'),
 'structorder':('verify','		for elem, i in e.elems { //','		#reverse for elem, i in e.elems { //'),
-'structlarge':('verify','		value = make_value(v, type, is_zero = true)\n		for elem, i in e.elems','		value = make_value(v, type, is_zero = true)\n		for &field in value.fields {\n			field.term = make_integer(s, 0) if field.term == OPAQUE && len(field.fields) == 0 else field.term\n		}\n		for elem, i in e.elems'),
+'structlarge':('verify','		value = make_value(v, type, is_zero = true)\n		contents: Value','		value = make_value(v, type, is_zero = true)\n		for &field in value.fields {\n			field.term = make_integer(s, 0) if field.term == OPAQUE && len(field.fields) == 0 else field.term\n		}\n		contents: Value'),
 'structargument':('bind','	return literal if is_literal && literal.type == nil && kind == .Slice else nil','	return literal if is_literal && kind != .Unknown else nil'),
 'exitcast':('verify','	if is_from_known && is_to_known && to_low <= from_low && from_high <= to_high {','	if is_from_known && is_to_known {'),
 'exitword':('verify','integer_range(v.p, to, word_bits = 32)','integer_range(v.p, to, word_bits = 64)'),
@@ -236,9 +236,9 @@ M={
 'boolkeeps':('heap','		if assertion.kind != .Equal {\n','		if assertion.kind == .True || assertion.kind == .False {\n			return true\n		}\n		if assertion.kind != .Equal {\n'),
 'eachfirst':('heap','		for element in eval_elements(v, scope, assertion) or_return {\n			scope.element = element\n			consume(','		elements := eval_elements(v, scope, assertion) or_return\n		for element in elements[:min(1, len(elements))] {\n			scope.element = element\n			consume('),
 'eachlast':('heap','		for element in eval_elements(v, scope, assertion) or_return {\n			scope.element = element\n			consume(','		elements := eval_elements(v, scope, assertion) or_return\n		for element in elements[max(1, len(elements)) - 1:] {\n			scope.element = element\n			consume('),
-'eachowned':('heap','			if is_candidate && proves(v, make_equal(v.solver, owned.pointer, pointer)) {\n','			if is_candidate {\n'),
+'eachowned':('heap','		if is_candidate && proves(v, make_equal(v.solver, candidate.pointer, data_pointer(array))) {\n','		if is_candidate {\n'),
 'eachoutside':('bind','			if values[0].root != .Element {\n','			if false {\n'),
-'eachpointer':('bind','				if pointed_type(p, type) != "" {\n					report(p, .Error, values[0].pos, "`%s` can\'t','				if false {\n					report(p, .Error, values[0].pos, "`%s` can\'t'),
+'eachpointer':('bind','				if pointed_type(p, type) != "" && !names.each.owns_elements {\n					report(p, .Error, values[0].pos, "`%s` can\'t','				if false {\n					report(p, .Error, values[0].pos, "`%s` can\'t'),
 'eachsource':('bind','			visible.each = nil // all elements are in the same memory\n',''),
 'eachmention':('heap','if path.root == .Element && len(path.steps) == 0 else','if path.root == .Element else'),
 'eachregion':('heap','		append(&steps, "[_]")\n','		clear(&steps)\n'),
@@ -257,10 +257,10 @@ M={
 'dynaspreadempty':('verify', '		} else if !decide(v, is_empty(v, value)) {\n', '		} else {\n'),
 'dynapop':('verify', '		check_bounds(v, expr, make_less(s, zero, length)) or_return\n', '		assume(v, make_less(s, zero, length))\n'),
 'dynadelete':('verify', '		lose_chunk(v, index, fmt.aprintf("`%s`", expr_text(v, expr)))\n\n	case .Append', '		_ = index\n\n	case .Append'),
-'dynapart':('verify', '			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name)\n', '			_, _ = name, base_type\n			value.fields[0] = whole.fields[0]\n'),
+'dynapart':('verify', '			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name, zero)\n', '			_, _ = name, base_type\n			value.fields[0] = whole.fields[0]\n'),
 'dynareread':('verify', '	return kind == .Dynamic && root_entity(v, expr) >= 0\n', '	return false && kind == .Dynamic\n'),
 'dynaloop':('verify','array) if array != nil else -1\n				if entity >= 0 && entity not_in','array) if array != nil else -1\n				if false && entity not_in'),
-'dynalonger':('verify', '			assume(v, make_or(s, has_error, make_and(s, make_less(', '			assume(v, make_or(s, FALSE, make_and(s, make_less('),
+'dynalonger':('verify', '			assume(v, make_or(s, has_error, make_and(s, make_equal(s, results[0].term, make', '			assume(v, make_or(s, FALSE, make_and(s, make_equal(s, results[0].term, make'),
 'dynamake':('verify', '		assume(v, make_or(s, has_memory, is_nil))\n', '		_ = is_nil\n		assume(v, has_memory)\n'),
 'dynaresize':('verify', '		assume(v, make_or(s, has_error, make_equal(s, new_length, wanted)', '		assume(v, make_or(s, FALSE, make_equal(s, new_length, wanted)'),
 'dynareserve':('verify', '		assume(v, make_or(s, has_error, make_not(s, make_less(s, new_capacity, capacity))))\n', '		assume(v, make_not(s, make_less(s, new_capacity, capacity)))\n'),
@@ -326,6 +326,37 @@ M={
 'nilproduce':('heap','		} else if owns_nothing(v, scope, block, value, assertion) {\n','		} else if false {\n'),
 'nilelements':('heap','	nothing.value = make_value(v, memory.type, is_zero = true)\n','	nothing.value = {}\n'),
 'nilguard':('bind','assertion.kind == .Owns && path_kind(p, values[0]) == .Pointer','assertion.kind == .Owns'),
+'ownedsplit':('heap','\t\tbefore.high, after.low = index, make_add(s, index, make_integer(s, 1))\n','\t\tbefore.high, after.low = index, index\n'),
+'ownedbefore':('heap','\t\tbefore.high, after.low = index, make_add(s, index, make_integer(s, 1))\n','\t\tbefore.high, after.low = make_add(s, index, make_integer(s, 1)), make_add(s, index, make_integer(s, 1))\n'),
+'ownedstore':('verify','\t\t\t\tblock.elements[i].value = replace(v, element, fields[0].type, fields[1:], value)\n','\t\t\t\t_ = replace(v, element, fields[0].type, fields[1:], value)\n'),
+'ownedunknown':('verify','\t\t\t\tblock.elements, block.ranges = nil, nil\n',''),
+'ownedelement':('heap','\t\t\tconsume_element(v, with_element(wanted.holds, element.value), purpose) or_return\n','\t\t\t_ = purpose\n'),
+'ownedbody':('heap','\t\t\tselected, is_same = i, implies(v, range.holds, wanted.holds)\n','\t\t\tselected, is_same = i, range.holds.predicate != nil\n'),
+'ownedany':('heap','\t\t\t\tv.chunks = make([dynamic]Chunk)\n\t\t\t\tif','\t\t\t\tv.chunks = slice.clone_to_dynamic(chunks[:])\n\t\t\t\tif'),
+'ownedimplied':('heap','\t\t\t\tconsume_element(v, with_element(wanted.holds, element), purpose) or_return\n','\t\t\t\t_ = purpose\n'),
+'ownedtwice':('heap','\t\t\t\tappend(&kept, before, after)\n','\t\t\t\tappend(&kept, range)\n'),
+'ownedbounds':('heap','\tif !proves(v, is_inside) {\n','\tif false {\n'),
+'ownedshift':('heap','\t\t\tappend(&elements, Element{make_add(s, element.index, shift), element.value})\n','\t\t\tappend(&elements, element)\n'),
+'ownedrange':('heap','\t\t\tafter.low, after.high = make_add(s, after.low, shift), make_add(s, after.high, shift)\n',''),
+'ownedremoved':('heap','\t\t\tbefore.high = low\n',''),
+'ownedclip':('verify','\t\treplace_elements(v, array_index, length, OPAQUE, OPAQUE) // longer copies could have known more\n',''),
+'ownedreset':('heap','\t\t\t\t\t\t\tis_kept, range_reason = is_live(v, range.holds.args[j].term, reason)\n','\t\t\t\t\t\t\t_ = j\n'),
+'ownedunnamed':('heap','\t\t\t\t\tif predicate != nil && contains_owns(predicate) {\n','\t\t\t\t\tif false {\n'),
+'ownednumbers':('heap','\t\t\t\t\t\tis_changed = depends_on_numbers(v.p, range.holds.predicate, in_array = true)\n','\t\t\t\t\t\tis_changed = false\n'),
+'ownedlive':('heap','\t\tif is_changed || !keeps_live(v.p, range.holds.predicate, 0) {\n','\t\tif is_changed {\n'),
+'ownedknown':('heap','\t\tif !is_before && !(is_bounded &&','\t\tif false && !is_before && !(is_bounded &&'),
+'ownedcovered':('heap','\t\t\t\tcontinue walk\n\t\t\t}\n\t\t}\n\t\treturn false, true\n\t}\n\treturn true, true\n','\t\t\t\tcontinue walk\n\t\t\t}\n\t\t}\n\t\tbreak\n\t}\n\treturn true, true\n'),
+'ownedloan':('heap','\t\t\t\tloan.reach = join_reach(loan.reach, predicate_reach(holds))\n','\t\t\t\t_ = holds\n'),
+'ownedposition':('verify','\t\tassume(v, make_not(v.solver, make_less(v.solver, position, first_position)))\n','\t\tassume(v, make_equal(v.solver, position, first_position))\n'),
+'ownedoverflow':('verify','\t\thas_result := false\n','\t\thas_result := true\n'),
+'ownedappended':('verify','make_equal(s, new_length, make_add(s, length, results[0].term))','make_equal(s, new_length, make_add(s, length, make_integer(s, i128(max(len(call.args) - 1, 1)))))'),
+'ownedinjected':('verify','\t\t\tis_done = decide(v, results[0].term)\n','\t\t\tis_done = true\n'),
+'ownedmoved':('verify','\t\t\t\t\t\tv.chunks[array_index].elements[i].value = value\n','\t\t\t\t\t\t_, _ = value, i\n'),
+'ownedoffset':('verify','add_part(v, pointer, memory, memory, expr_text(v, expr), low)','add_part(v, pointer, memory, memory, expr_text(v, expr), zero)'),
+'ownedzeros':('verify','\t\t\t\tnew_zeros.high = length\n\t\t\t}\n\t\t}\n','\t\t\t\tnew_zeros.high = length\n\t\t\t}\n\t\t}\n\t\tnew_zeros.low = zero\n'),
+'ownedfacts':('heap','\tvalue = read_fields(v, block.value, {{-1, type, index}}, type, pos)\n\tranges, taken','\tvalue = block.value.fields[0] if len(block.value.fields) > 0 else make_value(v, type, is_zero = true)\n\tranges, taken'),
+'ownedargument':('heap','implies(v, chunk, want) && proves_same(v, chunk.args[0], want.args[0])','implies(v, chunk, want)'),
+'ownedweaker':('heap','\t\t\tif path.root == .Param && path.index > 0 && !proves_same(','\t\t\tif false && !proves_same('),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -341,7 +372,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

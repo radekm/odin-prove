@@ -46,7 +46,8 @@ proc list_destroy:
   `""`. Prázdný řez nebo řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
 - `x`, `!x`: `x` typu `bool` je `true`, nebo `false`.
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
-  tomu použití předcházet `owns`. Alokátory v predikátu musí být jeho parametry.
+  tomu použití předcházet `owns` ukazatele, nebo musí být v [`each`](#each-v-predikátech) o řezu nebo dynamickém poli.
+  Alokátory v predikátu musí být jeho parametry.
 
 Tvrzení smí číst jen paměť, kterou samo vlastní díky předchozímu `owns`. `owns n from a and list(n.next, a)` je tedy
 v pořádku, ale v `list(n.next, a) and owns n from a` se `n.next` přečíst nedá.
@@ -203,7 +204,8 @@ používat nezávisle: je to jiný parametr, nebo procedura vlastní i `arena(b)
 
 `owns p from a` se změní na `p in a`, když je to potřeba, například když se `p` uloží do paměti, která je `in a`. Zpátky
 to nejde a `p` už nejde uvolnit samostatně. Vše, na co `p` ukazuje, musí být také `in a`, takže se s ním převedou i
-bloky vlastněné jeho poli.
+bloky vlastněné jeho poli. Celé seznamy, stromy a pole s vlastněnými prvky se převedou najednou, když z definice predikátu
+nebo z `each` plyne, že vše dosažitelné je z `a`, viz [níže](#převod-prvků-do-arény).
 
 Obsah paměti, která je `in a`, si ověřovač nepamatuje, protože ho mohou změnit jiné ukazatele. Dvě čtení `n.child` mohou
 dát různé hodnoty, takže kontrola na `nil` musí použít lokální proměnnou, když je zapnuté `-check-nil` nebo když
@@ -944,7 +946,7 @@ proc swap:
 ```
 
 - Po `each x in xs: x in a` jsou v aréně jen prvky, řez ne. Vlastněné bloky, které jsou v řezu uložené, se do ní tím převedou.
-- Vnořené `each` a `each` v predikátech zatím nejdou.
+- `each` smí být i v predikátu nebo v jiném `each`, viz [níže](#each-v-predikátech).
 
 ### Vlastněné prvky
 
@@ -1071,8 +1073,120 @@ proc make_nodes:
 Aby se vědělo, které prvky zbývají, potřebuje ověřovač přesné indexy. Zná je u `i + 1` a `i - 1`, i v `i += 1`, když je jisté, že
 výsledek nepřeteče, například po porovnání `i < len(nodes)`. Výsledky jiné aritmetiky nezná.
 
-Zatím nejde vlastnictví prvků v polích pevné délky, převod pole s vlastněnými prvky do arény a samostatné vlastnictví jednoho
-prvku nebo části, například `push(&lists[i], x)` a `sort(nodes[:n])`, kde volaný potřebuje `owns`.
+Zatím nejde samostatné vlastnictví jednoho prvku nebo části, například `push(&lists[i], x)` a `sort(nodes[:n])`, kde volaný
+potřebuje `owns`.
+
+### `each` v predikátech
+
+```
+Tree :: struct {
+	value:    int,
+	children: []^Tree,
+}
+
+destroy_tree :: proc(t: ^Tree, a: Allocator) {
+	if t == nil {
+		return
+	}
+	for c in t.children {
+		destroy_tree(c, a)
+	}
+	delete(t.children, a)
+	free(t, a)
+}
+
+sum :: proc(t: ^Tree) -> int {
+	if t == nil {
+		return 0
+	}
+	total := t.value
+	for c in t.children {
+		total += sum(c)
+	}
+	return total
+}
+```
+
+```
+predicate tree(t: ^Tree, a: Allocator):
+    t == nil or (owns t from a and owns t.children from a and each c in t.children: tree(c, a))
+
+proc destroy_tree:
+    requires tree(t, a)
+    loop 1:
+        invariant owns t from a and owns t.children from a and each x in t.children[index(c):]: tree(x, a)
+
+proc sum:
+    loop 1:
+        invariant t via t
+```
+
+Všichni potomci jsou různí a každý z nich je celý strom. Predikát, který používá sám sebe uvnitř `each` o řezu nebo dynamickém
+poli, už před tím žádné jiné `owns` nepotřebuje: když existuje prvek, vlastní se i paměť pole. U pole pevné délky musí
+předcházet `owns` nějakého ukazatele, stejně jako mimo `each`.
+
+Typy parametrů se píšou stejně jako v Odinu, například `[]^Node`, `[dynamic]^Node` nebo `[4]^Node`.
+
+`each` smí být i přímo v jiném `each`:
+
+```
+destroy_rows :: proc(rows: [][]^Node, a: Allocator) {
+	for row in rows {
+		for n in row {
+			free(n, a)
+		}
+		delete(row, a)
+	}
+	delete(rows, a)
+}
+```
+
+```
+proc destroy_rows:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+    loop 1:
+        invariant owns rows from a
+        invariant each r in rows[index(row):]: (owns r from a and each n in r: owns n from a)
+    loop 2:
+        invariant owns row from a and each m in row[index(n):]: owns m from a
+```
+
+Totéž může říct predikát, což je kratší, když je to potřeba na více místech:
+
+```
+predicate nodes(row: []^Node, a: Allocator):
+    owns row from a and each n in row: owns n from a
+
+proc destroy_rows:
+    requires owns rows from a and each row in rows: nodes(row, a)
+```
+
+Oba zápisy znamenají totéž, takže pole popsané jedním z nich jde předat proceduře, která používá druhý. Ve vnitřním `each` musí
+každé tvrzení mluvit o jeho vlastním prvku, `each row in rows: each n in row: owns row` je chyba.
+
+### Převod prvků do arény
+
+```
+Scene :: struct {
+	root: ^Tree,
+}
+
+set_root :: proc(scene: ^Scene, t: ^Tree, a: Allocator) {
+	scene.root = t
+}
+```
+
+```
+proc set_root:
+    requires scene in a and tree(t, a)
+```
+
+Do arény se převede celý strom najednou a nic z něj už nejde uvolnit samostatně. Ověřovač z definice `tree` pozná, že vše
+dosažitelné z `t` je z `a`. Stejně to funguje pro seznam a pro pole, jehož prvky popisuje `each`. Definice proto musí mluvit
+o všech ukazatelích: u uzlu se jménem samotné `owns n from a` nestačí, musí tam být i `n.name in a`.
+
+Dynamické pole, ze kterého se něco odebralo přes `pop`, `clear` nebo `ordered_remove`, s vlastněnými prvky převést nejde, protože
+jeho starší kopie může pořád obsahovat ukazatele, které jsou teď za koncem.
 
 ### Pole pevné délky
 
@@ -1111,15 +1225,68 @@ Pole `[4]T` je součástí proměnné, struktury nebo bloku, ve kterém leží, 
 - `p[:]` pro `p: ^[4]T` se počítá jako přístup do `p`, stejně jako adresa pole struktury, takže `p` nesmí být `nil`.
 - Když se z lokálního pole vytvoří řez, používá se tím jeho adresa, takže je to
   [proměnná v paměti](#adresy-proměnných): po zániku proměnné už část použít nejde.
-- Ověřovač si pamatuje jen to, které ukazatele se do pole uložily, ne na který index. Pole deklarované bez hodnoty nebo
+- Ověřovač si pamatuje jen to, které ukazatele se do pole uložily, ne na který index, pokud některý kontrakt nebo invariant
+  nemluví o [vlastnictví prvků](#vlastněné-prvky) takového pole. Pole deklarované bez hodnoty nebo
   vytvořené přes `new` obsahuje `nil`. Po `owns` se o [ukazatelích v prvcích](#ukazatele-v-prvcích) neví nic.
 - Statická data, například řetězcové literály, jde ukládat i v cyklu. Když cyklus ukládá jiné ukazatele, ví se za ním
   o prvcích jen to, co říkají invarianty, například `names via s` nebo `each x in names: x in a`.
 - `for x in xs` pole nekopíruje. Každá iterace čte prvek z původní paměti, takže musí zůstat živá a změny z předchozích
   iterací jsou vidět.
 
-Pole v parametru smí obsahovat jen ukazatele, které volající drží [živé](#živé-parametry), nebo ty, o kterých kontrakt říká
-`each x in xs: x in a`.
+Pole v parametru smí obsahovat jen ukazatele, které volající drží [živé](#živé-parametry), nebo ty, o kterých kontrakt něco
+říká v `each`, například `each x in xs: x in a` nebo `each x in xs: owns x from a`.
+
+Prvky jde vlastnit stejně jako u řezů:
+
+```
+Table :: struct {
+	buckets: [64]^Node,
+}
+
+insert :: proc(t: ^Table, n: ^Node, a: Allocator) {
+	i := uint(n.value) % len(t.buckets)
+	n.next = t.buckets[i]
+	t.buckets[i] = n
+}
+
+destroy_table :: proc(t: ^Table, a: Allocator) {
+	for first in t.buckets {
+		n := first
+		for n != nil {
+			next := n.next
+			free(n, a)
+			n = next
+		}
+	}
+	free(t, a)
+}
+```
+
+```
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+predicate table(t: ^Table, a: Allocator):
+    owns t from a and each first in t.buckets: list(first, a)
+
+proc insert:
+    borrows table(t, a)
+    requires owns n from a
+
+proc destroy_table:
+    requires table(t, a)
+    loop 1:
+        invariant owns t from a and each f in t.buckets[index(first):]: list(f, a)
+    loop 2:
+        invariant list(n, a)
+```
+
+- Pole samotné se nevlastní. Stačí, aby šlo přečíst, takže smí být i v parametru, ve výsledku nebo v lokální proměnné:
+  `ensures each n in return: (n == nil or owns n from a)`.
+- Po `other := nodes` obsahují obě pole stejné ukazatele a vlastnictví je jen jednou. Uvolnit prvek jde přes kterékoliv z nich.
+  Když se prvek jednoho z nich změní, vlastnictví ostatních zůstane u něj a o prvcích druhého pole se neví nic.
+- Stejný prvek musí mít dokazatelně stejný index. Dva výsledky `uint(n.value) % 64` jsou pro ověřovač různé, index je proto potřeba
+  uložit do proměnné jako v `insert`.
 
 ## Dynamická pole
 
@@ -1500,5 +1667,5 @@ bound     = operand | NUMBER | "len" "(" operand ")" .
 operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
 root      = NAME | "nil" | ( "param" | "index" ) "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
-type      = { "^" } NAME [ "." NAME ] .
+type      = { "^" | "[" [ NUMBER | "dynamic" ] "]" } NAME [ "." NAME ] .
 ```

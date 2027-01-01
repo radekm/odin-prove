@@ -282,8 +282,7 @@ the list with nodes in local variables too.
   strings.
 - Fields of arrays such as `v.x` or `v.xy`, comparisons of arrays which contain pointers or strings.
 - Addresses of variables and fields and elements of slices and arrays whose size may be zero.
-- Some uses of [owned elements](proofs.md#owned-elements): in fixed arrays and predicates, their conversion to `in a`, and owning a
-  single element or a part of an array separately.
+- Owning a single [element](proofs.md#owned-elements) or a part of an array separately.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
 - A field after `old(...)` and allocators in it, see [proofs](proofs.md#values-from-before-the-call).

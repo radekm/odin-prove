@@ -1,0 +1,22 @@
+predicate flagged(n: ^Node, a: Allocator, b: Allocator):
+    owns n from a and n.data in b and n.next in b and (n.is_freed ==> n.data == nil)
+
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.data in a and (n.is_freed ==> n.data == nil) and nodes(n.next, a))
+
+proc look:
+
+proc mark:
+
+proc find:
+    borrows flagged(n, a, b)
+    ensures return via n
+
+proc bad_call:
+    requires flagged(n, a, b)
+
+proc bad_borrowed:
+    borrows flagged(n, a, b)
+
+proc bad_list:
+    requires nodes(n, a)

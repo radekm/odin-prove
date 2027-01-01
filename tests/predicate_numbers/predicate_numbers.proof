@@ -1,0 +1,18 @@
+predicate filled(n: ^Node, has_data: bool, a: Allocator):
+    owns n from a and n.data in a and n.next in a and (has_data ==> n.data != nil)
+
+predicate flagged(n: ^Node, a: Allocator, b: Allocator):
+    owns n from a and n.data in b and n.next in b and (n.is_freed ==> n.data == nil)
+
+proc look:
+
+proc mark:
+
+proc use:
+    requires owns n from a and owns n.data from a and n.next in b
+
+proc use_unchanged:
+    borrows flagged(n, a, a)
+
+proc by_value:
+    borrows filled(n, has_data, a)

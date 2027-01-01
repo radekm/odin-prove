@@ -389,6 +389,9 @@ totéž volání přebírá: z alokátoru, pro který potřebuje `arena`, nebo b
 o všech ukazatelích ve své paměti říct, že jsou živé. Pro `Node` s poli `next: ^Node` a `name: string` nestačí
 `n == nil or (owns n from a and list(n.next, a))`, chybí `n.name in a`.
 
+Čísla, `bool` a výčty volaný měnit smí. Když predikát závisí na těch ve své paměti, například
+`n.is_freed ==> n.data == nil`, musí ho volající po volání znovu dokázat.
+
 Každé pole struktury předané hodnotou se posuzuje zvlášť: s `requires owns pair.first from a` je živé jen `pair.second`.
 
 ### Vrácení ukazatele ze živého parametru

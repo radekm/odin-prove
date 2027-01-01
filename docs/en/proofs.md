@@ -397,6 +397,9 @@ call takes over: from an allocator for which it needs `arena`, or a block which 
 about all pointers in its memory that they are live. For `Node` with `next: ^Node` and `name: string`
 `n == nil or (owns n from a and list(n.next, a))` isn't enough, `n.name in a` is missing.
 
+The callee can change numbers, booleans and enumerations. When a predicate depends on those in its memory, such as
+`n.is_freed ==> n.data == nil`, the caller must prove it again after the call.
+
 Each field of a structure passed by value is considered separately: with `requires owns pair.first from a` only
 `pair.second` is live.
 

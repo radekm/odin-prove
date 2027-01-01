@@ -42,6 +42,8 @@ M={
 'loansource':('heap','			if allocator == other || is_param && other == v.live {','			if allocator == other || is_param {'),
 'loanpart':('heap','		if !slice.contains(outer_reach.chunks, id) {\n			return false','		if false {\n			return false'),
 'loanfrom':('heap','		is_source := !has_source || is_place_in(v.p, place, assertion.values[1])\n','		is_source := !(has_source && !is_place_in(v.p, place, assertion.values[1]) || !has_source && i == 0)\n'),
+'loanflag':('heap','				if depends_on_numbers(v.p, chunk.predicate.body) {\n','				if false && depends_on_numbers(v.p, chunk.predicate.body) {\n'),
+'loanflagcall':('heap','				is_changed := depends_on_numbers(v.p, chunk.predicate.body)\n','				is_changed := false\n'),
 'walksource':('heap','	if source.is_loan && find_loan(v, source.region) < 0 {','	if false && source.is_loan {'),
 'walkpart':('heap','	if !is_part_of(v, region_of(v, reach), region) {','	if false && len(reach.chunks) > 0 {'),
 'walkreach':('heap','	region := region_of(v, reach)\n	add_shared','	region := region_of(v, {allocators = reach.allocators})\n	add_shared'),

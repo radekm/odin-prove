@@ -46,17 +46,19 @@ Modes:
            various indices, procedures go through them by all kinds of loops and give each other whole arrays or their parts
   nested   `each` in predicates and in another `each`, trees, tables and rows are made, changed, read, freed and moved to an
            arena, fixed arrays with owned elements are also copied and passed by value
+  lent     elements and parts of arrays are given to procedures which own them, some don't return them or free what is there,
+           callers give away several of them at once and use them under different names, variables behave like in `variables`
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15),'lent':(25,16,15)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -134,6 +136,7 @@ drop :: proc(n: ^Node, a: Allocator) { n := n; for n != nil { m := n.next; free(
 grow :: proc(x: ^Box) { append(&x.text, "abc") }
 '''
 if mode=='owned': HEAD='#+feature dynamic-literals\n'+HEAD+'Leaf :: struct { value: int }\nItem :: struct { leaf: ^Leaf, text: string, is_on: bool }\ntouched: int\n'
+if mode=='lent': HEAD+='Leaf :: struct { value: int }\nSlot :: struct { n: ^Leaf, value: int }\nRack :: struct { value: int, slots: [4]Slot }\ntouched: int\n'
 if mode=='nested': HEAD+='''Leaf :: struct { value: int }
 Link :: struct { value: int, next: ^Link }
 Tree :: struct { value: int, children: []^Tree }
@@ -158,6 +161,11 @@ proc drop:
         invariant chain(n, a)
 proc grow:
     borrows owns x and owns x.text
+'''
+LENT_PREDS='''predicate leaf(x: ^Leaf, a: Allocator):
+    x == nil or owns x from a
+predicate slot(s: ^Slot, a: Allocator):
+    owns s and leaf(s.n, a)
 '''
 NESTED_PREDS='''predicate leaf(x: ^Leaf, a: Allocator):
     x == nil or owns x from a
@@ -205,6 +213,7 @@ TY={'b':'bool','R':'(n: ^Node, ok: bool)','O':'^Box','E':'[2]string','F':'[2]^No
 TY|={'1':'[dynamic]int','2':'[dynamic]string','3':'[dynamic]^Node','4':'[dynamic]u8','5':'^[dynamic]int','6':'^[dynamic]string','7':'^[dynamic]^Node','8':'^[dynamic]u8','K':'^Store','i':'^int','A':'^strings.Builder','U':'^Box','u':'^Ends','j':'Box','J':'(first, last: ^Node)','D':'(res: strings.Builder, err: runtime.Allocator_Error)','Y':'(n: ^Node, err: runtime.Allocator_Error)'}
 TY|={'sL':'[]^Leaf','dL':'[dynamic]^Leaf','pL':'^[dynamic]^Leaf','sT':'[]string','dT':'[dynamic]string','pT':'^[dynamic]string','sI':'[]Item','dI':'[dynamic]Item','pI':'^[dynamic]Item','L':'^Leaf' if mode=='owned' else '^[2]^Node','n':'int'}
 if mode=='nested': TY|={'E':'^Leaf','C':'^Link','T':'^Tree','U':'^Twin','B':'^Table','R':'[][]^Leaf','F':'[3]^Leaf','M':'^Grid','O':'^Pool','sE':'[]^Leaf','sT':'[]^Tree','dE':'[dynamic]^Leaf'}
+if mode=='lent': TY|={'E':'^Leaf','P':'^Slot','sS':'[]Slot','pS':'^[dynamic]Slot','K':'^Rack','sE':'[]^Leaf'}
 CTX={'a':'context.allocator','b':'context.temp_allocator'}
 class P:
     fails=None # the type of the error, when the procedure has no other result
@@ -2385,6 +2394,164 @@ def gen_nested(i):
     if R.random()<.15: touch(t,'v',1) if R.random()<.5 else scene(t,'v')
     if outs and R.random()<.25: touch(*R.choice(outs),1)
     return p
+def gen_lent(i):  # slots and leaves, leaves are always from `a`, arrays from `b`, variables are written like in `gen_variables`
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.bor=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None; p.kind=None
+    def L(x,ind=1): p.lines.append(chr(9)*ind+x)
+    def new(k): p.n+=1; return f'{k}{p.n}'
+    def leaf(x): return ch(f'({x} == nil or owns {x} from a)',f'leaf({x}, a)')
+    def each(v,e,part=''): x=new('x'); return f'each {x} in {v}{part}: {leaf(x+".n" if e=="S" else x)}'
+    def one(x): return ch(f'owns {x} and {leaf(x+".n")}',f'slot({x}, a)')
+    def change(x,ind=1):  # of the leaf in the place
+        c=R.random()
+        if c<.45: L(f'free({x}, a)',ind); c=R.random(); L(f'{x} = nil',ind) if c<.5 else L(f'{x} = new(Leaf, a)',ind) if c<.95 else 0
+        elif c<.6: o=new('o'); L(f'{o} := {x}; {x} = nil; free({o}, a)',ind)
+        elif c<.75: L(f'if {x} == nil {{ {x} = new(Leaf, a) }}',ind)
+        elif c<.9: touch(x,ind)
+        else: L(f'{x} = nil',ind)
+    def touch(x,ind=1): t=new('t'); L(f'if {t} := {x}; {t} != nil {{ {t}.value += 1 }}',ind)
+    def pool(*kinds): return [q for q in procs if q.kind in kinds][-25:]
+    KINDS=['change','take','clear','bare','get','two','part','eat','parts','with','live','empty','leaves','hold','holds','reset']
+    c=R.random(); p.kind=KINDS[i] if i<len(KINDS) else ch(*KINDS) if c<.3 else 'whole' if c<.5 else 'use'
+    if p.kind in ('change','take','clear','bare','get'):
+        p.params=[('s','P')]
+        if p.kind=='change': p.bor=[one('s')]; change('s.n'); R.random()<.3 and change('s.n')
+        elif p.kind=='take': p.req=[one('s')]; L('free(s.n, a)')
+        elif p.kind=='clear': p.req=[one('s')]; p.ens=['owns s and s.n == nil']; L('free(s.n, a); s.n = nil')
+        elif p.kind=='bare': p.bor=['owns s']; L(ch('s.n = nil','s.value = 5','s^ = {}'))
+        else: p.ret='E'; p.ens=['return via s']; L('return s.n')
+        return p
+    if p.kind=='two': p.params=[('s','P'),('t','P')]; p.bor=[one('s')+' and '+one('t')]; L(ch('s^, t^ = t^, s^','s.n, t.n = t.n, s.n')); change('s.n') if R.random()<.5 else change('t.n'); return p
+    if p.kind in ('part','eat'):
+        p.params=[('xs','sS')]; (p.bor if p.kind=='part' else p.req).append('owns xs and '+each('xs','S')); low=ch(0,0,1)
+        if p.kind=='eat':
+            if R.random()<.5: p.req=[]; p.req=['owns xs and '+each('xs','S')]; p.ens=['owns xs']
+            x=new('e'); p.loops.append([f'owns xs and {each("xs","S",f"[index({x}):]")}']); L(f'for {x} in xs {{ free({x}.n, a) }}'); return p
+        L(f'if len(xs) > {low} {{'); change(f'xs[{ch(low,f"len(xs) - {low+1}")}].n',2); L('}')
+        if R.random()<.3: L('if len(xs) > 1 { m := len(xs) / 2; xs[0], xs[m] = xs[m], xs[0]'+(f'; f{i}(xs[:m], k, a, b); f{i}(xs[{ch("m","m","m + 1")}:], k, a, b)' if R.random()<.7 else '')+' }'); p.calls|={i} if f'f{i}(' in p.lines[-1] else set()
+        return p
+    if p.kind=='parts': p.params=[('xs','sS'),('ys','sS')]; p.bor=['owns xs and owns ys and '+each('xs','S')+' and '+each('ys','S')]; L('if len(xs) > 0 && len(ys) > 0 {'); L('xs[0], ys[0] = ys[0], xs[0]',2); change(ch('xs[0].n','ys[len(ys) - 1].n'),2); L('}'); return p
+    if p.kind=='with': p.params=[('s','P'),('xs','sS')]; p.bor=[one('s')]; change('s.n'); L('if len(xs) > 0 {'); touch('xs[0].n',2); L('}'); change('s.n'); return p
+    if p.kind=='live': p.params=[('xs','sS')]; p.ens=['return via xs']; p.ret=ch('E','P'); L('if len(xs) == 0 { return nil }'); L(f'return {"&" if p.ret=="P" else ""}xs[{ch("0","len(xs) - 1")}]{".n" if p.ret=="E" else ""}'); return p
+    if p.kind=='empty': p.params=[('xs','sS'),('q','E')]; p.req=['owns xs and (q == nil or owns q from a)']; L('if xs != nil && len(xs) == 0 { free(q, a) }' if R.random()<.7 else 'if len(xs) == 0 { free(q, a); return }'); L('free(q, a)'); return p
+    if p.kind=='leaves':
+        p.params=[('xs','sE')]; p.bor=['owns xs and '+each('xs','E')]; L('if len(xs) > 1 {'); change(f'xs[{ch(0,1,"len(xs) - 1")}]',2); L('xs[0], xs[1] = xs[1], xs[0]',2); L('}'); return p
+    if p.kind=='hold': p.params=[('s','P')]; p.req=[one('s')]; p.ret='P'; p.ens=['owns return and '+leaf('return.n')]; L('return s'); return p  # the caller doesn't know that it's the same
+    if p.kind=='reset': p.params=[('s','P')]; p.req=['owns s']; p.ret='P'; p.ens=['owns return and return.n == nil']; L('s.n = nil; return s'); return p
+    if p.kind=='holds': p.params=[('xs','sS')]; p.req=['owns xs and '+each('xs','S')]; p.ret='sS'; p.ens=['owns return and '+each('return','S')]; L('return xs'); return p
+    # Others work with a whole array.
+    e=p.elem=ch('S','S','S','S','E'); t=p.shape=ch('s','d','F') if e=='E' else ch('s','s','d','K','F'); z='.n' if e=='S' else ''
+    if p.kind=='whole':
+        t=p.shape=ch('s','d','K') if e=='S' else 's'; p.params=[('v',{'s':'s'+e,'d':'pS','K':'K'}[t])]; v={'s':'v','d':'v','K':'v.slots'}[t]; V=v+'^' if t=='d' else v
+        p.own=('owns v and ' if t!='s' else '')+(f'owns {V} and ' if t!='K' else '')+each(V,e); own=lambda: re.sub(r'\bx\d+\b',new('x'),p.own); p.bor=[own()]; L(f'if len({v}) < 3 {{ return }}')
+    else:
+        T='Slot' if e=='S' else '^Leaf'; v=V={'s':'v','d':'v','K':'r.slots','F':'<w>'}[t]
+        if t in 'sd': L(f'v := make([{"" if t=="s" else "dynamic"}]{T}, {ch(3,3,"k")}, b)'); L('if len(v) < 3 { return }' if R.random()<.97 else 'if len(v) < 2 { return }')
+        elif t=='K': L('r := new(Rack, b)'); L('if r == nil { return }')
+        else: L(f'<@w: [4]{T}><!w: [4]{T}>')
+        own=lambda: {'s':'owns v from b and ','d':'owns v from b and ','K':'owns r from b and ','F':''}[t]+each(V.strip('<>'),e)
+        for n in (0,1,2):
+            if R.random()<.7: L(f'{v}[{n}]{z} = new(Leaf, a)')
+        if R.random()<.15: p.arena['a']='borrows'
+    L('j := k % 3; _ = j'); names=[]
+    def index(): return ch('0','0','1','2','j',f'len({v}) - 1')
+    def element():
+        ps=[n for n,c in names if c=='P']
+        if ps and R.random()<.4: return R.choice(ps)
+        x=f'&{v}[{index()}]' if R.random()<.8 else f'&{v}[{ch(0,1)}:][{ch(0,1)}]'
+        if R.random()<.3: o=new('p'); L(f'{o} := {x}; _ = {o}',ind_[0]); names.append((o,'P')); return o
+        return x
+    def part():
+        ps=[n for n,c in names if c=='s']
+        if ps and R.random()<.3: n=R.choice(ps); return n if R.random()<.6 else f'{n}[:0]'
+        lo,hi=ch('','','1','j','2'),ch('','','1','2','j','0',f'len({v})')
+        if lo in ('1','2') and hi and hi in '012' and hi<lo: hi=''
+        if lo=='j' and hi: hi='j + 1' if R.random()<.5 else ''
+        if lo in ('1','2') and hi=='j': hi=''
+        x=f'{v}[{lo}:{hi}]'
+        if R.random()<.3: o=new('s'); L(f'{o} := {x}; _ = {o}',ind_[0]); names.append((o,'s')); return o
+        return x
+    def split():  # two parts which mostly don't overlap
+        m=ch('1','2','j'); x,y=f'{v}[:{m}]',f'{v}[{m if R.random()<.85 else ch("0","1")}:]'; return (x,y) if R.random()<.5 else (y,x)
+    ind_=[1]; outs=[]
+    def step(ind=1):
+        ind_[0]=ind; c=R.random(); kinds=['change','change','take','clear','bare','get','two','part','part','eat','parts','with','live'] if e=='S' else ['leaves']
+        if c<.62 and (qs:=pool(ch(*kinds))):
+            q=R.choice(qs); p.calls.add(q.i); n=len(names)
+            if q.kind in ('change','take','clear','bare','get'): args=element()
+            elif q.kind=='two': x=element(); y=element(); args=f'{x}, {y}' if R.random()<.5 else ch(f'&{v}[0], &{v}[1]',f'&{v}[2], &{v}[j / 2]',f'&{v}[1], &{v}[j]')
+            elif q.kind=='parts': args=', '.join(split()) if R.random()<.8 else f'{part()}, {part()}'
+            elif q.kind=='with': m=ch('0','1','2','j'); args=ch(f'&{v}[{m}], {v}[:{m}]',f'&{v}[{m}], {v}[{m} + 1:]',f'&{v}[{m}], {v}[{m}:]')
+            else: args=part()
+            g=f'f{q.i}({args}, k, a, b)'
+            if q.ret: o=new('r'); L(f'{o} := {g}; _ = {o}',ind); ind==1 and outs.append((q.ret,o))
+            else: L(g,ind)
+            if q.kind in ('take','eat') and R.random()<.5 and q.kind=='take' and args.startswith('&'): touch(f'{v}[{index()}]{z}',ind)
+            if ind>1: del names[n:]
+        elif c<.72: touch(f'{v}[{index()}]{z}',ind)
+        elif c<.8: change(f'{v}[{index()}]{z}',ind)
+        elif c<.84 and names:
+            n,kind=R.choice(names)
+            if kind=='P': touch(f'{n}.n',ind) if R.random()<.7 else change(f'{n}.n',ind)
+            else: L(f'if len({n}) > 0 {{',ind); touch(f'{n}[0]{z}',ind+1); L('}',ind)
+        elif c<.87 and outs: n,o=R.choice(outs); touch(o if n=='E' else f'({o} if {o} != nil else &Slot{{}}).n',ind) if n=='E' else L(f'if {o} != nil {{ {o}.value += 1 }}',ind)
+        elif c<.9: L(f'{v}[0], {v}[{index()}] = {v}[{index()}], {v}[0]' if R.random()<.3 else f'{v}[0], {v}[1] = {v}[1], {v}[0]',ind)
+        elif c<.94 and t=='d':
+            Q='v' if p.kind=='whole' else '&v'; L(ch(f'append({Q}, {"Slot{}" if e=="S" else "nil"})',f'ordered_remove({Q}, 0)' if R.random()<.1 else f'free({v}[0]{z}, a); ordered_remove({Q}, 0)',f'free(pop({Q}){z}, a)')+f'; if len({v}) < 3 {{ return }}' if p.kind=='whole' or R.random()<.05 else f'append({Q}, {"Slot{}" if e=="S" else "nil"})',ind)
+        elif c<.96 and t=='F' and e=='E': o=new('w'); L(f'{o} := {v}; _ = {o}',ind); touch(f'{o}[{index()}]',ind)
+        elif c<.97 and p.arena: L('free_all(a)',ind)
+    if p.kind=='use' and R.random()<.3 and all(pool(x) for x in ('reset','eat','part','leaves')):  # one slot under two names, a part which is freed next to another one, or a copy of a changed array
+        def call(kind,args): q=R.choice(pool(kind)); p.calls.add(q.i); return f'f{q.i}({args}, k, a, b)'
+        x,y=ch(0,1,2),ch(0,1,2); u=R.random()
+        if e=='E':
+            if t!='F': L(f'o := {v}[{x}]; _ = o')
+            else: L(f'o := {v}; _ = o')
+            L(call('leaves',f'{v}[{ch("",1)}:{ch("",2)}]')); R.random()<.8 and touch(f'{v}[{ch(1,1,y)}]'); g='o' if t!='F' else f'o[{x}]'; lose=ch(g,g,f'{v}[{x}]'); L(f'free({lose}, a)'); R.random()<.4 and touch(ch(g,f'{v}[{y}]'))
+        elif u<.5:
+            L(f'o := {call("reset",f"&{v}[{x}]")}'); w=f'{v}[{y}]'
+            if R.random()<.5: L(f'o2 := {call("reset",f"&{v}[{y}]" if y==0 or R.random()<.5 else f"&{v}[1:][{y-1}]")}'); w='o2'
+            for z_ in R.sample([w,'o'],2): L(f'{z_}.n = new(Leaf, a)')
+            L(f'free(o.n, a); free({w}.n, a)')
+        else:
+            m=ch(1,2); z_=[f':{m}',f'{m}:']; R.random()<.3 and z_.reverse(); L(call('eat',f'{v}[{z_[0]}]')); L(call('part',f'{v}[{z_[1]}]')); touch(f'{v}[{ch(2,x)}].n'); touch(f'{v}[{ch(0,y)}].n')
+        return p
+    if p.kind=='use' and e=='S' and R.random()<.4 and pool('hold') and pool('holds'):  # some elements are kept under another name, the array is then used without them
+        for _ in range(ch(0,0,1)): step()
+        m=ch(0,1,2); q=R.choice(pool('hold')); h=R.choice(pool('holds')); p.calls|={q.i,h.i}; o=new('h'); n=ch('0','1','2','j'); lo=ch('0','1','2','j')
+        if t=='F' and R.random()<.5: L('if k == 6 { <w>[0].value = 1 }')
+        if R.random()<.5: L(f'{o} := f{q.i}({ch(f"&{v}[{m}]",f"&{v}[{m}]",f"&{v}[1:][{max(m-1,0)}]")}, k, a, b); _ = {o}'); mine=f'{o}.n'
+        else: m,z_=R.choice([(0,':1'),(0,':2'),(1,'1:2'),(1,'1:'),(2,'2:'),(0,':')]); L(f'{o} := f{h.i}({v}[{z_}], k, a, b); if len({o}) == 0 {{ return }}'); mine=f'{o}[0].n'
+        n=ch(str(m),n)
+        for _ in range(ch(1,1,2,3)):
+            c=R.random()
+            if c<.2: touch(f'{v}[{n}].n')
+            elif c<.4: change(f'{v}[{n}].n')
+            elif c<.55: o2=new('h'); L(f'{o2} := f{q.i}(&{v}[{n}], k, a, b)'); change(f'{o2}.n') if R.random()<.7 else L(f'_ = {o2}')
+            elif c<.7: L(f'free({v}[{n}].n, a); {v}[{n}].n = nil')
+            elif c<.8: o2=new('h'); L(f'{o2} := f{h.i}({v}[{lo}:], k, a, b); if len({o2}) > 0 {{ free({o2}[0].n, a); {o2}[0].n = nil }}')
+            elif c<.9 and (g:=pool('with')): g=R.choice(g); p.calls.add(g.i); L(f'f{g.i}({ch(o if mine.endswith(f"{o}.n") else f"&{o}[0]",f"&{v}[{n}]")}, {v}[{ch("",":1","1:","2:")}{"" if R.random()<.5 else ":"}:], k, a, b)'.replace('::',':').replace('::',':').replace(':1:',':1').replace('1::','1:'))
+            else: step()
+            if R.random()<.5: change(mine)
+        R.random()<.5 and L(f'free({mine}, a); {mine} = nil')
+        if R.random()<.6: L({'s':'delete(v, b)','d':'delete(v)','K':'free(r, b)','F':'_ = k'}[t]); R.random()<.8 and touch(mine)
+        if t=='F' and R.random()<.8: L('_ = k')
+        return p
+    for _ in range(R.randint(1,6)):
+        c=R.random()
+        if c<.15 and e=='S':
+            q=R.choice(pool('change','take','clear','bare','change') or [None])
+            if not q: continue
+            p.calls.add(q.i); x=new('e'); u=R.random(); rest=f'[index({x}):]' if q.kind in ('take','clear') and R.random()<.8 else ''; V_=V.strip('<>')
+            own_=own(); own_=re.sub(r'(each \w+ in )[\w.^]+(?=:)',lambda m: m[1]+V_+rest,own_) if u<.5 else re.sub(r'(each \w+ in )[\w.^]+(?=:)',lambda m: m[1]+V_+rest.replace(f'index({x})',x),own_)
+            p.loops.append([own_]); L(f'for &{x} in {V} {{' if u<.5 else f'for {x} in 0 ..< len({v}) {{'); L(f'f{q.i}({"&" if u<.5 else f"&{v}["}{x}{"" if u<.5 else "]"}, k, a, b)',2); R.random()<.15 and step(2); L('}'); names=[]
+        elif c<.22: L(f'if k > {ch(1,3)} {{'); step(2); L('}')
+        else: step()
+    if p.kind=='whole': return p
+    c=R.random()
+    if c<.1 and pool('empty') and e=='S': q=R.choice(pool('empty')); p.calls.add(q.i); L(f'f{q.i}({v}[{ch(":0",":k % 2","3:")}], new(Leaf, a), k, a, b)')
+    if c<.5: p.loops.append([{'s':'owns v from b and ','d':'owns v from b and ','K':'owns r from b and ','F':''}[t]+each(V.strip('<>'),e,'[index(e):]')]); L(f'for e in {v} {{ free(e{z}, a) }}')
+    L({'s':'delete(v, b)','d':'delete(v)','K':'free(r, b)','F':'_ = k'}[t])
+    if R.random()<.15: L(f'if {names[-1][0]} != nil {{ {names[-1][0]}.value += 1 }}') if names and names[-1][1]=='P' else touch(f'{v}[0]{z}')
+    return p
 def call_end(l,i):  # index after the call whose name starts at `i`
     depth=0
     for j in range(l.index('(',i),len(l)):
@@ -2558,7 +2725,7 @@ def render(s,run):
         s=re.sub(r'<%(\w+): (\w+)>',r'\1 := stack_new(\2); defer stack_free(\1)' if run else '',s)
         s=re.sub(r'<\*(\w+): (\w+\{[^<>]*\})>',r'stack_set(\1, \2)' if run else r'&\2',s)
         return s.replace('<guard>','defer free_all(a)' if run else 'runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()')
-    if mode not in ('variables','fields','arrays','live','iterators','elements','returned','previous'): return s
+    if mode not in ('variables','fields','arrays','live','iterators','elements','returned','previous','lent'): return s
     s=re.sub(r'<@(\w+): (\S+?)>',r'\1_ := stack_new(\2); defer stack_free(\1_);' if run else '',s)
     s=re.sub(r'<!(\w+): (\S+?)>',r'\1_^ = {}' if run else r'\1: \2',s)
     s=re.sub(r'<&(\w+)>',r'\1_' if run else r'&\1',s)
@@ -2604,17 +2771,17 @@ def proof(p):
     return s
 nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):
-    old=list(procs); new=[] # in the mode `nested` bodies of `old` aren't verified again, it would be slow
+    old=list(procs); new=[] # in the modes `nested` and `lent` bodies of `old` aren't verified again, it would be slow
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
         t=src(p); where.append((line,line+t.count('\n'),p.i)); text+=t; line+=t.count('\n')
     open(W+'/v/a.odin','w').write(text)
-    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else RETURNED if mode=='returned' else PREVIOUS if mode=='previous' else NESTED_PREDS if mode=='nested' else '')+('proc use_N:\nproc own_N:\n    borrows owns n\nproc swap_B:\n    borrows owns p\n' if mode=='copies' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(proof(p) if mode!='nested' or p in new else 'trusted '+proof(p).split('    loop ')[0] for p in procs))
+    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else RETURNED if mode=='returned' else PREVIOUS if mode=='previous' else NESTED_PREDS if mode=='nested' else LENT_PREDS if mode=='lent' else '')+('proc use_N:\nproc own_N:\n    borrows owns n\nproc swap_B:\n    borrows owns p\n' if mode=='copies' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(proof(p) if mode not in ('nested','lent') or p in new else 'trusted '+proof(p).split('    loop ')[0] for p in procs))
     try: 
         pr=subprocess.Popen([prover,W+'/v'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True); out,err=pr.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:

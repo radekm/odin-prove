@@ -238,10 +238,6 @@ bad_unknown :: proc(nodes, others: []^Node, a: Allocator) {
 	copy(nodes, others)
 } // ERROR: ownership of elements was lost: elements of `nodes` are changed at an unknown index
 
-bad_arena :: proc(nodes: []^Node, a: Allocator) -> []^Node {
-	return nodes // UNPROVED: moving an array whose elements are owned by `each`
-}
-
 bad_loop :: proc(nodes: []^Node, a: Allocator) -> int {
 	total := 0
 	for n in nodes {

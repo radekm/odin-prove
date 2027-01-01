@@ -1,0 +1,83 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and owns n.name from a and list(n.next, a))
+
+predicate list_of_two(n: ^Node, a: Allocator, b: Allocator): // names are from `b`
+    n == nil or (owns n from a and owns n.name from b and list_of_two(n.next, a, b))
+
+predicate switched(n: ^Node, a: Allocator, b: Allocator): // nodes are from `a` and `b` in turns
+    n == nil or (owns n from a and n.name == "" and switched(n.next, b, a))
+
+predicate with_arena(n: ^Node, a: Allocator):
+    owns n from a and n.name == "" and n.next == nil and arena(a)
+
+predicate both(first: ^Node, second: ^Node, a: Allocator):
+    owns first from a and first.name == "" and first.next == nil and owns second from a
+
+proc look:
+
+proc bad_other_allocator:
+    requires owns nodes from a and each n in nodes: owns n from b
+    ensures return in a
+
+proc bad_unmentioned:
+    requires owns nodes from a and each n in nodes: owns n from a
+    ensures return in a
+
+proc bad_part:
+    requires owns nodes from a and each n in nodes[:count]: list(n, a)
+    ensures return in a
+
+proc bad_unnamed:
+    requires owns nodes from a and each n in nodes: (owns n and n.name == "" and n.next == nil)
+    ensures return in a
+
+proc bad_list:
+    requires list_of_two(first, a, b)
+    ensures return in a
+
+proc bad_mixed:
+    requires owns nodes from a and each n in nodes: list_of_two(n, a, b)
+    ensures return in a
+
+proc bad_switched:
+    requires owns nodes from a and each n in nodes: switched(n, a, b)
+    ensures return in a
+
+proc bad_maybe: // otherwise `next` can be anything
+    requires owns nodes from a and each n in nodes: (owns n from a and n.name == "" and (n.is_used ==> list(n.next, a)))
+    ensures return in a
+
+proc bad_freed:
+    requires owns nodes from a and each n in nodes: list(n, a)
+    ensures return in a
+
+proc bad_free_after:
+    requires owns nodes from a and each n in nodes: (owns n from a and n.name == "" and n.next == nil)
+    requires place in a
+
+proc bad_free_first:
+    requires list(first, a) and place in a
+
+proc bad_reset:
+    requires owns nodes from a and each n in nodes: list(n, a)
+    requires place in a and arena(a)
+
+proc bad_longer:
+    requires owns nodes from a and each n in nodes: (owns n from a and n.name == "" and n.next == nil)
+    requires place in a
+
+proc bad_longer_after_loop:
+    requires owns nodes from a and each n in nodes: (owns n from a and n.name == "" and n.next == nil)
+    requires place in a
+    loop 1:
+        invariant owns nodes from a and each n in nodes: (owns n from a and n.name == "" and n.next == nil)
+
+proc keep_arena:
+    requires with_arena(n, a) and place in a
+
+proc keep_second:
+    requires both(first, second, a) and place in a
+
+proc bad_cleared:
+    requires owns nodes from a and each n in nodes[:count]: (owns n from a and n.name == "" and n.next == nil)
+    requires place in a

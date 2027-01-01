@@ -78,9 +78,6 @@ proc bad_number_in_call:
 proc bad_number_in_loop:
     requires list(first, a) and first != nil
 
-proc bad_store_to_arena:
-    requires list(first, a) and kept in a
-
 proc bad_moved_to_arena:
     requires owns first from a and kept in a
 

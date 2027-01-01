@@ -79,3 +79,6 @@ proc use_trusted:
 
 trusted proc trusted: // UNPROVED: the contract of `trusted` is trusted
     ensures return via first
+
+proc store_to_arena:
+    requires list(first, a) and kept in a

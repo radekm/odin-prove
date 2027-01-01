@@ -174,10 +174,6 @@ bad_number_in_loop :: proc(first: ^Node, a: Allocator) {
 	first.value = 1 // ERROR: isn't proved to be in live memory
 }
 
-bad_store_to_arena :: proc(first, kept: ^Node, a: Allocator) {
-	kept.next = find(first, "") // ERROR: isn't proved
-}
-
 bad_moved_to_arena :: proc(first, kept: ^Node, a: Allocator) {
 	first.next, first.other, first.name = nil, nil, ""
 	found := find(first, "")

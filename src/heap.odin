@@ -198,6 +198,7 @@ State :: struct {
 	unfoldings: int, // since the last statement or contract
 	nesting:    int, // indentation of the trace
 	called:     ^Procedure, // the last one, for the trace
+	moved:      Term, // address of memory from `#no_alias` while it's checked what leads there
 	results:    []Value, // of `called`
 	is_ending:  bool, // the caller is getting memory from `ensures`, nothing can happen to it anymore, so loans don't end
 	guard:      Maybe(Term), // a call of `DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD` for this allocator was just executed
@@ -4085,6 +4086,9 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 	strings.write_string(&b, "\n\towned here: ")
 	owns_something := false
 	for chunk in v.chunks {
+		if v.moved != 0 && chunk.pointer == v.moved {
+			continue
+		}
 		text := describe_chunk(v, chunk)
 		if text == "" { // known elements of a fixed array own nothing
 			continue

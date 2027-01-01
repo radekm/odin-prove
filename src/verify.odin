@@ -22,7 +22,7 @@ Verifier :: struct {
 	stopped:     bool, // the procedure can't be verified, the reason was reported
 	checkpoints: [dynamic]Checkpoint, // of the procedure, in the order in which they were reached
 	tracked:     [dynamic]string, // types of elements which are owned in contracts or invariants of the procedure or in its callees
-	owned_types: [dynamic]string, // types of memory for which there is `owns` in them
+	owned_types: [dynamic]string, // types of memory for which there is `owns` in them, or `#no_alias` in called procedures
 	using state: State,
 
 	changed:      [dynamic]Changed_Variable, // of the procedure
@@ -223,6 +223,11 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 		for _, call in procedure.calls {
 			for contract in call.callee.proof.contracts if call.callee.proof != nil else nil {
 				track(v, &tracked_predicates, contract.assertion)
+			}
+			for param in call.callee.params if call.callee.builtin == .None else nil {
+				if param.no_alias {
+					append(&v.owned_types, memory_type(p, param.type))
+				}
 			}
 		}
 		if !is_trusted {
@@ -1886,6 +1891,72 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		before := clone_state(v.state) if callee.proof.trusted else {}
 		scope := Scope{params = args, callee = callee}
 		v.pos = expr.pos
+		// The compiler believes that nothing else leads to memory of `#no_alias` parameters. So the memory is taken away and
+		// everything reachable from the arguments, including the memory itself, must still be live.
+		for param, i in callee.params {
+			arg := call.args[i]
+			if !param.no_alias || arg != nil && slice_literal(v.p, arg, param.type) != nil { // nothing can lead to a literal
+				continue
+			}
+			arg_pos := arg.pos if arg != nil else expr.pos
+			pointer, type := data_pointer(args[i]), memory_type(v.p, param.type)
+			if pointer == OPAQUE || type == "" {
+				stop_unsupported(v, arg_pos, "`#no_alias %s` with type `%s`", param.name, param.type)
+				return
+			}
+			_, kind := resolve_type(v.p, param.type)
+			has_capacity := kind == .Dynamic // so there can be memory even when it's empty
+			if decide(v, is_null(v, pointer) if has_capacity else is_empty(v, args[i])) {
+				continue
+			}
+			trace(v, "check: only `#no_alias %s` of `%s` leads to its memory", param.name, callee.name)
+			saved := clone_state(v.state)
+			v.nesting += 1
+			v.unfoldings = 0
+			index := find_block(v, pointer, type, can_take = true)
+			if index < 0 {
+				fail(v, arg_pos, "`%s` has `#no_alias %s`, so memory of `%s` must be owned here, but that isn't proved%s", callee.name,
+				     param.name, expr_text(v, arg) if arg != nil else param.name, explain_missing(v, .Block, pointer))
+				return
+			}
+			// It's moved to an address which nothing else knows.
+			moved, value := v.chunks[index], args[i]
+			lose_chunk(v, index, fmt.aprintf("`#no_alias %s` of `%s`", param.name, callee.name))
+			moved.pointer = make_symbol(v.solver, .Int)
+			if len(value.fields) > 0 {
+				value.fields = slice.clone(value.fields)
+				value.fields[0].term = moved.pointer
+			} else {
+				value.term = moved.pointer
+			}
+			append(&v.chunks, moved)
+			v.moved = moved.pointer
+
+			visited := Live_Visited{loan = len(v.loans)}
+			append(&v.loans, Loan{region = OPAQUE})
+			purpose := fmt.aprintf("only `#no_alias %s` of `%s` can lead to its memory, everything else must lead to other live memory",
+			                       param.name, callee.name)
+			for other, j in callee.params {
+				if j == i {
+					check_live(v, &visited, value, param.type, arg_pos, purpose) or_return
+					continue
+				}
+				if call.args[j] == nil {
+					continue // default values contain only static data
+				}
+				if literal := slice_literal(v.p, call.args[j], other.type); literal != nil {
+					definition, _ := resolve_type(v.p, other.type)
+					for element, k in elements[j] {
+						check_live(v, &visited, element, definition[2:], literal.elems[k].pos, purpose) or_return
+					}
+					continue
+				}
+				check_live(v, &visited, args[j], other.type, call.args[j].pos, purpose) or_return
+			}
+			step := v.step
+			v.state = saved
+			v.step = step
+		}
 		for contract in callee.proof.contracts {
 			if contract.kind != .Ensures {
 				v.unfoldings = 0

@@ -1,0 +1,83 @@
+predicate nodes(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and nodes(n.next, a))
+
+predicate contents(item: ^Item):
+    owns item and (item.is_empty ==> item.data == nil) and (!item.is_empty ==> owns item.data)
+
+proc set:
+    borrows owns a
+
+proc set_node:
+
+proc push:
+    requires owns n and owns list and (list.first == nil or owns list.first)
+    ensures owns n and owns list and list.first == n and n.next == old(list.first)
+    ensures n.next != nil ==> owns n.next and n.next.next == old(list.first.next)
+
+proc add:
+    borrows owns xs
+    loop 1:
+        invariant owns xs
+
+proc fill:
+    borrows owns xs and owns xs^
+    loop 1:
+        invariant owns xs and owns xs^
+
+proc length:
+
+proc skip:
+    borrows owns text and live text^
+
+proc both:
+
+proc either:
+
+proc reset:
+
+proc reset_all:
+
+proc reset_named:
+
+proc use_item:
+    borrows contents(item)
+
+proc set_with_item:
+    borrows contents(item)
+
+proc destroy:
+    requires nodes(first, a)
+    loop 1:
+        invariant nodes(n, a)
+
+trusted proc external: // UNPROVED: trusted
+
+proc variables:
+
+proc parts:
+
+proc headers:
+
+proc nodes_in_array:
+
+proc no_memory:
+    borrows n == nil or owns n
+    requires n != nil ==> live n.next
+
+proc known_next:
+    borrows owns n
+    requires live n.next
+
+proc items:
+    borrows contents(item)
+
+proc with_item:
+    borrows contents(item)
+
+proc lists:
+    requires nodes(first, a) and nodes(second, a)
+
+proc in_loop:
+    borrows owns xs
+    loop 1:
+        invariant owns xs

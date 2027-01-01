@@ -106,6 +106,29 @@ for x, i in xs { // z 1, 2, 3, 4 zůstane 2, 4
 - Když index volá proceduru, která řez změní, `xs[f(&xs)]` použije starý ukazatel, ale novou délku, takže může číst za koncem.
   `xs[f(&xs):]` použije nový řez.
 
+## `#no_alias`
+
+`#no_alias` u parametru slibuje, že se k jeho paměti během volání nedá dostat jinudy. Překladač z něj dělá `noalias` pro LLVM a žádné
+porušení nehlásí. Přehled jazyka na odin-lang.org ho nezmiňuje, následující je vyzkoušené a může se změnit:
+
+```
+set :: proc(#no_alias a: ^int, b: ^int) -> int {
+	a^ = 1
+	b^ = 2
+	return a^ // pro `set(&x, &x)` je to 1 s `-o:size` a `-o:speed`, jinak 2
+}
+```
+
+- Stačí `#no_alias` u jednoho z obou parametrů. V `#no_alias a, b: ^int` platí pro oba.
+- U řezu, řetězce a dynamického pole předaného hodnotou mluví o prvcích. U `^T` jen o samotném `T`, takže v
+  `#no_alias xs: ^[dynamic]int` jen o hlavičce pole. Kam vedou ukazatele uvnitř, neříká.
+- Ukazatel přečtený z té paměti je jiná cesta: když `n.next == n`, nesmí se přes `n.next` zapisovat do `n`. Ukazatel, který procedura
+  odvodí z parametru nebo ho sama někam uloží, je v pořádku.
+- Slib poruší i další procedura, kterou volaná zavolá, a to i když sama `#no_alias` nemá.
+- Není součástí typu procedury. `set` jde uložit do proměnné typu `proc(a: ^int, b: ^int) -> int` a slib platí i při volání přes ni.
+
+Co to znamená pro důkazy, je v části [Parametry s `#no_alias`](proofs.md#parametry-s-no_alias).
+
 ## Pořadí vyhodnocení
 
 - V přiřazení se nejdřív vyhodnotí adresy vlevo, potom hodnoty vpravo a nakonec se ukládá. `xs[0] = append(&xs, 1)` proto může

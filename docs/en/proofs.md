@@ -349,6 +349,7 @@ from `base:runtime`. So `-disable-assert` can't be used in that case.
 - Results can be used in `ensures` and invariants, see [names](#names).
 - Pointers, strings and slices in parameters which aren't mentioned by `owns`, `in` or a predicate in `requires` or
   `borrows` must be live during the whole call, see [below](#live-parameters).
+- No other way can lead from the arguments to memory of a parameter with `#no_alias`, see [below](#parameters-with-no_alias).
 - Nested procedures are written as `outer.inner`.
 - The body of a `trusted proc` isn't verified and the procedure is reported as unproved.
 - `main` and procedures with `@(init)`, `@(fini)` or `@(test)` can't have `requires` or `borrows`.
@@ -689,6 +690,89 @@ ownership of `a` would be missing at its end.
   need them, the contract must say `n.next == old(n.next)`.
 - `old(x)` can't be followed by a field: `old(list.first.next)` is a value from before the call, the current value of a field of the
   old node can't be written yet. Allocators can't be in `old` either.
+
+### Parameters with `#no_alias`
+
+```
+set :: proc(#no_alias a: ^int, b: ^int) -> int {
+	a^ = 1
+	b^ = 2
+	return a^
+}
+
+use_set :: proc() {
+	x, y: int
+	set(&x, &y)
+	set(&x, &x) // error
+}
+
+push :: proc(#no_alias n: ^Node, list: ^List) {
+	n.next = list.first
+	list.first = n
+}
+
+push_twice :: proc() {
+	list: List
+	n: Node
+	push(&n, &list)
+	push(&n, &list) // error, `list.first` leads to `n` too
+}
+```
+
+```
+proc set:
+
+proc use_set:
+
+proc push:
+    borrows owns n and owns list
+    ensures list.first == n and n.next == old(list.first)
+
+proc push_twice:
+```
+
+`#no_alias a` promises the compiler that during the call nothing gets to memory of `a` other than through `a`. When it isn't true,
+an optimized program can compute wrong results: `set(&x, &x)` would return 1 with `-o:speed`, see
+[quirks of Odin](odin.md#no_alias).
+
+Nothing is written in the proof, the promise is in the code. The verifier checks it at each call, for each such parameter separately:
+
+1. When the argument is `nil` or empty, there is nothing to check. An empty dynamic array can have some capacity, so for it only
+   `nil` counts.
+2. Otherwise the caller must own its memory. It's only what the parameter itself points to: one node for `^Node`, elements of the
+   slice for `[]int` and only the header, not the elements, for `^[]int` or `^[dynamic]int`.
+3. Everything else reachable from the arguments must be live even without this memory. It includes pointers inside of it, so
+   `n.next` can't lead back to `n`.
+
+The called procedure knows nothing about it and can have any contract. It's checked in the caller, because even owned memory can
+have two names: in `push_twice` `n` has one owner, but after the first call `list.first` points to it too.
+
+A pointer which may lead anywhere is an error too. The contract of the caller must say more:
+
+```
+count :: proc(#no_alias list: ^List) {
+	list.count += 1
+}
+
+update :: proc(list: ^List) {
+	count(list)
+}
+```
+
+```
+proc count:
+
+proc update:
+    borrows owns list
+    requires live list.first
+```
+
+Without `live list.first` the call `count(list)` would be an error, because `list.first` could lead back to `list`.
+
+- A live parameter or memory which is `in a` can't be passed as a `#no_alias` argument. A live parameter can be the address of
+  a global variable which the called procedure uses by its name. A string literal can't be passed either.
+- A call is refused even when the other way wouldn't be used or when it would be used only for reading. Contracts don't tell it.
+- [Built-in procedures](#dynamic-arrays) such as `append` have their own rules.
 
 ### Contradictory assumptions
 

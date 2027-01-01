@@ -774,6 +774,60 @@ Without `live list.first` the call `count(list)` would be an error, because `lis
 - A call is refused even when the other way wouldn't be used or when it would be used only for reading. Contracts don't tell it.
 - [Built-in procedures](#dynamic-arrays) such as `append` have their own rules.
 
+### Generic procedures
+
+```
+store :: proc(x: $T, a: Allocator) -> ^T {
+	p := new(T, a)
+	if p != nil {
+		p^ = x
+	}
+	return p
+}
+
+release :: proc(x: $T, a: Allocator) {
+	when size_of(T) == size_of(rawptr) {
+		free(x, a)
+	} else {
+		delete(x, a)
+	}
+}
+
+use :: proc(name: string, a: Allocator) {
+	number := store(1, a)
+	text := store(name, a)
+	_, _ = number, text
+	release(make([]int, 3), context.allocator)
+	release(new(int), context.allocator) // error, `new` could return `nil`
+}
+```
+
+```
+proc store:
+    requires x in a
+    ensures return in a
+
+proc release:
+    requires owns x from a
+
+proc use:
+    requires name in a
+```
+
+The contract is written only once, but the body is verified separately for each use with different types. So `store` is verified
+for `T = int` and for `T = string`, `release` for `T = []int` and for `T = ^int`. Only the branch of `when` chosen for these
+types is used. Errors say for which types the proof failed, for example `with T = ^int: ...`. When it fails at the same place for
+several types, it's reported once.
+
+- `owns x` means the same as if the type was written directly. So `release` can get a slice which is `nil`, but not a pointer
+  which is `nil`.
+- `x in a`, `x via y` and `live x` always hold when the type of `x` contains no pointers. Otherwise `store(1, a)` couldn't be
+  called. Outside of generic procedures such an assertion is an error, because it says nothing.
+- `owns x` is refused for a number or a structure.
+- `$N` can be used in the contract like any other parameter, `$T: typeid` can't.
+- A procedure which nobody calls in the package isn't verified. The summary lists it as `generic and never called`.
+- Loops are numbered by the source code, even those in a branch of `when` which isn't used.
+
 ### Contradictory assumptions
 
 Anything follows from a contradiction. With `requires p == nil and p != nil` even a procedure which frees `p` twice would

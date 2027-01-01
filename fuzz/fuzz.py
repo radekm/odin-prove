@@ -44,17 +44,19 @@ Modes:
            then lose some of them and use the others under different names, variables behave like in `variables`
   owned    `each` with ownership, elements of slices and dynamic arrays are freed, replaced, moved, removed and inserted at
            various indices, procedures go through them by all kinds of loops and give each other whole arrays or their parts
+  nested   `each` in predicates and in another `each`, trees, tables and rows are made, changed, read, freed and moved to an
+           arena, fixed arrays with owned elements are also copied and passed by value
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -132,6 +134,15 @@ drop :: proc(n: ^Node, a: Allocator) { n := n; for n != nil { m := n.next; free(
 grow :: proc(x: ^Box) { append(&x.text, "abc") }
 '''
 if mode=='owned': HEAD='#+feature dynamic-literals\n'+HEAD+'Leaf :: struct { value: int }\nItem :: struct { leaf: ^Leaf, text: string, is_on: bool }\ntouched: int\n'
+if mode=='nested': HEAD+='''Leaf :: struct { value: int }
+Link :: struct { value: int, next: ^Link }
+Tree :: struct { value: int, children: []^Tree }
+Twin :: struct { value: int, pair: [2]^Twin }
+Table :: struct { value: int, buckets: [3]^Link }
+Grid :: struct { value: int, rows: [2][2]^Leaf }
+Pool :: struct { value: int, lists: [dynamic][2]^Leaf }
+'''
+PRED=dict(E='leaf',C='chain',T='tree',U='twin',B='table',R='rows',F='three',M='grid',O='pool')
 if mode=='previous': HEAD+='Ends :: struct { first, last: ^Node, is_set: bool }\n'
 PREVIOUS='''predicate row(n: ^Node, a: Allocator):
     n == nil or (owns n from a and row(n.next, a))
@@ -147,6 +158,27 @@ proc drop:
         invariant chain(n, a)
 proc grow:
     borrows owns x and owns x.text
+'''
+NESTED_PREDS='''predicate leaf(x: ^Leaf, a: Allocator):
+    x == nil or owns x from a
+predicate chain(n: ^Link, a: Allocator):
+    n == nil or (owns n from a and chain(n.next, a))
+predicate tree(t: ^Tree, a: Allocator):
+    t == nil or (owns t from a and owns t.children from a and each c in t.children: tree(c, a))
+predicate twin(t: ^Twin, a: Allocator):
+    t == nil or (owns t from a and each c in t.pair: twin(c, a))
+predicate table(t: ^Table, a: Allocator):
+    owns t from a and each c in t.buckets: chain(c, a)
+predicate row(xs: []^Leaf, a: Allocator):
+    owns xs from a and each x in xs: (x == nil or owns x from a)
+predicate rows(xs: [][]^Leaf, a: Allocator, b: Allocator):
+    owns xs from b and each x in xs: row(x, a)
+predicate three(xs: [3]^Leaf, a: Allocator):
+    each x in xs: leaf(x, a)
+predicate grid(g: ^Grid, a: Allocator):
+    owns g from a and each x in g.rows: each y in x: leaf(y, a)
+predicate pool(p: ^Pool, a: Allocator):
+    owns p from a and owns p.lists from a and each x in p.lists: each y in x: (y == nil or owns y from a)
 '''
 USED='SNEFGXZW' # kinds which have such a procedure
 def ch(*xs): return R.choice(xs)
@@ -172,6 +204,7 @@ if mode in ('variables','fields'):
 TY={'b':'bool','R':'(n: ^Node, ok: bool)','O':'^Box','E':'[2]string','F':'[2]^Node','G':'[2]Node','H':'[3]int','L':'^[2]^Node','M':'^[2]string','I':'[]int','W':'[]Node','Z':'[]^Node','B':'^Big','Q':'^^Node','N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node','C':'^Pair','T':'^string'}
 TY|={'1':'[dynamic]int','2':'[dynamic]string','3':'[dynamic]^Node','4':'[dynamic]u8','5':'^[dynamic]int','6':'^[dynamic]string','7':'^[dynamic]^Node','8':'^[dynamic]u8','K':'^Store','i':'^int','A':'^strings.Builder','U':'^Box','u':'^Ends','j':'Box','J':'(first, last: ^Node)','D':'(res: strings.Builder, err: runtime.Allocator_Error)','Y':'(n: ^Node, err: runtime.Allocator_Error)'}
 TY|={'sL':'[]^Leaf','dL':'[dynamic]^Leaf','pL':'^[dynamic]^Leaf','sT':'[]string','dT':'[dynamic]string','pT':'^[dynamic]string','sI':'[]Item','dI':'[dynamic]Item','pI':'^[dynamic]Item','L':'^Leaf' if mode=='owned' else '^[2]^Node','n':'int'}
+if mode=='nested': TY|={'E':'^Leaf','C':'^Link','T':'^Tree','U':'^Twin','B':'^Table','R':'[][]^Leaf','F':'[3]^Leaf','M':'^Grid','O':'^Pool','sE':'[]^Leaf','sT':'[]^Tree','dE':'[dynamic]^Leaf'}
 CTX={'a':'context.allocator','b':'context.temp_allocator'}
 class P:
     fails=None # the type of the error, when the procedure has no other result
@@ -2167,6 +2200,191 @@ def gen_owned(i):  # leaves are always from `a`, arrays from `b`
     else: eat('xs',e,w,'owns xs from b'); R.random()<.2 and touch(e,'xs[0]',1); L('delete(xs)' if t=='d' else 'delete(xs, b)')
     if out and R.random()<.3: touch('L' if e=='L' else 'T',out,1)
     return p
+# Types: E leaf, C chain, T tree with a slice of children, U tree with two of them, B table of chains, R rows of leaves, F array of leaves,
+# M grid of leaves, O pool of arrays. `b` is used only for the outer array of rows.
+NESTED=TY
+def gen_nested(i):
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.bor=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None; p.inner={}; RET=''
+    def L(x,ind=1): p.lines.append(chr(9)*ind+x)
+    def new(k): p.n+=1; return f'{k}{p.n}'
+    def pool(role,t): return [q for q in procs if q.role==role and q.shape==t][-12:]
+    def leaf(x): return ch(f'({x} == nil or owns {x} from a)',f'leaf({x}, a)')
+    def own(t,v,named=None):  # owned memory of the value
+        named=R.random()<.6 if named is None else named; x,y=new('x'),new('y'); z='' if t in 'FR' else f'owns {v} from a and '
+        if t=='E': return leaf(v)
+        if t=='C': return f'chain({v}, a)'
+        if t in 'TU' or named: return f'{PRED[t]}({v}, a{", b" if t=="R" else ""})'
+        return z+{'B':f'each {x} in {v}.buckets: chain({x}, a)','R':f'owns {v} from b and each {x} in {v}: (owns {x} from a and each {y} in {x}: {leaf(y)})','F':f'each {x} in {v}: {leaf(x)}','M':f'each {x} in {v}.rows: each {y} in {x}: {leaf(y)}','O':f'owns {v}.lists from a and each {x} in {v}.lists: each {y} in {x}: {leaf(y)}'}[t]
+    INNER={'T':'T','U':'U','B':'C'}
+    def place(t,v):  # an element
+        j=lambda n: ch(0,0,n-1,f'k % {n}',f'j % {n}')
+        return {'T':lambda: f'{v}.children[{ch(0,0,1,"k","j")}]','U':lambda: f'{v}.pair[{j(2)}]','B':lambda: f'{v}.buckets[{j(3)}]','R':lambda: f'{v}[{ch(0,0,1,"j")}][{ch(0,0,1,"k")}]','F':lambda: f'{v}[{j(3)}]','M':lambda: f'{v}.rows[{j(2)}][{j(2)}]','O':lambda: f'{v}.lists[{ch(0,0,1,"k")}][{j(2)}]'}[t]()
+    def kill(t,x,ind):
+        if t=='E': L(f'free({x}, a)',ind); return True
+        qs=pool('eat',t)
+        if not qs: L(f'free({x}, a)',ind) if R.random()<.2 else touch(t,x,ind); return False
+        q=R.choice(qs); p.calls.add(q.i); L(f'f{q.i}({x}, k, a, b)',ind); return True
+    def fresh(t): 
+        qs=pool('make',t)
+        if t!='E' and qs and R.random()<.5: q=R.choice(qs); p.calls.add(q.i); return f'f{q.i}(k, a, b)'
+        return ch(f'new({NESTED[t][1:]}, a)',f'new({NESTED[t][1:]}, a)','nil')
+    def touch(t,x,ind):
+        v=new('t'); e=INNER.get(t,'E')
+        if t in 'EC' or t!='F' and t!='R' and R.random()<.4: L(f'if {v} := {x}; {v} != nil {{ {v}.value += 1 }}',ind)
+        elif t=='T': L(f'if {v} := {x}; {v} != nil && len({v}.children) > 0 {{ if c := {v}.children[0]; c != nil {{ c.value += 1 }} }}',ind)
+        elif t=='R': L(f'if {v} := {x}; len({v}) > 1 && len({v}[1]) > 0 && {v}[1][0] != nil {{ {v}[1][0].value += 1 }}',ind)
+        elif t=='O': L(f'if {v} := {x}; {v} != nil && len({v}.lists) > 0 && {v}.lists[0][1] != nil {{ {v}.lists[0][1].value += 1 }}',ind)
+        elif t=='F': L(f'if {v} := {x}; {v}[1] != nil {{ {v}[1].value += 1 }}',ind)
+        else: q=place(t,v); L(f'if {v} := {x}; {v} != nil && {q} != nil {{ {q}.value += 1 }}',ind)
+    def guard(t,v): return {'T':f'{v} != nil && len({v}.children) > 1 && k < len({v}.children) && j < len({v}.children)','U':f'{v} != nil','R':f'len({v}) > 1 && j < len({v}) && len({v}[0]) > 1 && len({v}[1]) > 1 && len({v}[j]) > 1 && k < len({v}[0]) && k < len({v}[1]) && k < len({v}[j])','O':f'{v} != nil && len({v}.lists) > 1 && k < len({v}.lists)'}.get(t,'k >= 0')
+    def scene(t,v,ind=1,is_const=False):
+        if t in 'EC': touch(t,v,ind); return
+        e=INNER.get(t,'E'); L(f'if {guard(t,v)} {{',ind); ind+=1; x,y=place(t,v),place(t,v); y=x if R.random()<.7 else y; c=R.random()
+        for _ in range(ch(1,1,2)):
+            c=R.random()
+            if c<.3:
+                w=x
+                if R.random()<.4: w=new('o'); L(f'{w} := {x}; _ = {w}',ind)
+                elif R.random()<.2 and (not is_const or t!='F'): w=new('q'); L(f'{w} := &{x}',ind) if t!='F' else L(f'{w} := {x}',ind); w+='^' if t!='F' else ''
+                if kill(e,w,ind) and R.random()<.93: L(f'{y} = {fresh(e) if R.random()<.5 else "nil"}',ind)
+                R.random()<.12 and touch(e,w,ind)
+            elif c<.45: L(f'{x}, {place(t,v)} = {place(t,v)}, {x}' if R.random()<.3 else f'{x}, {y} = {y}, {x}',ind)
+            elif c<.55: touch(e,x,ind)
+            elif c<.68: w=new('o'); L(f'{w} := {x}; {y} = {ch("nil",fresh(e))}',ind); kill(e,w,ind)
+            elif c<.74: L(f'{x} = {y}',ind) if R.random()<.5 else L(f'{x} = {fresh(e)}',ind)
+            elif c<.86 and t in 'UFMB':  # a copy of the whole array
+                part={'U':'.pair','F':'','M':'.rows','B':'.buckets'}[t]; w=new('w'); g={'U':lambda s: f'{s}[{ch(0,1)}]','F':lambda s: f'{s}[{ch(0,1,2)}]','B':lambda s: f'{s}[{ch(0,1,2)}]','M':lambda s: f'{s}[{ch(0,1)}][{ch(0,1)}]'}[t]
+                L(f'{w} := {v}{part}; _ = {w}',ind); z=g(w); R.random()<.3 and L(f'{x} = nil' if R.random()<.5 else f'{z} = nil',ind)
+                kill(e,z,ind); s=f'{v}{part}'+z[len(w):]; u=R.random()
+                if u<.6: L(f'{s} = nil',ind)
+                elif u<.8: L(f'{z} = nil; {v}{part} = {w}',ind)
+                elif u<.9: touch(e,g(w),ind)
+            elif c<.92 and t in 'RM':  # whole rows
+                r=f'{v}' if t=='R' else f'{v}.rows'; L(f'{r}[0], {r}[1] = {r}[1], {r}[0]' if R.random()<.8 else f'{r}[0] = {r}[1]',ind)
+            elif c<.96 and t in 'TUB': w=new('l'); L(f'for {w} in {v}.{dict(T="children",U="pair",B="buckets")[t]} {{',ind); p.loops.append([own(t,v)] if R.random()<.8 and t=='B' else [f'owns {v} from a and '+(f'owns {v}.children from a and ' if t=='T' else '')+f'each x in {v}.{dict(T="children",U="pair",B="buckets")[t]}: {PRED[e]}(x, a)']); touch(e,w,ind+1); L('}',ind)
+            else: touch(t,v,ind)
+        L('}',ind-1)
+    def eat(t,v,ind=1,self_=None):  # frees everything
+        bad=R.random()<.06; x,y=new('e'),new('e')
+        def one(e,z,i):
+            if self_ and e==t: p.calls.add(p.i); L(f'f{p.i}({z}, k, a, b)',i); return
+            kill(e,z,i) or L(f'free({z}, a)',i)
+        rest=lambda s,i: f'{s}[{ch("index("+i+")",) if not bad else "0"}:]'
+        if t=='C': n=new('n'); L(f'{n} := {v}',ind); p.loops.append([f'chain({n}, a)']); L(f'for {n} != nil {{ m := {n}.next; free({n}, a); {n} = {"m" if not bad else n+".next"} }}',ind)
+        elif t in 'TUB':
+            s=v+dict(T='.children',U='.pair',B='.buckets')[t]; e=INNER[t]; h=f'owns {v} from a and '+(f'owns {s} from a and ' if t=='T' else ''); z=new('x')
+            L(f'if {v} == nil {{ return{RET} }}',ind) if R.random()<.97 else None; c=R.random()
+            if c<.5: p.loops.append([h+f'each {z} in {rest(s,x)}: {PRED[e]}({z}, a)']); L(f'for {x} in {s} {{',ind); one(e,x,ind+1); L('}',ind)
+            elif c<.75: p.loops.append([h+f'each {z} in {s}[{x}:]: {PRED[e]}({z}, a)']); L(f'for {x} in 0 ..< len({s}) {{',ind); one(e,f'{s}[{x}{" - 1" if bad else ""}]',ind+1); L('}',ind)
+            elif c<.9 or t!='U': p.loops.append([h+f'each {z} in {s}: {PRED[e]}({z}, a)']); L(f'for &{x} in {s} {{',ind); one(e,x,ind+1); L(f'{x} = nil',ind+1); L('}',ind)
+            else: one(e,f'{s}[0]',ind); one(e,f'{s}[{0 if bad else 1}]',ind)
+            if R.random()<.05: touch(e,f'{s}[0]',ind) if t!='T' else None
+            if t=='T': L(f'delete({s}, a)',ind)
+            L(f'free({v}, a)',ind)
+            if R.random()<.05: touch(t,v,ind)
+        elif t=='F': z=new('x'); p.loops.append([f'each {z} in {rest(v,x)}: {leaf(z)}']); L(f'for {x} in {v} {{',ind); L(f'free({x}, a)',ind+1); L('}',ind)
+        else:
+            s=v+dict(R='',M='.rows',O='.lists')[t]; z,w=new('x'),new('x'); h={'R':f'owns {s} from b and ','M':f'owns {v} from a and ','O':f'owns {v} from a and owns {s} from a and '}[t]; r=f'owns {{}} from a and ' if t=='R' else ''
+            if t!='R': L(f'if {v} == nil {{ return{RET} }}',ind)
+            p.loops.append([h+f'each {z} in {rest(s,x)}: ({r.format(z)}each {w} in {z}: {leaf(w)})']); p.loops.append([f'{r.format(x)}each {w} in {rest(x,y)}: {leaf(w)}'])
+            L(f'for {x} in {s} {{',ind); L(f'for {y} in {x} {{ free({y}, a) }}',ind+1); t=='R' and L(f'delete({x}, a)',ind+1); L('}',ind)
+            t=='O' and L(f'delete({s})',ind); L(f'delete({v}, b)' if t=='R' else f'free({v}, a)',ind)
+    def build(t,v):  # declares `v` with owned memory
+        x=new('i')
+        if t=='C': L(f'{v}: ^Link'); p.loops.append([f'chain({v}, a)']); L(f'for _ in 0 ..< 3 {{'); L(f'n := new(Link, a); if n == nil {{ break }}; n.next = {v}; {v} = n',2); L('}'); return
+        if t=='F': L(f'{v}: [3]^Leaf' if R.random()<.5 else f'{v} := [3]^Leaf{{{fresh("E")}, {ch("nil",fresh("E"))}, nil}}'); c=R.random(); z=new('x'); c<.5 and (p.loops.append([f'each {z} in {v}{ch("",f"[:{x}]")}: {leaf(z)}']),L(f'for {x} in 0 ..< 3 {{ {v}[{x}] = new(Leaf, a) }}')); return
+        if t=='R':
+            L(f'{v} := make([][]^Leaf, {ch(2,"k")}, b)'); z=new('x'); w=new('y'); p.loops.append([f'owns {v} from b and each {z} in {v}{ch("",f"[:{x}]")}: (owns {z} from a and each {w} in {z}: {leaf(w)})']); L(f'for {x} in 0 ..< len({v}) {{'); L(f'{v}[{x}] = make([]^Leaf, 2, a)',2); L(f'if len({v}[{x}]) > 1 {{ {v}[{x}][1] = {fresh("E")} }}',2); L('}'); return
+        L(f'{v} := new({NESTED[t][1:]}, a)'); L(f'if {v} == nil {{ return{RET} }}')
+        if t=='T':
+            L(f'{v}.children = make([]^Tree, {ch(1,2,"k")}, a)'); w=new('y'); z=new('x')
+            if R.random()<.6: p.loops.append([f'owns {v} from a and owns {v}.children from a and each {z} in {v}.children: tree({z}, a)']); L(f'for &{w} in {v}.children {{'); L(f'{w} = {fresh("T")}',2); L('}')
+            else: L(f'if len({v}.children) > 0 {{ {v}.children[0] = {fresh("T")} }}')
+        elif t=='U': L(f'{v}.pair = {{{fresh("U")}, {fresh("U")}}}' if R.random()<.5 else f'{v}.pair[{ch(0,1,"k % 2")}] = {fresh("U")}')
+        elif t=='O': L(f'{v}.lists = make([dynamic][2]^Leaf, a)'); z=new('x'); w=new('y'); p.loops.append([f'owns {v} from a and owns {v}.lists from a and each {z} in {v}.lists: each {w} in {z}: {leaf(w)}']); L(f'for _ in 0 ..< 2 {{'); L(f'l := [2]^Leaf{{{fresh("E")}, {fresh("E")}}}',2); L(f'if append(&{v}.lists, l) == 0 {{ free(l[0], a); free(l[1], a) }}',2); L('}')
+        else: scene(t,v)
+    c=R.random()
+    if i>=8 and c<.08:  # copies of a small array, its elements are used under both names
+        p.role='copy'; p.shape='F'; L('j := k / 2; _ = j'); L(f'v := [3]^Leaf{{new(Leaf, a), new(Leaf, a), {ch("nil","new(Leaf, a)")}}}'); R.random()<.3 and L('if v[0] == nil || v[1] == nil { return }'); L('w := v; _ = w'); gone=set()
+        for _ in range(R.randint(3,6)):
+            x,n=ch('v','w'),ch(0,0,1,'k % 3'); c=R.random()
+            if c<.35: L(f'free({x}[{n}], a)'); R.random()<.7 and L(f'{x}[{n}] = {ch("nil","new(Leaf, a)")}')
+            elif c<.5: L(f'{x}[{n}] = nil')
+            elif c<.6: L(f'{x}[0], {x}[1] = {x}[1], {x}[0]')
+            elif c<.65: L(ch('w = v','v = w'))
+            else: L(f'if t := {x}[{n}]; t != nil {{ t.value += 1 }}')
+        return p
+    if i>=8 and c<.16:  # arrays moved to an arena, memory is from two of them
+        p.role='move'; p.shape=''; x,y=ch('a','a','b'),ch('a','a','b'); t=ch('sE','sT','F','dE'); p.params=[('v',t)]; p.ret=t; each=f'each x in v{ch("","","","[:1]" if t!="F" else "[:2]")}: '; RET=' {}'
+        own_=lambda al: f'tree(x, {al})' if t=='sT' else ch(f'(x == nil or owns x from {al})',f'leaf(x, {al})'); p.req=[('' if t=='F' else f'owns v from {x} and ')+each+own_(y)]; p.al=(x,y,ch(x,x,x,y)); p.ens=[f'return in {p.al[2]}' if t!='F' else f'each x in return: x in {p.al[2]}']
+        n=ch(0,1); c=R.random()
+        if t!='F': L(f'if len(v) < 2 {{ return{RET} }}')
+        if c<.3 and t!='sT' and t!='F': L(f'free(v[{n}], {y})'); R.random()<.6 and L(f'v[{n}] = nil')
+        elif c<.4 and t!='F': L(f'v[{n}] = nil')
+        if t=='dE' and R.random()<.4: L('v := v; w := v'); L(ch(f'free(pop(&v), {y})','clear(&v)','pop(&v)')); L('_ = w'); L(f'return {ch("v","v","w")}')
+        else: L('return v')
+        return p
+    if i>=8 and c<.26 and (qs:=[q for q in procs if q.role=='move'][-12:]):
+        q=R.choice(qs); t=q.ret; x,y,z=q.al; p.role='moved'; p.shape=''; r=ch(x,y,z); p.arena[r]='borrows'; p.calls.add(q.i); e='Tree' if t=='sT' else 'Leaf'; o=ch(y,y,y,x)
+        if t=='F': L(f'v: [3]^Leaf = {{new(Leaf, {o}), new(Leaf, {o}), nil}}')
+        else: L(f'v := make({TY[t]}, 2, {x}); if len(v) < 2 {{ return }}'); L(f'v[0] = new({e}, {o}); v[1] = {ch("nil",f"new({e}, {o})")}')
+        L(f'r := f{q.i}(v, k, a, b); _ = r'); R.random()<.7 and L(f'free_all({r})'); n=ch(0,1); g='' if t=='F' else f'if len(r) > {n} '; L(f'{g}{{ if t := r[{n}]; t != nil {{ t.value += 1 }} }}'); return p
+    t=p.shape=ch(*'CTTTUUUBBRRFFFMMO'); c=R.random(); e=INNER.get(t,'E')
+    p.role='eat' if i<8 or c<.14 else 'make' if i<14 or c<.26 else 'change' if c<.44 else 'read' if c<.58 else 'keep' if c<.66 else 'use'
+    if i<8: t=p.shape='CTUBRFMO'[i]
+    if p.role=='make':
+        p.ret=t; RET=' {}' if t in 'FR' else ' nil'; p.ens=[own(t,'return') if t in 'CTUFR' else f'return == nil or {own(t,"return",True)}']; L('j := k / 2; _ = j'); build(t,'v'); R.random()<.5 and scene(t,'v'); L('return v'); return p
+    if p.role=='eat':
+        v='v'; p.params=[('v',t)]; p.req=[own(t,'v')]; L('j := k / 2; _ = j')
+        if t=='F': v='w'; L('w := v')
+        R.random()<.15 and scene(t,v); eat(t,v,self_=True); return p
+    if p.role=='change':
+        p.params=[('v',t)]; L('j := k / 2; _ = j')
+        if t=='F': p.req=[own(t,'v')]; p.ret='F'; RET=' {}'; p.ens=[own(t,'return')]; L('w := v'); [scene(t,'w') for _ in range(ch(1,2))]; L('return w'); return p
+        p.bor=[own(t,'v')]; [scene(t,'v') for _ in range(ch(1,1,2))]; return p
+    if p.role=='read':
+        p.params=[('v',t)]; L('j := k / 2; _ = j'); owned=R.random()<.4 and t!='F'
+        if owned: p.bor=[own(t,'v')]
+        if t!='C' and R.random()<.7:
+            p.ret=e; p.ens=['return via v']; L(f'if {guard(t,"v")} {{ return {place(t,"v")} }}'); L('return nil')
+        elif not owned and t in 'TUB':
+            x=new('l'); p.calls|=set(); L('if v == nil { return }'); L(f'for {x} in v.{dict(T="children",U="pair",B="buckets")[t]} {{'); p.loops.append(['v via v']); qs=pool('read',e); q=R.choice([q for q in qs if not q.bor] or [None])
+            if q: p.calls.add(q.i); L(('_ = ' if q.ret else '')+f'f{q.i}({x}, k, a, b)',2)
+            touch(e,x,2); L('}')
+        else: touch(t,'v',1)
+        return p
+    if p.role=='keep':
+        p.params=[('v',t)]; p.req=[own(t,'v') if R.random()<.9 else own(t,'v').replace('v from a','v from b')]; p.ret=ch(t,t,e) if t!='C' else t; RET=' {}' if p.ret in 'FR' else ' nil'; L('j := k / 2; _ = j'); w='v'
+        if t=='F': L('w := v'); w='w'
+        R.random()<.3 and scene(t,w); p.ens=['return in a'] if p.ret!='F' else ['each x in return: x in a']
+        if t=='R': p.req=[p.req[0].replace('from b','from a').replace('b)','a)')]
+        if p.ret==t: L(f'return {w}')
+        else: L(f'if {guard(t,w)} {{ return {place(t,w)} }}'); L(f'return{RET}')
+        return p
+    if R.random()<.25: p.arena['a']='borrows'
+    L('j := k / 2; _ = j'); qs=pool('make',t); outs=[]
+    if qs and R.random()<.7: q=R.choice(qs); p.calls.add(q.i); L(f'v := f{q.i}(k, a, b)'); t not in 'FR' and R.random()<.9 and L('if v == nil { return }')
+    else: build(t,'v')
+    for _ in range(ch(1,2,3,4)):
+        c=R.random()
+        if c<.3 and pool('change',t):
+            q=R.choice(pool('change',t)); p.calls.add(q.i); L(f'{"v = " if t=="F" else ""}f{q.i}(v, k, a, b)')
+        elif c<.6 and pool('read',t):
+            q=R.choice(pool('read',t)); p.calls.add(q.i)
+            if q.ret: o=new('r'); L(f'{o} := f{q.i}(v, k, a, b); _ = {o}'); outs.append((q.ret,o))
+            else: L(f'f{q.i}(v, k, a, b)')
+        elif c<.7 and t!='C': o=new('r'); L(f'{o}: {NESTED[e]}; if {guard(t,"v")} {{ {o} = {place(t,"v")} }}'); outs.append((e,o))
+        elif c<.75 and p.arena: L('free_all(a)')
+        else: scene(t,'v')
+        if outs and R.random()<.5: touch(*R.choice(outs),1)
+    c=R.random()
+    if c<.2 and pool('keep',t) and t!='R':
+        q=R.choice(pool('keep',t)); p.calls.add(q.i); o=new('r'); L(f'{o} := f{q.i}(v, k, a, b); _ = {o}'); outs.append((q.ret,o)); R.random()<.3 and p.arena and L('free_all(a)'); touch(q.ret,o,1)
+    elif c<.8 and pool('eat',t): q=R.choice(pool('eat',t)); p.calls.add(q.i); L(f'f{q.i}(v, k, a, b)')
+    elif c<.95: eat(t,'v')
+    if R.random()<.15: touch(t,'v',1) if R.random()<.5 else scene(t,'v')
+    if outs and R.random()<.25: touch(*R.choice(outs),1)
+    return p
 def call_end(l,i):  # index after the call whose name starts at `i`
     depth=0
     for j in range(l.index('(',i),len(l)):
@@ -2386,17 +2604,17 @@ def proof(p):
     return s
 nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):
-    old=list(procs); new=[]
+    old=list(procs); new=[] # in the mode `nested` bodies of `old` aren't verified again, it would be slow
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
         t=src(p); where.append((line,line+t.count('\n'),p.i)); text+=t; line+=t.count('\n')
     open(W+'/v/a.odin','w').write(text)
-    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else RETURNED if mode=='returned' else PREVIOUS if mode=='previous' else '')+('proc use_N:\nproc own_N:\n    borrows owns n\nproc swap_B:\n    borrows owns p\n' if mode=='copies' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(map(proof,procs)))
+    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else RETURNED if mode=='returned' else PREVIOUS if mode=='previous' else NESTED_PREDS if mode=='nested' else '')+('proc use_N:\nproc own_N:\n    borrows owns n\nproc swap_B:\n    borrows owns p\n' if mode=='copies' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(proof(p) if mode!='nested' or p in new else 'trusted '+proof(p).split('    loop ')[0] for p in procs))
     try: 
         pr=subprocess.Popen([prover,W+'/v'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True); out,err=pr.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:

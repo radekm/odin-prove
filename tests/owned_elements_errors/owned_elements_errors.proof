@@ -208,3 +208,8 @@ proc same_nodes:
 
 proc bad_returned_reset:
     requires owns nodes from b and arena(a) and each n in nodes: owns n from a
+
+proc look_at_many:
+
+proc bad_after_many:
+    requires owns nodes and owns n from a and each m in nodes: owns m from a

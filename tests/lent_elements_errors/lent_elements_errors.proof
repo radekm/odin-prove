@@ -1,0 +1,213 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+proc take:
+    requires owns list
+
+proc keep:
+    borrows owns list
+
+proc two:
+    borrows owns a and owns b
+
+proc take_part:
+    requires owns lists
+
+proc keep_part:
+    borrows owns lists
+
+proc two_parts:
+    borrows owns a and owns b
+
+proc with_lists:
+    requires owns list and live list.first
+    ensures owns list and list.first via old(list.first)
+
+proc with_part:
+    borrows owns part
+
+proc count_of:
+
+proc find:
+    ensures return via list
+
+proc first_list:
+    ensures return via lists
+
+proc set_count:
+
+proc clear_list:
+    borrows owns list
+    ensures list.first == nil
+
+proc passed_twice:
+    requires owns lists and each l in lists: live l
+
+proc maybe_passed_twice:
+    requires owns lists
+
+proc overlapping_parts:
+    requires owns lists
+
+proc part_of_part:
+    requires owns lists
+
+proc part_and_element:
+    requires owns lists and each l in lists: live l
+
+proc element_and_whole:
+    requires owns lists and each l in lists: live l
+
+proc element_and_dynamic_whole:
+    requires owns lists and each l in lists: live l
+
+proc part_and_whole:
+    requires owns table and each l in table.lists: live l
+
+proc read_without_element:
+    requires owns lists
+
+proc written_without_element:
+    requires owns lists
+
+proc used_through_pointer:
+    requires owns lists
+
+proc read_without_part:
+    requires owns lists
+
+proc copied_without_part:
+    requires owns lists and owns others
+
+proc array_without_element:
+    requires owns table
+
+proc iterated_without_element:
+    requires owns lists
+    loop 1:
+        invariant lists via lists
+
+proc freed_element:
+    requires owns lists from a
+
+proc deleted_part:
+    requires owns lists from a
+
+proc deleted_empty_part:
+    requires owns lists from a
+
+proc deleted_without_element:
+    requires owns lists from a
+
+proc used_after_delete:
+    requires owns lists from a
+
+proc part_after_delete:
+    requires owns lists from a
+
+proc after_reset:
+    requires owns lists from a and arena(a)
+
+proc variable_without_element:
+
+proc after_block:
+
+proc moved_without_element:
+    requires owns table from a and p in a
+
+proc moved_element:
+    requires owns lists from a and p in a
+
+proc borrowed_from_element:
+    requires owns lists and each l in lists: live l
+
+proc borrowed_element:
+    requires owns lists and each l in lists: live l
+
+proc empty_part_twice:
+    requires owns lists and owns p from a
+
+proc empty_part:
+    requires owns lists and owns p from a
+
+proc removed_without_element:
+    requires owns lists and owns lists^
+
+proc appended_without_element:
+    requires owns lists and owns lists^
+
+proc element_after_append:
+    requires owns lists and owns lists^
+
+proc lost_in_loop:
+    requires owns lists
+    loop 1:
+        invariant owns lists
+
+proc number_changed_in_element:
+    requires owns lists and owns p from a
+
+proc swap_nodes:
+    borrows owns nodes and each n in nodes: owns n from a
+
+proc take_nodes:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc free_nodes:
+    borrows owns nodes
+    requires each n in nodes: owns n from a
+    loop 1:
+        invariant owns nodes and each m in nodes[index(n):]: owns m from a
+
+proc element_moved:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc freed_part:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc wrong_part_freed:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc missing_element:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc copied_fixed:
+    requires each n in nodes: owns n from a
+
+proc fixed_freed_twice:
+    requires each n in nodes: owns n from a
+
+proc given_part:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc read_field_without_element:
+    requires owns table
+
+proc freed_before_part:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc copy_of_changed:
+    requires each n in nodes: owns n from a
+
+proc copy_differs:
+    requires owns p from a and each n in nodes: owns n from a
+
+proc copied_unknown_element:
+
+proc keep_names:
+    borrows owns names
+
+proc unknown_part:
+
+proc take_text:
+    requires owns text
+
+proc compared_without_part:
+    requires owns text
+
+proc freed_part_before_another:
+    requires owns nodes and each n in nodes: owns n from a
+
+proc another_lost_in_loop:
+
+proc loop_without_element:

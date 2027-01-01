@@ -84,8 +84,8 @@ free_array_in_structure :: proc(buffer: ^Buffer, a: Allocator) {
 }
 
 own_element :: proc(nodes: ^[4]Node) {
-	take_node(&nodes[0]) // ERROR: `take_node` requires `owns n`, but `owns &nodes[0]` isn't proved
-}
+	take_node(&nodes[0])
+} // ERROR: `own_element` ensures `owns nodes`, but `owns nodes` isn't proved
 
 pass_deleted :: proc(a: Allocator) {
 	copy := strings.clone("x", a) // UNPROVED: the contract of `strings.clone` is trusted

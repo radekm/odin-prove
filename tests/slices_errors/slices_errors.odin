@@ -116,7 +116,8 @@ own_part :: proc(xs: []int, a: Allocator) {
 }
 
 own_element :: proc(nodes: []Node, a: Allocator) {
-	take_node(&nodes[0]) // ERROR: `take_node` requires `owns n`, but `owns &nodes[0]` isn't proved
+	take_node(&nodes[0])
+	delete(nodes, a) // ERROR: `delete(nodes, a)` needs `owns nodes from a`, which isn't proved
 }
 
 // Facts about an empty part say nothing about the slice.

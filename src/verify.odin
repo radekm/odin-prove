@@ -22,6 +22,7 @@ Verifier :: struct {
 	stopped:     bool, // the procedure can't be verified, the reason was reported
 	checkpoints: [dynamic]Checkpoint, // of the procedure, in the order in which they were reached
 	tracked:     [dynamic]string, // types of elements which are owned in contracts or invariants of the procedure or in its callees
+	owned_types: [dynamic]string, // types of memory for which there is `owns` in them
 	using state: State,
 
 	changed:      [dynamic]Changed_Variable, // of the procedure
@@ -95,6 +96,7 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 	v.checkpoints = make([dynamic]Checkpoint)
 	v.changed = make([dynamic]Changed_Variable)
 	v.tracked = make([dynamic]string)
+	v.owned_types = make([dynamic]string)
 	tracked_predicates := make([dynamic]^Predicate)
 	track :: proc(v: ^Verifier, visited: ^[dynamic]^Predicate, assertion: ^Assertion) {
 		for part in assertion.parts {
@@ -110,6 +112,91 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 			_, kind := resolve_type(v.p, type)
 			append(&v.tracked, type if kind == .Array else element_type(v.p, type))
 		}
+		if assertion.kind == .Owns {
+			path := assertion.values[0]
+			append(&v.owned_types, memory_type(v.p, path.types[len(path.steps)]))
+		}
+	}
+	// Finds arrays whose elements or parts can be taken out by `owns` from contracts.
+	track_taken :: proc(v: ^Verifier) {
+		can_take :: proc(v: ^Verifier, type: string) -> bool {
+			for owned in v.owned_types {
+				if is_same_type(v.p, owned, type) {
+					return true
+				}
+			}
+			if _, kind := resolve_type(v.p, type); kind == .Struct {
+				for field in struct_fields(v.p, type) {
+					if can_take(v, field.type) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		track_array :: proc(v: ^Verifier, type: string) {
+			if array := array_type(v.p, type); array != "" {
+				append(&v.tracked, array)
+			} else {
+				append(&v.tracked, element_type(v.p, indexed_type(v.p, type)))
+			}
+		}
+		visitor := ast.Visitor {
+			visit = proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+				if node == nil {
+					return nil
+				}
+				v := (^Verifier)(visitor.data)
+				types := v.procedure.types
+				#partial switch n in node.derived {
+				case ^ast.Proc_Lit:
+					return nil if n != v.procedure.lit else visitor
+				case ^ast.Unary_Expr:
+					if n.op.kind != .And || n.expr not_in types || !can_take(v, types[n.expr]) {
+						break
+					}
+					expr := n.expr
+					for expr != nil {
+						#partial switch e in expr.derived_expr {
+						case ^ast.Paren_Expr:
+							expr = e.expr
+							continue
+						case ^ast.Selector_Expr:
+							expr = e.expr if e.expr in types && pointed_type(v.p, types[e.expr]) == "" else nil
+							continue
+						case ^ast.Index_Expr:
+							track_array(v, types[e.expr])
+							expr = e.expr if pointed_type(v.p, types[e.expr]) == "" else nil
+							continue
+						}
+						break
+					}
+				case ^ast.Slice_Expr:
+					array := array_type(v.p, types[n.expr])
+					element := element_type(v.p, array) if array != "" else ""
+					for tracked in v.tracked[:] if array != "" else nil {
+						if is_same_type(v.p, tracked, element) {
+							append(&v.tracked, array)
+							break
+						}
+					}
+				case ^ast.Range_Stmt:
+					if len(n.vals) == 0 || n.expr not_in types {
+						break
+					}
+					if _, is_reference := n.vals[0].derived_expr.(^ast.Unary_Expr); !is_reference {
+						break
+					}
+					type := indexed_type(v.p, types[n.expr])
+					if can_take(v, element_type(v.p, type)) {
+						track_array(v, type)
+					}
+				}
+				return visitor
+			},
+			data = v,
+		}
+		ast.walk(&visitor, v.procedure.lit)
 	}
 
 	for procedure in p.procs {
@@ -123,6 +210,7 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 		clear(&v.checkpoints)
 		clear(&v.changed)
 		clear(&v.tracked)
+		clear(&v.owned_types)
 		clear(&tracked_predicates)
 		for contract in procedure.proof.contracts if procedure.proof != nil else nil {
 			track(v, &tracked_predicates, contract.assertion)
@@ -136,6 +224,9 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 			for contract in call.callee.proof.contracts if call.callee.proof != nil else nil {
 				track(v, &tracked_predicates, contract.assertion)
 			}
+		}
+		if !is_trusted {
+			track_taken(v)
 		}
 		diagnostic_count := len(p.diagnostics)
 		reset_solver(v.solver)
@@ -599,26 +690,37 @@ access :: proc(
 	}
 	shared := find_shared(v, pointer)
 	index := -1
-	if shared < 0 || find_loan(v, v.shared[shared].allocator) >= 0 {
+	is_missing := false // some elements were taken out and lost
+	is_taken := false // the element is in its own block, it doesn't have to be returned to the array
+	for chunk in v.chunks {
+		is_taken ||= chunk.kind == .Block && chunk.is_field && chunk.pointer == pointer && is_same_type(v.p, chunk.type, type)
+	}
+	if !is_taken && (shared < 0 || find_loan(v, v.shared[shared].allocator) >= 0) {
 		if array_index, steps, offset := find_owned_array(v, pointer, type); array_index >= 0 {
 			fields = slice.concatenate([][]Place_Field{steps, fields})
 			if len(steps) == 0 && len(fields) > 0 && fields[0].index < 0 {
 				fields[0].at = add_offset(v, fields[0].at, offset)
 			}
-			return &v.chunks[array_index], fields, true
+			if !is_address {
+				array_index = join_used_parts(v, array_index, fields, OPAQUE, OPAQUE)
+			}
+			if array_index >= 0 {
+				return &v.chunks[array_index], fields, true
+			}
+			is_missing, shared = true, -1
 		}
 	}
-	if shared < 0 {
+	if shared < 0 && !is_missing {
 		index = find_block(v, pointer, type, is_whole = false)
 		if index < 0 {
 			shared = find_shared(v, pointer) // a predicate could have been unfolded
 		}
-	} else if find_loan(v, v.shared[shared].allocator) >= 0 {
+	} else if shared >= 0 && find_loan(v, v.shared[shared].allocator) >= 0 {
 		// More is known about owned memory.
 		index = find_block(v, pointer, type, can_split = false, is_whole = false)
 	}
 	if index >= 0 {
-		if is_address || is_elements(type) {
+		if is_address {
 			return &v.chunks[index], fields, true
 		}
 		for index >= 0 && len(fields) > 0 && slice.contains(v.chunks[index].split, fields[0].index) {
@@ -628,6 +730,8 @@ access :: proc(
 		}
 		if index >= 0 && len(fields) == 0 {
 			index = join_fields(v, index)
+		} else if index >= 0 {
+			index = join_used_parts(v, index, fields, OPAQUE, OPAQUE)
 		}
 		if index >= 0 {
 			return &v.chunks[index], fields, true
@@ -821,7 +925,8 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			base := address_of(v, place, fmt.aprintf("&%s", expr_text(v, e.expr))) or_return
 			memory := memory_type(v.p, type)
 			value = {term = OPAQUE, fields = make([]Value, 2)}
-			value.fields[0].term = add_part(v, base, array, memory, fmt.aprintf("%s[:]", expr_text(v, e.expr)), zero)
+			value.fields[0].term = add_part(v, base, array, memory, fmt.aprintf("%s[:]", expr_text(v, e.expr)), zero,
+			                                make_integer(s, array_length(array)))
 			value.fields[1].term = make_integer(s, array_length(array))
 			assume(v, make_not(s, is_null(v, value.fields[0].term)))
 		} else {
@@ -833,7 +938,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			value = {term = OPAQUE, fields = make([]Value, 2)}
 			base, base_type := data_pointer(whole), memory_type(v.p, sliced_type)
 			name := fmt.aprintf("%s[:]", expr_text(v, e.expr))
-			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name, zero)
+			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name, zero, whole.fields[1].term)
 			value.fields[1] = whole.fields[1]
 			assume(v, make_equal(s, is_null(v, value.fields[0].term), is_null(v, base)))
 		}
@@ -853,9 +958,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		}
 		memory := memory_type(v.p, type)
 		part := Value{term = OPAQUE, fields = make([]Value, 2)}
-		part.fields[0].term = add_part(v, pointer, memory, memory, expr_text(v, expr), low)
-		assume(v, make_equal(s, is_null(v, part.fields[0].term), is_null(v, pointer)))
 		part.fields[1].term = make_subtract(s, high, low)
+		part.fields[0].term = add_part(v, pointer, memory, memory, expr_text(v, expr), low, part.fields[1].term)
+		assume(v, make_equal(s, is_null(v, part.fields[0].term), is_null(v, pointer)))
 		return part, true
 
 	case ^ast.Call_Expr:
@@ -1006,9 +1111,9 @@ eval_min_max :: proc(v: ^Verifier, expr: ^ast.Call_Expr, is_min: bool) -> (resul
 }
 
 // Remembers that the new pointer is inside of the slice.
-add_part :: proc(v: ^Verifier, base: Term, memory, type, text: string, offset: Term) -> Term {
+add_part :: proc(v: ^Verifier, base: Term, memory, type, text: string, offset, length: Term) -> Term {
 	pointer := make_symbol(v.solver, .Int)
-	append(&v.addresses, Field_Address{pointer, type, base, memory, -1, text, offset})
+	append(&v.addresses, Field_Address{pointer, type, base, memory, -1, text, offset, length})
 	return pointer
 }
 
@@ -1243,7 +1348,7 @@ address_of :: proc(v: ^Verifier, place: Place, text: string) -> (pointer: Term, 
 	for field in place.fields {
 		base := pointer
 		if field.index < 0 {
-			pointer = add_part(v, base, type, field.type, text, field.at)
+			pointer = add_part(v, base, type, field.type, text, field.at, make_integer(v.solver, 1))
 			assume(v, make_not(v.solver, is_null(v, pointer)))
 		} else {
 			pointer = make_field(v.solver, base, field.index)
@@ -1252,7 +1357,7 @@ address_of :: proc(v: ^Verifier, place: Place, text: string) -> (pointer: Term, 
 				is_known ||= address.pointer == pointer
 			}
 			if !is_known {
-				append(&v.addresses, Field_Address{pointer, field.type, base, type, field.index, "", OPAQUE})
+				append(&v.addresses, Field_Address{pointer, field.type, base, type, field.index, "", OPAQUE, OPAQUE})
 				assume(v, make_not(v.solver, is_null(v, pointer)))
 			}
 		}
@@ -1315,7 +1420,10 @@ check_readable :: proc(v: ^Verifier, expr: ^ast.Expr, value: Value) -> (ok: bool
 	if proves_no_memory(v, value) || find_shared(v, pointer) >= 0 {
 		return true
 	}
-	index, _, _ := find_owned_array(v, pointer, memory_type(v.p, v.procedure.types[expr]))
+	index, fields, offset := find_owned_array(v, pointer, memory_type(v.p, v.procedure.types[expr]))
+	if index >= 0 {
+		index = join_used_parts(v, index, fields, offset, add_offset(v, offset, value.fields[1].term))
+	}
 	if index < 0 && find_shared(v, pointer) < 0 { // a predicate could have been unfolded
 		fail(v, expr.pos, "`%s` isn't proved to be in live memory%s", expr_text(v, expr),
 		     explain_missing(v, .Block, pointer))
@@ -1997,10 +2105,12 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 		is_last := builtin == .Pop || builtin == .Pop_Safe
 		is_last &&= !strings.has_prefix(call.callee.name, "pop_front")
 		if !is_last || tracks_elements(v, memory) {
+			if !is_last { // others move too
+				any_element.fields[0].at = OPAQUE
+			}
 			block, _ := access(v, any_element) or_return
 			if block.kind == .Shared {
 				if !is_last {
-					any_element.fields[0].at = OPAQUE
 					store(v, any_element, element) or_return
 				}
 			} else {
@@ -2963,11 +3073,19 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			consume_invariants(v, invariants, params, sources[:], &kept, position, is_first = false) or_return
 			for variable in variables_in_memory {
 				is_kept := find_block(v, variable.pointer, variable.type) >= 0
-				if !is_kept && len(variable.split) > 0 { // the same fields can be missing
+				if !is_kept && (len(variable.split) > 0 || len(variable.parts) > 0) { // the same fields and elements can be missing
 					index := find_block(v, variable.pointer, variable.type, is_whole = false)
 					is_kept = index >= 0
 					for field in v.chunks[index].split if index >= 0 else nil {
 						is_kept &&= slice.contains(variable.split, field)
+					}
+					parts: for part in v.chunks[index].parts if index >= 0 else nil {
+						for other in variable.parts {
+							if part.pointer == other.pointer {
+								continue parts
+							}
+						}
+						is_kept = false
 					}
 				}
 				if !is_kept {

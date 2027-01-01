@@ -48,23 +48,25 @@ Modes:
            arena, fixed arrays with owned elements are also copied and passed by value
   lent     elements and parts of arrays are given to procedures which own them, some don't return them or free what is there,
            callers give away several of them at once and use them under different names, variables behave like in `variables`
+  aliases  pointers between variables, nodes and arrays are passed to procedures with `#no_alias`, which store different
+           numbers to memory of the parameter and everywhere else, so they notice when something else leads there
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent','aliases'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15),'lent':(25,16,15)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15),'lent':(25,16,15),'aliases':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
 import "base:runtime"
 import "core:strings"
-Allocator :: runtime.Allocator
+%sAllocator :: runtime.Allocator
 Node :: struct { next: ^Node, other: ^Node, name: string, names: []string, value: int }
 Pair :: struct { n: ^Node, s: string, x: []string, value: int }
 make_names :: proc(a: Allocator) -> []string {
@@ -77,7 +79,7 @@ make_one :: proc(a: Allocator) -> []string {
 	if len(xs) == 1 { xs[0] = "one" }
 	return xs
 }
-'''
+'''.replace('%s','import "core:sys/posix"\n' if mode=='aliases' else '')
 if mode in ('variables','fields'): HEAD+='g0, g1: Node\ngp: ^Node\n'
 if mode=='fields': HEAD+='Big :: struct { n0: Node, value: int, n1: Node, link: ^Node }\ngb: Big\n'
 if mode=='arrays': HEAD+='Box :: struct { value: int, ints: [3]int, names: [2]string, links: [2]^Node, nodes: [2]Node }\ngo: Box\ntouched: u8\n'+'''make_node :: proc(a: Allocator) -> ^Node { return new(Node, a) }
@@ -144,6 +146,33 @@ Twin :: struct { value: int, pair: [2]^Twin }
 Table :: struct { value: int, buckets: [3]^Link }
 Grid :: struct { value: int, rows: [2][2]^Leaf }
 Pool :: struct { value: int, lists: [dynamic][2]^Leaf }
+'''
+if mode=='aliases': HEAD+='''broken :: proc() { posix._exit(47) }
+mark :: proc(n: ^Node, depth: int) { if n != nil && depth > 0 { n.value = 2; mark(n.next, depth - 1); mark(n.other, depth - 1) } }
+mark_all :: proc(xs: []Node) { for &x in xs { x.value = 2; mark(x.next, 3); mark(x.other, 3) } }
+set_node :: proc(#no_alias n: ^Node, m: ^Node, xs: []Node) { if n != nil { n.value = 1; mark(m, 4); mark_all(xs); mark(n.next, 4); mark(n.other, 4); if n.value != 1 { broken() } } }
+set_number :: proc(m: ^Node, #no_alias p: ^int, xs: []int, q: ^int) { if p != nil { p^ = 1; mark(m, 4); for &x in xs { x = 2 }; if q != nil { q^ = 2 }; if p^ != 1 { broken() } } }
+set_numbers :: proc(#no_alias xs: []int, ys: []int, q: ^int, m: ^Node) { for &x in xs { x = 1 }; for &y in ys { y = 2 }; if q != nil { q^ = 2 }; mark(m, 4); for x in xs { if x != 1 { broken() } } }
+set_nodes :: proc(#no_alias xs: []Node, m: ^Node, q: ^int) { for &x in xs { x.value = 1 }; mark(m, 4); if q != nil { q^ = 2 }; for &x in xs { mark(x.next, 4); mark(x.other, 4) }; for &x in xs { if x.value != 1 { broken() } } }
+set_both :: proc(#no_alias n, m: ^Node, o: ^Node) { if n != nil && m != nil { n.value = 1; m.value = 3; mark(o, 4); mark(n.next, 4); mark(m.next, 4); mark(n.other, 4); mark(m.other, 4); if n.value != 1 || m.value != 3 { broken() } } }
+set_listed :: proc(#no_alias n: ^Node, ms: []^Node) { if n != nil { n.value = 1; for m in ms { mark(m, 4) }; if n.value != 1 { broken() } } }
+set_dynamic :: proc(#no_alias xs: [dynamic]int, ys: []int) { for &x in xs { x = 1 }; for &y in ys { y = 2 }; for x in xs { if x != 1 { broken() } } }
+set_found :: proc(#no_alias n: ^Node, m: ^Node) { n.value = 1; if m.next == n { m.next.value = 2 }; if m.other == n { m.other.value = 2 }; if n.value != 1 { broken() } }
+'''
+ALIASES='''trusted proc broken:
+proc mark:
+proc mark_all:
+proc set_node:
+proc set_number:
+proc set_numbers:
+proc set_nodes:
+proc set_both:
+proc set_listed:
+proc set_dynamic:
+proc set_found:
+    borrows owns n and owns m
+predicate row(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and n.other == nil and n.name == "" and n.names == nil and row(n.next, a))
 '''
 PRED=dict(E='leaf',C='chain',T='tree',U='twin',B='table',R='rows',F='three',M='grid',O='pool')
 if mode=='previous': HEAD+='Ends :: struct { first, last: ^Node, is_set: bool }\n'
@@ -1446,6 +1475,57 @@ def gen_copies(i):  # `<%l: T>` declares memory for literal `<*l: T{...}>`, `<gu
             if e and R.random()<.4: L(e)
         if R.random()<.6: use()
     for _ in range(ch(1,2)): use()
+    return p
+def gen_aliases(i):
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.bor=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None; p.kind='D'
+    nodes=[]; numbers=[]; slices=[]; rows=[]; arrays=[]; places=[]; sure=[]  # expressions, `places` are nodes whose pointers can be changed
+    def L(x,ind=1): p.lines.append(chr(9)*ind+x)
+    def node(): return R.choice(nodes+['nil']) if R.random()<.95 else 'nil'
+    def number(): return R.choice(numbers+[f'&{x[1:] if x[0]=="&" else x}.value' for x in sure])
+    def bounds(): return ch(':',':2','2:','1:',':1',':3','k % 2:','1:2',':k % 3')
+    def numbers_(): return f'{R.choice(slices)}[{bounds()}]' if slices and R.random()<.9 else ch('nil','{}')
+    def nodes_(): return f'{R.choice(rows)}[{bounds()}]' if rows and R.random()<.8 else 'nil'
+    def call(ind=1):
+        qs=[q for q in procs if q.params][-20:]
+        if qs and R.random()<.3:
+            q=R.choice(qs); p.calls.add(q.i); args=[node() if t=='N' else number() if t=='i' else numbers_() for _,t in q.params]
+            L(f'f{q.i}({", ".join(args+["k","a","b"])})',ind); return
+        c=ch('node','node','number','number','numbers','nodes','both','listed','dynamic','found','found')
+        args={'node':lambda:[node(),node(),nodes_()],'number':lambda:[node(),number(),numbers_(),number()],'numbers':lambda:[numbers_(),numbers_(),number(),node()],'nodes':lambda:[nodes_(),node(),number()],
+              'both':lambda:[node(),node(),node()],'listed':lambda:[node(),'{'+', '.join(node() for _ in range(R.randrange(3)))+'}'],'dynamic':lambda:[R.choice(arrays+['nil']),numbers_()],'found':lambda:[R.choice(sure),R.choice(sure)]}[c]()
+        L(f'set_{c}({", ".join(args)})',ind)
+    def link(ind=1):  # a new pointer, or the old one is removed
+        if places: L(f'{R.choice(places)}.{ch("next","other")} = {ch(node(),node(),"nil")}',ind)
+    kind=ch('driver','driver','owner','owner','row','live'); invariant=[]
+    if kind!='driver':
+        flag=ch('#no_alias ','#no_alias ',''); p.params=[(flag+'n0','N')]; nodes.append('n0')
+        if kind=='owner':
+            sure.append('n0'); places.append('n0'); p.bor.append('owns n0')
+            for f in ('next','other'):
+                c=R.random()
+                if c<.5: p.req.append(f'live n0.{f}'); 
+                elif c<.7: p.req.append(f'n0.{f} == nil')
+            p.req+=['n0.name == ""','n0.names == nil']; R.random()<.5 and p.ens.append('n0.next == old(n0.next) and n0.other == old(n0.other) and n0.name == "" and n0.names == nil')
+        elif kind=='row': p.req.append('row(n0, a)')
+        if kind=='owner' and R.random()<.5: p.params.append(('n1','N')); nodes.append('n1'); R.random()<.4 and p.bor.append('owns n1') and sure.append('n1')
+        if R.random()<.4: p.params.append((ch('#no_alias ','')+'xs','I')); slices.append('xs'); R.random()<.6 and p.bor.append('owns xs')
+        if R.random()<.3: p.params.append(('p','i')); numbers.append('p')
+    for _ in range(ch(1,2,2,3)):
+        v=f'v{p.n}'; p.n+=1; c=R.random()
+        if c<.5: L(f'{v}: Node'); nodes.append('&'+v); sure.append('&'+v); places.append(v)
+        elif c<.62: L(f'{v} := new(Node, a); if {v} == nil {{ return }}'); nodes.append(v); sure.append(v); places.append(v)
+        elif c<.78: L(f'{v}: [4]int'); slices.append(v); numbers+=[f'&{v}[0]',f'&{v}[2]',f'&{v}[k % 2]']
+        elif c<.9: L(f'{v}: [3]Node'); rows.append(v); nodes+=[f'&{v}[0]',f'&{v}[2]']; places+=[f'{v}[0]',f'{v}[1]',f'{v}[2]']
+        else: L(f'{v} := make([dynamic]int, 4, a)'); arrays.append(v); slices.append(v)
+    if not sure: L('z: Node'); nodes.append('&z'); sure.append('&z'); places.append('z')
+    if not numbers: L('x, y: int; _, _ = x, y'); numbers+=['&x','&y']
+    for _ in range(R.randint(2,7)):
+        c=R.random()
+        if c<.4: link()
+        elif c<.9: call()
+        elif c<.95: L(f'if k > {ch(1,3)} {{'); link(2); R.random()<.5 and call(2); L('}')
+        else: p.loops.append([b for b in p.bor if R.random()<.8]); L('for _ in 0 ..< 2 {'); R.random()<.5 and link(2); call(2); L('}')
+    for v in [x[1:] if x[0]=='&' else x for x in sure]+slices+rows+arrays: L(f'_ = {v}')
     return p
 def gen_booleans(i):
     p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.loops=[]; p.n=0; p.lines=[]; p.ret=None; p.kind='C'
@@ -2775,13 +2855,13 @@ for rnd in range(ROUNDS):
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
         t=src(p); where.append((line,line+t.count('\n'),p.i)); text+=t; line+=t.count('\n')
     open(W+'/v/a.odin','w').write(text)
-    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else RETURNED if mode=='returned' else PREVIOUS if mode=='previous' else NESTED_PREDS if mode=='nested' else LENT_PREDS if mode=='lent' else '')+('proc use_N:\nproc own_N:\n    borrows owns n\nproc swap_B:\n    borrows owns p\n' if mode=='copies' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(proof(p) if mode not in ('nested','lent') or p in new else 'trusted '+proof(p).split('    loop ')[0] for p in procs))
+    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else RETURNED if mode=='returned' else PREVIOUS if mode=='previous' else NESTED_PREDS if mode=='nested' else LENT_PREDS if mode=='lent' else ALIASES if mode=='aliases' else '')+('proc use_N:\nproc own_N:\n    borrows owns n\nproc swap_B:\n    borrows owns p\n' if mode=='copies' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(proof(p) if mode not in ('nested','lent') or p in new else 'trusted '+proof(p).split('    loop ')[0] for p in procs))
     try: 
         pr=subprocess.Popen([prover,W+'/v'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True); out,err=pr.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:

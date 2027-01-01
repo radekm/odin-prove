@@ -10,10 +10,10 @@ import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
 # `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past`,
-# `nil`, `owned`, `tree` and `fixed`
+# `nil`, `owned`, `tree`, `fixed` and `lent`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
 # `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
-# `returned`, `previous`, `slices`, `owned` and `nested`
+# `returned`, `previous`, `slices`, `owned`, `nested` and `lent`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -86,7 +86,7 @@ M={
 'varsenum':('verify','	case .Number, .Enum:\n		if number, ok := strconv','	case .Enum:\n		return {term = make_integer(v.solver, 0)}\n	case .Number:\n		if number, ok := strconv'),
 'fieldfree':('verify','		if v.chunks[index].is_field || !proves(','		if !proves('),
 'fieldfrom':('heap','} else if block.is_field || !proves(','} else if !proves('),
-'fieldrestored':('heap','block.is_field = chunk.allocator, chunk.is_unnamed, true','block.is_field = chunk.allocator, chunk.is_unnamed, false'),
+'fieldrestored':('heap','block.is_field = chunk.allocator, chunk.is_unnamed, true\n\t\t\t\t\tbreak search','block.is_field = chunk.allocator, chunk.is_unnamed, false\n\t\t\t\t\tbreak search'),
 'fieldjoin':('heap','			if part_index < 0 {\n				return -1\n','			if part_index < 0 {\n				return index\n'),
 'fieldjoinvalue':('heap','				block.value.fields[address.field] = part.value\n','				block.value.fields[address.field] = make_value(v, address.type, is_zero = true)\n'),
 'fieldtwice':('heap','			if index < 0 || slice.contains(v.chunks[index].split, address.field) {','			if index < 0 {'),
@@ -102,10 +102,10 @@ M={
 'slicesame':('verify','	part.fields[0].term = add_part(','	part.fields[0].term = pointer if starts_at_zero else add_part('),
 'slicedelete':('verify','	index := find_block(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n		if index < 0 {\n			fail(v, expr.pos, "`%s` needs `%s`, which','	index, _ := find_owned_array(v, pointer, memory_type(v.p, v.procedure.types[call.args[0]]))\n		if index < 0 {\n			fail(v, expr.pos, "`%s` needs `%s`, which'),
 'sliceempty':('verify','		if decide(v, is_null(v, pointer)) {\n			break','		if decide(v, is_empty(v, args[0])) {\n			break'),
-'sliceown':('heap','		index := find_block(v, wanted.pointer, wanted.type)\n','		index, _ := find_owned_array(v, wanted.pointer, wanted.type)\n'),
+'sliceown':('heap','		index := find_block(v, wanted.pointer, wanted.type, can_take = true)\n','		index, _, _ := find_owned_array(v, wanted.pointer, wanted.type)\n'),
 'slicepartempty':('verify','		part.fields[1].term = make_subtract(s, high, low)\n','		part.fields[1].term = make_subtract(s, high, low)\n		assume(v, is_empty(v, part))\n'),
 'slicehigh':('verify','		part.fields[1].term = make_subtract(s, high, low)\n','		part.fields[1].term = make_integer(s, 0) if low == zero else make_subtract(s, high, low)\n'),
-'slicemoved':('heap','				return check_shared(v, base, base_type, allocator, pos, base_purpose)\n','				_, _, _ = base, base_type, base_purpose\n				return true\n'),
+'slicemoved':('heap','whole %s", wanted, what)\n				return check_shared(v, base, base_type, allocator, pos, base_purpose)\n','whole %s", wanted, what)\n				_, _, _ = base, base_type, base_purpose\n				return true\n'),
 'slicelivepart':('heap','					check_live(v, visited, contents, memory_type(v.p, type), pos, purpose) or_return\n','					_ = contents\n'),
 'slicestored':('verify','	if is_static(v, element, type) {\n','	if is_static(v, element, type) || true {\n'),
 'sliceloan':('verify','		if !is_plain(v.p, type) {\n			end_loans','		if !is_elements(block.type) && !is_plain(v.p, type) {\n			end_loans'),
@@ -160,7 +160,7 @@ M={
 'arrayreference':('verify','			return entity if !slice.contains(v.procedure.references[:], entity) else -1\n','			return entity\n'),
 'arrayroot':('verify','		case ^ast.Index_Expr:\n			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); kind != .Array {','		case ^ast.Index_Expr:\n			if _, kind := resolve_type(v.p, v.procedure.types[e.expr]); true || kind != .Array {'),
 'arrayread':('verify','	if is_element {\n		share(','	if is_element && !is_plain(v.p, type) && len(values) > 0 {\n		return values[len(values) - 1]\n	}\n	if is_element {\n		share('),
-'arrayfree':('heap',"			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				continue\n			}\n","			if address.field < 0 { // arrays can't be split\n				is_in_array = true\n				return find_block(v, address.base, address.struct_type, can_split)\n			}\n"),
+'arrayfree':('heap',"				is_in_array = true\n				continue\n","				is_in_array = true\n				return find_block(v, address.base, address.struct_type, can_split)\n"),
 'arrayoutside':('verify','			element.at = check_index(v, e, make_integer(v.solver, array_length(array))) or_return\n			place.fields','			element.at = check_index(v, e, make_integer(v.solver, array_length(array) + 9)) or_return\n			place.fields'),
 'arraysizes':('types','		return a_definition[:a_end] == b_definition[:b_end] &&\n','		return b_end > 0 &&\n'),
 'structfield':('verify','				value.fields[index] = part //','				_ = part //'),
@@ -259,7 +259,7 @@ M={
 'dynaspreadempty':('verify', '		} else if !decide(v, is_empty(v, value)) {\n', '		} else {\n'),
 'dynapop':('verify', '		check_bounds(v, expr, make_less(s, zero, length)) or_return\n', '		assume(v, make_less(s, zero, length))\n'),
 'dynadelete':('verify', '		lose_chunk(v, index, fmt.aprintf("`%s`", expr_text(v, expr)))\n\n	case .Append', '		_ = index\n\n	case .Append'),
-'dynapart':('verify', '			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name, zero)\n', '			_, _ = name, base_type\n			value.fields[0] = whole.fields[0]\n'),
+'dynapart':('verify', '			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name, zero, whole.fields[1].term)\n', '			_, _ = name, base_type\n			value.fields[0] = whole.fields[0]\n'),
 'dynareread':('verify', '	return kind == .Dynamic && root_entity(v, expr) >= 0\n', '	return false && kind == .Dynamic\n'),
 'dynaloop':('verify','array) if array != nil else -1\n				if entity >= 0 && entity not_in','array) if array != nil else -1\n				if false && entity not_in'),
 'dynalonger':('verify', '			assume(v, make_or(s, has_error, make_and(s, make_equal(s, results[0].term, make', '			assume(v, make_or(s, FALSE, make_and(s, make_equal(s, results[0].term, make'),
@@ -354,7 +354,7 @@ M={
 'ownedappended':('verify','make_equal(s, new_length, make_add(s, length, results[0].term))','make_equal(s, new_length, make_add(s, length, make_integer(s, i128(max(len(call.args) - 1, 1)))))'),
 'ownedinjected':('verify','\t\t\tis_done = decide(v, results[0].term)\n','\t\t\tis_done = true\n'),
 'ownedmoved':('verify','\t\t\t\t\t\tv.chunks[array_index].elements[i].value = value\n','\t\t\t\t\t\t_, _ = value, i\n'),
-'ownedoffset':('verify','add_part(v, pointer, memory, memory, expr_text(v, expr), low)','add_part(v, pointer, memory, memory, expr_text(v, expr), zero)'),
+'ownedoffset':('verify','add_part(v, pointer, memory, memory, expr_text(v, expr), low, part.fields[1].term)','add_part(v, pointer, memory, memory, expr_text(v, expr), zero, part.fields[1].term)'),
 'ownedzeros':('verify','\t\t\t\tnew_zeros.high = length\n\t\t\t}\n\t\t}\n','\t\t\t\tnew_zeros.high = length\n\t\t\t}\n\t\t}\n\t\tnew_zeros.low = zero\n'),
 'ownedfacts':('heap','\tvalue = read_fields(v, block.value, {{-1, type, OPAQUE}}, type, pos) or_return\n','\tvalue = block.value.fields[0] if len(block.value.fields) > 0 else make_value(v, type, is_zero = true)\n'),
 'ownedargument':('heap','implies(v, chunk, want) && proves_same(v, chunk.args[0], want.args[0])','implies(v, chunk, want)'),
@@ -394,6 +394,38 @@ M={
 'fixedlive':('heap','\t\tif check_live_elements(v, visited, index, low, end, pos, purpose) or_return {\n\t\t\treturn true','\t\tif true || (check_live_elements(v, visited, index, low, end, pos, purpose) or_return) {\n\t\t\treturn true'),
 'fixedmoved':('heap','\t\t\t\tv.chunks[index].ranges, v.chunks[index].lost_ranges = nil, purpose\n',''),
 'fixedreset':('heap','\t\t\tcase .Block, .Elements:\n\t\t\t\tif chunk.kind == .Block {','\t\t\tcase .Block:\n\t\t\t\tif chunk.kind == .Block {'),
+'lentoverlap':('heap','\t\t\t\tif proves(v, is_separate) || proves(','\t\t\t\tif true || proves('),
+'lentmissing':('heap','\t\t\t\tis_missing = true\n',''),
+'lenttwice':('heap','\t\tif proves(v, make_equal(s, part.pointer, address.pointer)) {\n\t\t\treturn\n','\t\tif false {\n\t\t\treturn\n'),
+'lentwhole':('heap','\treturn join_parts(v, index) if len(v.chunks[index].parts) > 0 else index\n','\treturn index\n'),
+'lentused':('verify','\t\t\t\tarray_index = join_used_parts(v, array_index, fields, OPAQUE, OPAQUE)\n','\t\t\t\t_ = join_used_parts\n'),
+'lentfield':('verify','\t\t\tindex = join_used_parts(v, index, fields, OPAQUE, OPAQUE)\n','\t\t\t_ = join_used_parts\n'),
+'lentlive':('heap','\t\t\t\tarray_index = join_used_parts(v, array_index, fields, offset, end)\n','\t\t\t\t_ = join_used_parts\n'),
+'lentreadable':('verify','\t\tindex = join_used_parts(v, index, fields, offset, add_offset(v, offset, value.fields[1].term))\n','\t\t_, _ = fields, offset\n'),
+'lentoffset':('heap','\t\t\t\tlow = add_offset(v, low, other.offset)\n',''),
+'lentfree':('heap','\ttaken.is_field, taken.is_unnamed = true, block.is_unnamed\n','\ttaken.is_unnamed = block.is_unnamed\n'),
+'lentreturned':('heap','\t\t\t\t\tblock.allocator, block.is_unnamed, block.is_field = chunk.allocator, chunk.is_unnamed, true\n\t\t\t\t\tbreak taken\n','\t\t\t\t\tblock.allocator, block.is_unnamed = chunk.allocator, chunk.is_unnamed\n\t\t\t\t\tbreak taken\n'),
+'lentelement':('heap','\t\t\tv.chunks[index].elements = slice.concatenate([][]Element{elements[:element], elements[element + 1:]})\n','\t\t\t_, _ = elements, element\n'),
+'lentloan':('heap','\t\t\tloan.reach = join_reach(loan.reach, {chunks = {v.last_id}})\n\t\t}\n\t}\n\treturn true\n','\t\t\t_ = loan\n\t\t}\n\t}\n\treturn true\n'),
+'lentjoinloan':('heap','\t\t\t\t\tloan.reach = join_reach(loan.reach, joined)\n','\t\t\t\t\t_ = joined\n'),
+'lentcut':('heap','\tv.chunks[array].elements, v.chunks[array].ranges = outside[:], outside_ranges[:]\n',''),
+'lentcutbefore':('heap','\t\tbefore.high, middle.low, middle.high, after.low = low, low, high, high\n','\t\tmiddle.low, middle.high, after.low = low, high, high\n'),
+'lentcutafter':('heap','\t\tbefore.high, middle.low, middle.high, after.low = low, low, high, high\n','\t\tbefore.high, middle.low, middle.high = low, low, high\n'),
+'lentshiftout':('heap','Element{make_subtract(s, element.index, low), element.value}','Element{element.index, element.value}'),
+'lentshiftin':('heap','\t\t\t\t\tmoved := Element{make_add(s, element.index, part.low), element.value}\n','\t\t\t\t\tmoved := element\n'),
+'lentrangeout':('heap','\t\t\t\tmoved.low, moved.high = make_subtract(s, range.low, low), make_subtract(s, range.high, low)\n',''),
+'lentrangein':('heap','\t\t\t\t\tmoved.low = make_add(s, range.low, part.low)\n',''),
+'lentchanged':('heap','\t\t\t\tvalue, ok := change_element(v, array.value, part.type, part.low, block.value, v.pos, "")\n','\t\t\t\tvalue, ok := array.value, true\n'),
+'lentcopies':('heap','\t\t\t\t\tchanged.array = new_array(v, v.arrays[abs(changed.array) - 1])\n',''),
+'lentknown':('heap','\t\t\t\t\tcut_elements(v, known, part.low, part.high)\n',''),
+'lentvalue':('heap','\t\t\t\t\tchanged = add_element(v, changed, part.type, block.value)\n','\t\t\t\t\t_ = add_element\n'),
+'lentvalues':('heap','\t\t\t\t\tchanged.fields = slice.concatenate([][]Value{changed.fields, block.value.fields})\n','\t\t\t\t\t_ = block\n'),
+'lentinner':('heap','\t\t\t\tarray.parts = slice.concatenate([][]Part{array.parts, {moved}})\n','\t\t\t\t_ = moved\n'),
+'lentempty':('heap','\t\t} else if !block.is_unnamed { // otherwise it can be an empty part of something\n','\t\t} else {\n'),
+'lentremoved':('verify','\t\t\tif !is_last { // others move too\n','\t\t\tif false { // others move too\n'),
+'lentarena':('heap','\t\t\t\tarray_index = join_fields(v, array_index)\n','\t\t\t\t_ = join_fields\n'),
+'lentread':('heap','\tif len(block.split) > 0 || len(block.parts) > 0 {\n','\tif len(block.split) > 0 {\n'),
+'lentloop':('verify','\t\t\t\t\t\tis_kept = false\n\t\t\t\t\t}\n\t\t\t\t}\n','\t\t\t\t\t}\n\t\t\t\t}\n'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -409,7 +441,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

@@ -243,7 +243,7 @@ change_iterated :: proc() {
 
 change_iterated_by_reference :: proc(lists: ^[4][]int) {
 	for &list in lists {
-		for x in list { // ERROR: `list` may be changed in the loop
+		for x in list { // ERROR: `list` isn't proved to be in live memory
 			list = nil
 		}
 	}

@@ -1307,9 +1307,11 @@ smí cyklus z `a` jen alokovat.
 `for x in xs` čte prvky v každé iteraci, takže paměť `xs` musí být živá před každou z nich. Odin si pamatuje délku `xs`,
 ale ukazatel čte před každou iterací znovu. Kdyby cyklus `xs` změnil, četl by nový řez až do staré délky, třeba i za
 jeho koncem. Přiřadit v cyklu do proměnné `xs` je proto chyba. Když se řez čte přes ukazatel jako v `for x in p.xs`,
-nesmí být v cyklu žádné volání ani přiřazení přes ukazatel. Totéž platí, když se používá adresa `xs` nebo když je to
-globální proměnná, kterou něco v balíčku mění. Jinak je potřeba procházet kopii: `xs := p.xs`. Část jako
-v `for x in p.xs[1:]` kopie je, `p.xs[:]` ani `p.xs[0:]` ne. [Dynamických polí](#dynamická-pole) se to netýká.
+nebo když se používá adresa `xs`, musí být na konci každé iterace s voláním nebo přiřazením přes ukazatel v `p.xs` tentýž
+řez. Pokud je `p` vlastněné, musí ho proto vlastnit i invariant. U paměti, která je `in a`, a u globálních proměnných,
+které něco v balíčku mění, to dokázat nejde a je potřeba procházet kopii: `xs := p.xs`. Část jako v `for x in p.xs[1:]`
+kopie je, `p.xs[:]` ani `p.xs[0:]` ne a s nimi nesmí být v cyklu žádné volání ani přiřazení přes ukazatel.
+[Dynamických polí](#dynamická-pole) se to netýká.
 Přehled, co se kdy čte, je ve [zvláštnostech Odinu](odin.md#změna-procházeného-pole).
 
 [Proměnné, jejichž adresa se používá](#adresy-proměnných), jde v cyklu používat i bez invariantu, pokud je invarianty

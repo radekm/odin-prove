@@ -1,0 +1,28 @@
+proc look:
+
+proc live:
+    loop 1:
+        invariant bag via bag
+
+proc owned:
+    borrows owns bag and owns bag.names from a
+    requires each name in bag.names: owns name from a
+    loop 1:
+        invariant owns bag and owns bag.names from a
+        invariant each other in bag.names[index(name):]: owns other from a
+
+proc next_bag:
+
+proc changed_back:
+    borrows owns bag and owns bag.names
+    loop 1:
+        invariant owns bag and owns bag.names
+
+proc changed_at_end:
+    requires owns bag and owns bag.names
+    loop 1:
+        invariant owns bag and owns bag.names
+
+proc variable:
+    loop 1:
+        invariant owns names from a

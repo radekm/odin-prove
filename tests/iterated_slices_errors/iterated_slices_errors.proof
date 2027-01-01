@@ -1,0 +1,39 @@
+proc look:
+
+proc reload:
+    borrows owns bag
+
+proc bad_assigned:
+    requires owns bag and owns bag.names and owns bag.other
+    loop 1:
+        invariant owns bag and owns bag.names
+
+proc bad_shorter:
+    requires owns bag and owns bag.names
+    loop 1:
+        invariant owns bag and owns bag.names
+
+proc bad_call:
+    requires owns bag and owns bag.names
+    loop 1:
+        invariant owns bag and owns bag.names
+
+proc bad_continue:
+    requires owns bag and owns bag.names
+    loop 1:
+        invariant owns bag and owns bag.names
+
+proc bad_without_invariant:
+    requires owns bag and owns bag.names
+
+proc bad_in_arena:
+    requires bag in a
+
+proc bad_freed_in_second_loop:
+    requires owns bag and owns bag.names
+    requires each name in bag.names: owns name from a
+    loop 1:
+        invariant owns bag and owns bag.names
+        invariant each other in bag.names[index(name):]: owns other from a
+    loop 2:
+        invariant owns bag and owns bag.names

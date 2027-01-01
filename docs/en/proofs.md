@@ -1330,10 +1330,12 @@ don't, the loop can only allocate from `a`.
 `for x in xs` reads elements in each iteration, so memory of `xs` must be live before each of them. Odin remembers the
 length of `xs`, but it reads the pointer again before each iteration. If the loop changed `xs`, it would read the new
 slice up to the old length, possibly behind its end. That's why it's an error to assign to the variable `xs` in the
-loop. When the slice is read through a pointer as in `for x in p.xs`, the loop can't contain any calls or assignments
-through pointers. The same is true when the address of `xs` is used or when `xs` is a global variable which something in
-the package changes. Otherwise iterate over a copy: `xs := p.xs`. A part as in
-`for x in p.xs[1:]` is a copy, `p.xs[:]` and `p.xs[0:]` aren't. It isn't true for [dynamic arrays](#dynamic-arrays).
+loop. When the slice is read through a pointer as in `for x in p.xs`, or when the address of `xs` is used, each iteration
+with calls or assignments through pointers must end with the same slice in `p.xs`. So if `p` is owned, an invariant must
+own it too. It can't be proved for memory which is `in a` and for global variables which something in the package
+changes, there iterate over a copy: `xs := p.xs`. A part as in `for x in p.xs[1:]` is a copy, `p.xs[:]` and `p.xs[0:]`
+aren't and the loop can't contain any calls or assignments through pointers with them. It isn't true for
+[dynamic arrays](#dynamic-arrays).
 [Odin edge cases](odin.md#changing-the-array-in-a-loop) say what is read when.
 
 In `for i in low ..< high` `low` is evaluated once and `high` before each iteration, after the invariants. So `high` can

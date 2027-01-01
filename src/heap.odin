@@ -720,12 +720,50 @@ forget_numbers :: proc(v: ^Verifier, value: Value, type: string) -> Value {
 	return value
 }
 
-// Numbers in owned blocks could have been changed through a borrowed pointer.
+// Whether the assertion says something about numbers, booleans or enumerations in memory. They can be changed through
+// a borrowed pointer, then the assertion doesn't have to hold anymore.
+depends_on_numbers :: proc(p: ^Program, assertion: ^Assertion) -> bool {
+	search :: proc(p: ^Program, visited: ^[dynamic]^Predicate, assertion: ^Assertion) -> bool {
+		for part in assertion.parts {
+			if search(p, visited, part) {
+				return true
+			}
+		}
+		for path in assertion.values {
+			is_number := is_plain(p, path.types[len(path.steps)])
+			if is_number && (path.root == .Element || slice.contains(full_steps(p, path), "^")) {
+				return true
+			}
+		}
+		if assertion.kind == .Predicate && !slice.contains(visited[:], assertion.predicate) {
+			append(visited, assertion.predicate)
+			return search(p, visited, assertion.predicate.body)
+		}
+		return false
+	}
+	visited: [dynamic]^Predicate
+	return search(p, &visited, assertion)
+}
+
+// Numbers in owned memory could have been changed through a borrowed pointer.
 forget_borrowed_numbers :: proc(v: ^Verifier, reach: Reach) {
-	for chunks in ([][]Chunk{v.chunks[:], v.hidden[:]}) {
-		for &chunk in chunks {
-			if chunk.kind == .Block && slice.contains(reach.chunks, chunk.id) {
+	for chunks in ([]^[dynamic]Chunk{&v.chunks, &v.hidden}) {
+		for i := 0; i < len(chunks); i += 1 {
+			chunk := &chunks[i]
+			if !slice.contains(reach.chunks, chunk.id) {
+				continue
+			}
+			#partial switch chunk.kind {
+			case .Block:
 				chunk.value = forget_numbers(v, chunk.value, chunk.type)
+			case .Predicate:
+				if depends_on_numbers(v.p, chunk.predicate.body) {
+					reason := "numbers in its memory could have been changed through a borrowed pointer"
+					append(&v.lost, Lost_Chunk{chunk^, v.pos, reason})
+					trace_chunk(v, "-", chunk^, reason)
+					ordered_remove(chunks, i) // the memory stays live, because nobody can free it
+					i -= 1
+				}
 			}
 		}
 	}
@@ -1378,13 +1416,15 @@ check_live :: proc(
 				if !is_same {
 					continue
 				}
-				if keeps_live(v.p, chunk.predicate, i) {
+				is_changed := depends_on_numbers(v.p, chunk.predicate.body)
+				if !is_changed && keeps_live(v.p, chunk.predicate, i) {
 					add_owned_reach(v, visited, chunk)
 					return true
 				}
 				if slice.contains(visited.predicates[:], chunk.predicate) { // unfolding it again wouldn't help
-					fail(v, pos, "%s, but predicate `%s` doesn't say it about all pointers in its memory", purpose,
-					     chunk.predicate.name)
+					fail(v, pos, "%s, but predicate `%s` %s", purpose, chunk.predicate.name,
+					     "depends on numbers or booleans in its memory, which can be changed" if is_changed else
+					     "doesn't say it about all pointers in its memory")
 					return
 				}
 				append(&visited.predicates, chunk.predicate)

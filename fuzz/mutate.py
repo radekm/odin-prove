@@ -10,10 +10,10 @@ import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
 # `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past`,
-# `nil`, `owned`, `tree`, `fixed`, `lent` and `alias`
+# `nil`, `owned`, `tree`, `fixed`, `lent`, `alias` and `generic`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
 # `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
-# `returned`, `previous`, `slices`, `owned`, `nested`, `lent` and `aliases`
+# `returned`, `previous`, `slices`, `owned`, `nested`, `lent`, `aliases` and `generics`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -168,7 +168,7 @@ M={
 'structposition':('bind','		return order, fields[order].type, value, true','		return len(fields) - 1 - order, fields[order].type, value, true'),
 'structorder':('verify','		for elem, i in e.elems { //','		#reverse for elem, i in e.elems { //'),
 'structlarge':('verify','		value = make_value(v, type, is_zero = true)\n		contents: Value','		value = make_value(v, type, is_zero = true)\n		for &field in value.fields {\n			field.term = make_integer(s, 0) if field.term == OPAQUE && len(field.fields) == 0 else field.term\n		}\n		contents: Value'),
-'structargument':('bind','	return literal if is_literal && literal.type == nil && kind == .Slice else nil','	return literal if is_literal && kind != .Unknown else nil'),
+'structargument':('bind','!is_literal || kind != .Slice {','!is_literal || kind == .Unknown {'),
 'exitcast':('verify','	if is_from_known && is_to_known && to_low <= from_low && from_high <= to_high {','	if is_from_known && is_to_known {'),
 'exitword':('verify','integer_range(v.p, to, word_bits = 32)','integer_range(v.p, to, word_bits = 64)'),
 'exitfloat':('verify','info.sort == .Int && !is_float(v.p, from) {','info.sort == .Int {'),
@@ -210,7 +210,7 @@ M={
 'foreigntarget':('types',' && ident.name not_in declarations\n','\n'),
 'foreignunion':('types',' || type.is_raw_union || ',' || '),
 'foreignbasic':('types','slice.contains(BASIC_TYPES, entity.name) {\n		return //','false {\n		return //'),
-'severalvalues':('bind','				if arg == nil || len(value_types(b.procedure, arg)) < 2 {\n','				if true || len(value_types(b.procedure, arg)) < 2 {\n'),
+'severalvalues':('bind','callee.params[i].is_constant || len(value_types(b.procedure, arg)) < 2 {\n','callee.params[i].is_constant || true {\n'),
 'librarytrusted':('bind','if !proof.trusted || len(proof.loops) > 0 {','if len(proof.loops) > 0 {'),
 'librarypredicate':('bind','				clear(&proofs.predicates)\n',''),
 'nextwalk':('verify','	if iterator != nil {\n		ast.walk(','	if false {\n		ast.walk('),
@@ -434,6 +434,12 @@ M={
 'aliasliteral':('verify','						check_live(v, &visited, element, definition[2:], literal.elems[k].pos, purpose) or_return\n','						_, _, _ = element, k, definition\n'),
 'aliascapacity':('verify','			has_capacity := kind == .Dynamic','			has_capacity := kind == .Dynamic && false'),
 'aliasfirst':('verify','			v.state = saved\n			v.step = step\n','			v.state = saved\n			v.step = step\n			break\n'),
+'genericbranch':('bind','						is_chosen := branch != nil\n','						is_chosen := branch == when_stmt.body\n'),
+'genericfirst':('bind','						is_chosen := branch != nil\n','						is_chosen := branch != nil && chosen_count == 0\n						if is_chosen {\n							inactive = nil\n						}\n'),
+'genericvalues':('generics','					is_same &&= other.values[parameter.name] == instance.values[parameter.name]\n','					_ = parameter\n'),
+'genericexact':('generics','				can_merge &&= is_exact\n','				_ = is_exact\n'),
+'genericplain':('bind','		if names.is_generic && assertion.kind != .Owns && is_plain(p, path_type(values[0])) {','		if names.is_generic && assertion.kind != .Owns {'),
+'genericsame':('bind','				if is_known && definition == "" || !is_known &&','				if false && definition == "" || !is_known &&'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
 }
 only_tests='-tests' in sys.argv
@@ -449,7 +455,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases','gene':'generics'}.get(name[:4],'tiny')).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

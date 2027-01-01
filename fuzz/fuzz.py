@@ -50,16 +50,18 @@ Modes:
            callers give away several of them at once and use them under different names, variables behave like in `variables`
   aliases  pointers between variables, nodes and arrays are passed to procedures with `#no_alias`, which store different
            numbers to memory of the parameter and everywhere else, so they notice when something else leads there
+  generics `tiny` or `borrowed` depending on the seed, but procedures are generic, they are called with various types and
+           `when` does something else for each of them
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent','aliases'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent','aliases','generics'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
-seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
+seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else ['tiny','borrowed'][opt.seed%2] if opt.mode=='generics' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
 NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15),'lent':(25,16,15),'aliases':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
@@ -2797,7 +2799,39 @@ def driver(p):  # calls the procedure with allocators which its contract allows
         args=''.join(f', {x} = {{page_allocator, rawptr(uintptr({al[x]}))}}' for x in 'ab' if x in al)
         s+=f'\tif k % 3 == {_} {{ '+''.join(f'{x} = {{page_allocator, rawptr(uintptr({al[x]}))}}; ' for x in CTX.values())+f'f{p.i}(k{args}) }}\n'
     return f'd{p.i} :: proc(k: int, a, b: Allocator) {{\n{s}}}\n'
+generics=set()
+def make_generic(p):  # adds the parameter `e: $E`, which is a number or a string, callers choose it in `src`
+    generics.add(p.i)
+    for _ in range(ch(1,1,2)):
+        places=[i for i,l in enumerate(p.lines) if re.match(r'\t[^\t}]',l) and l.count('{')==l.count('}') and ':=' not in l.split('{')[0] and not re.search('return|break|continue|when ',l)]
+        if places:
+            i=R.choice(places); l=p.lines[i].strip(); other=ch('','',p.lines[R.choice([j for j in places if j<=i])].strip()); x,y=ch((l,other),(other,l))
+            p.lines[i]=f'\twhen size_of(E) == 16 {{ {x} }} else {{ {y} }}'
+    v='p0' if p.params and p.params[0][1]=='N' else None if p.params else 'n0'
+    if v and R.random()<.5:
+        places=[i for i,l in enumerate(p.lines) if re.match(r'\t[^\t}]',l) and i>1]
+        if places: p.lines.insert(R.choice(places),f'\twhen size_of(E) == 16 {{ if {v} != nil {{ {v}.name = e }} }}')
+    if v and R.random()<.4:  # mostly wrong
+        places=[i for i,l in enumerate(p.lines) if re.match(r'\t[^\t}]',l) and i>1]
+        if places: x,y=ch((f'free({v}, a)',f'{v}.value = 1'),('',f'free({v}, a)'),(f'{v}.name = ""',f'free({v}, a)')); p.lines.insert(ch(places[-1],R.choice(places)),f'\twhen size_of(E) == 16 {{ if {v} != nil {{ {x} }} }} else {{ if {v} != nil {{ {y} }} }}')
+    if R.random()<.7: p.req.append('e in a')
+def generic_args(p,l):
+    i=0
+    while m:=re.search(r'\bf(\d+)\(',l[i:]):
+        start=i+m.end()
+        if int(m[1]) in generics:
+            end=call_end(l,i+m.start())-1; S=random.Random(f'{seed} {p.i} {l}'); names=re.findall(r'\bn\d\b',l) if ':=' not in l else []
+            l=l[:end]+', '+S.choice(['1','k','"x"']+[f'{n}.name' for n in names]+['strings.clone("e", a)'])+l[end:]
+        i=start
+    return l
 def src(p,run=False):
+    if opt.mode=='generics':
+        lines='\n'.join(generic_args(p,l) for l in p.lines); is_first=True; ps=''
+        for n,t in p.params:
+            type=TY[t]
+            if p.i in generics and t=='N': type='^$T' if is_first else random.Random(f'{p.i} {n}').choice(['^T','^Node']); is_first=False
+            ps+=f'{n}: {type}, '
+        return f'f{p.i} :: proc({ps}k: int, a, b: Allocator{", e: $E" if p.i in generics else ""}){" -> "+TY[p.ret] if p.ret else ""} {{\n{lines}\n}}\n'
     ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params); als=''.join(f', {x}: Allocator' if p.style[x]=='param' else f', {x} := {CTX[x]}' for x in 'ab' if p.style[x]!='context')
     return f'f{p.i} :: proc({ps}k: int{als}){" -> "+(TY[p.ret] if p.ret else p.fails) if p.ret or p.fails else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
 def render(s,run):
@@ -2855,7 +2889,7 @@ for rnd in range(ROUNDS):
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); opt.mode=='generics' and (p.params or p.ret) and R.random()<.7 and make_generic(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
@@ -2875,6 +2909,7 @@ for rnd in range(ROUNDS):
             i=int(re.findall(r'^proc f(\d+):',''.join(open(W+'/v/a.proof').readlines()[:int(m[2])]),re.M)[-1]); bad|={i}|{q.i for q in procs if i in q.calls}; continue
         for x,y,i in where:
             if x<=int(m[2])<y: bad.add(i); kk=re.sub('`[^`]*`','_',m[4])[:70]; msgs[kk]=msgs.get(kk,0)+1
+    while opt.mode=='generics' and (more:={p.i for p in procs if p.calls&bad}-bad): bad|=more # generic ones are verified when they get their first caller
     procs[:]=[p for p in procs if p.i not in bad]
 BY={p.i:p for p in procs}
 dr=[p.i for p in procs if not p.params and p.ret is None]

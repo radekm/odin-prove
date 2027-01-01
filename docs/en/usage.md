@@ -155,7 +155,7 @@ Each statement is preceded by what is known there:
 - `facts`: conditions which hold on this path.
 
 Then it says what the statement does: `+` is obtained, `-` is lost (with the reason), `unfold` replaces a predicate by
-its body, `join` returns a field to its structure after it was owned separately, `elements` is an array about whose
+its body, `join` returns a field to its structure, or an element or a part to its array, after it was owned separately, `elements` is an array about whose
 elements something starts to hold, `check` is a contract or an invariant which must hold, `assume` is one which is relied
 on, and `prove` is a question with its answer. `no` isn't an error by itself, the verifier only tries something else.
 
@@ -282,7 +282,6 @@ the list with nodes in local variables too.
   strings.
 - Fields of arrays such as `v.x` or `v.xy`, comparisons of arrays which contain pointers or strings.
 - Addresses of variables and fields and elements of slices and arrays whose size may be zero.
-- Owning a single [element](proofs.md#owned-elements) or a part of an array separately.
 - Global variables which point to memory from an allocator, global variables from other packages, from `foreign` blocks and
   those with other attributes than `private` and `rodata`. Assertions can't mention global variables.
 - A field after `old(...)` and allocators in it, see [proofs](proofs.md#values-from-before-the-call).

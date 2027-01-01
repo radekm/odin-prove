@@ -18,7 +18,8 @@ proc list_destroy:
   pomocí `free(p, a)`. U [řezů, řetězců](#řezy-a-řetězce) a [dynamických polí](#dynamická-pole) to znamená „mám celý blok, pokud
   nějaký je“: `p` smí být `nil` a jde uvolnit pomocí `delete`. Když `nil` být nesmí, píše se `p != nil and owns p from a`.
 - `owns p`: totéž, ale není znám alokátor, takže `p` nejde uvolnit. Může to být i adresa
-  [lokální proměnné](#adresy-proměnných) nebo [pole struktury](#adresy-polí).
+  [lokální proměnné](#adresy-proměnných), [pole struktury](#adresy-polí) nebo [prvku](#půjčení-prvku-nebo-části) a u řezu jen
+  jeho část.
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`. Adresa globální
@@ -811,8 +812,9 @@ proc use:
 `make` vrátí `nil`, nebo celý vlastněný řez. `delete` uvolní jen celý řez, `nil` neudělá nic. Totéž platí pro řetězce, které
 vrátí například `strings.clone`.
 
-- `xs[i]`, `&xs[i]` a `xs[i:j]` se nevlastní samostatně. Jsou živé, dokud je živý `xs`: když se `xs` uvolní, nejde je použít,
-  a když je `xs` `in a` nebo živý parametr, jsou i ony. Nejde je uvolnit ani předat přes `owns`.
+- `xs[i]`, `&xs[i]` a `xs[i:j]` jsou součástí `xs`. Jsou živé, dokud je živý `xs`: když se `xs` uvolní, nejde je použít,
+  a když je `xs` `in a` nebo živý parametr, jsou i ony. Nejde je uvolnit, ale jde je [půjčit](#půjčení-prvku-nebo-části)
+  proceduře, která potřebuje `owns`.
 - Když se část nebo adresa prvku uloží do paměti, která je `in a`, musí být `in a` celý řez. Pokud je vlastněný, převede se.
 - Prázdná část nemusí být `nil`: `delete(xs[:0], a)` by uvolnil celý blok. Kontrakt procedury, jejíž výsledek má jít předat
   `delete`, proto musí říkat `owns return from a`. Prázdná část ho nesplňuje, `nil` ano, protože není co uvolnit.
@@ -1073,8 +1075,60 @@ proc make_nodes:
 Aby se vědělo, které prvky zbývají, potřebuje ověřovač přesné indexy. Zná je u `i + 1` a `i - 1`, i v `i += 1`, když je jisté, že
 výsledek nepřeteče, například po porovnání `i < len(nodes)`. Výsledky jiné aritmetiky nezná.
 
-Zatím nejde samostatné vlastnictví jednoho prvku nebo části, například `push(&lists[i], x)` a `sort(nodes[:n])`, kde volaný
-potřebuje `owns`.
+### Půjčení prvku nebo části
+
+```
+Table :: struct {
+	buckets: [64]List,
+}
+
+add :: proc(t: ^Table, value: int, a: Allocator) {
+	push(&t.buckets[uint(value) % len(t.buckets)], value, a)
+}
+
+sort :: proc(names: []string) {
+	if len(names) < 2 {
+		return
+	}
+	end := 0
+	for i in 1 ..< len(names) {
+		if names[i] < names[0] {
+			end += 1
+			names[i], names[end] = names[end], names[i]
+		}
+	}
+	names[0], names[end] = names[end], names[0]
+	sort(names[:end])
+	sort(names[end + 1:])
+}
+```
+
+```
+predicate table(t: ^Table, a: Allocator):
+    owns t from a and each list in t.buckets: nodes(list.first, a)
+
+proc add:
+    borrows table(t, a)
+
+proc sort:
+    borrows owns names and each x in names: live x
+    loop 1:
+        invariant owns names and each x in names: live x
+```
+
+`push` a predikát `nodes` jsou z [adres proměnných](#adresy-proměnných). Když volaný potřebuje `owns list` nebo `owns names`, prvek
+nebo část se na dobu volání z pole vyjme, stejně jako [pole struktury](#adresy-polí). Spolu s ní se předá i to, co o těchto prvcích
+říká `each`. Hlášení a výpis průběhu to zapisují jako `owns names without [0:end]`. Jakmile se vlastnictví vrátí, je pole zase celé.
+
+- Dokud se nevrátí, jde používat jen ostatní prvky. Musí být jisté, že jsou to jiné prvky: `swap(&xs[i], &xs[j])`, kde volaný
+  potřebuje obojí vlastnit, projde, jen když se ví, že `i != j`, například uvnitř `if i != j`. Totéž platí pro části, `xs[:i]`
+  a `xs[i:]` se nepřekrývají.
+- Kdyby `push` mělo jen `requires`, chyběl by prvek dál. Pole by pak nešlo uvolnit ani předat jako celek.
+- Prvek ani část nejde uvolnit. `owns xs from a` pro ně proto nikdy neplatí, procedura, která je má dostat, musí mít `owns xs`
+  bez `from`. Takový řez může být prázdný, i když není `nil`.
+- O prvcích části se po volání ví jen to, co říká `ensures` nebo `borrows`, o ostatních vše jako předtím.
+- Funguje to i pro `push(&x, 1, a)` v `for &x in xs`, pro pole prvku `&xs[i].list` a pro `xs[:]` u dynamického pole nebo pole
+  pevné délky. Prvky řezu, který je `in a` nebo živý, takto předat nejde, protože je procedura nevlastní.
 
 ### `each` v predikátech
 
@@ -1220,7 +1274,7 @@ proc use_buffer:
 
 Pole `[4]T` je součástí proměnné, struktury nebo bloku, ve kterém leží, a platí pro něj totéž co pro prvky a části řezů:
 
-- `xs[i]`, `&xs[i]` a `xs[:]` jsou živé, dokud je živý ten celek. Nejde je uvolnit ani předat přes `owns`, ani kdyby šlo
+- `xs[i]`, `&xs[i]` a `xs[:]` jsou živé, dokud je živý ten celek. Nejde je uvolnit ani předat přes `owns … from`, ani kdyby šlo
   o stejný ukazatel, jaký vrátilo `new`.
 - `p[:]` pro `p: ^[4]T` se počítá jako přístup do `p`, stejně jako adresa pole struktury, takže `p` nesmí být `nil`.
 - Když se z lokálního pole vytvoří řez, používá se tím jeho adresa, takže je to
@@ -1363,7 +1417,7 @@ bad_append :: proc(a: Allocator) {
 - `inject_at` a `assign_at` nesmí dostat část téhož pole, například `inject_at(&xs, 0, ..xs[:])`. Mohou totiž starý blok uvolnit
   dřív, než ji přečtou, viz [zvláštnosti Odinu](odin.md#dynamická-pole). `append(&xs, ..xs[:])` je v pořádku.
 - Literál `[dynamic]T{x, y}` je pole z `context.allocator`, ve kterém jsou `x` a `y`, nebo prázdné, když alokace selže.
-- `xs[:]` je jen část jako u řezů: uvolnit ani zvětšit ji nejde a samostatně se nevlastní.
+- `xs[:]` je jen část jako u řezů: uvolnit ani zvětšit ji nejde, ale jde ji [půjčit](#půjčení-prvku-nebo-části).
 - Pole, které je `in a`, jde číst, přepisovat mu prvky a zkracovat ho, ale ne zvětšit ani použít `shrink`. Jiné ukazatele do
   starého bloku by ověřovač nenašel, a když `a` není aréna, `append` starý blok uvolní. Pole pro strukturu v aréně je proto potřeba nejdřív celé
   vytvořit v proměnné s `owns xs from a` a pak ho do struktury uložit, tím se převede na `in a`.

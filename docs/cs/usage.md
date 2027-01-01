@@ -2,8 +2,8 @@
 
 odin-prove ověřuje, že každý přístup programu v Odinu míří do živé paměti a že se nic neuvolní dvakrát ani špatným
 alokátorem. Neuvolněná paměť není chyba. `nil`, vlákna a výsledky procedur se nekontrolují. Meze řezů kontroluje program za
-běhu, proto nejde použít `#no_bounds_check` ani `-no-bounds-check`. `pop` na prázdném dynamickém poli hlídá `assert`, takže program,
-který `pop` volá, se nesmí přeložit s `-disable-assert`.
+běhu, proto nejde použít `#no_bounds_check` ani `-no-bounds-check`. `pop` a `pop_front` na prázdném dynamickém poli hlídá
+`assert`, takže program, který je volá, se nesmí přeložit s `-disable-assert`.
 
 Výsledek platí jen pro běhy, které nesáhnou na paměť přes `nil`. Ověřovač předpokládá, že tam program skončí, ale
 překladač může takový přístup vynechat nebo místo něj použít nesmyslnou hodnotu a pokračovat. Přístup, který vede přes
@@ -221,6 +221,7 @@ proměnných.
   nezměnila, se ví, jen když nový typ obsahuje všechny hodnoty původního. `int` může mít podle cílové platformy 32 nebo
   64 bitů, takže to neplatí pro `int(x)`, kde `x` je `i64`.
 - Převody bajtů na řetězec: `string(bytes)`, `cast(string)bytes` a `transmute(string)bytes`.
+- Literály dynamických polí `[dynamic]int{1, 2}`, které v Odinu potřebují `#+feature dynamic-literals`.
 - Adresy literálů struktur a polí pevné délky `&Node{value = 1}`, kromě hlaviček cyklů a `case`.
 - Porovnání alokátorů `a == b`. Když se liší, pořád se neví, jestli používají různé arény.
 - Podmíněné výrazy `x if c else y` a `c ? x : y`. Rozdělí cestu stejně jako `if`. Prvky jejich polí pevné délky číst nejde,
@@ -244,7 +245,10 @@ proměnných.
   proměnnou, ve které je ukazatel, se musí předat výslovně. U knihovních procedur se znají jen hodnoty zapsané přímo
   v deklaraci, ne konstanty.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy,
-  řetězce a dynamická pole, `append`, `pop`, `clear`, `reserve` a `resize` pro dynamická pole, `copy` a `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
+  řetězce a dynamická pole, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku,
+  a [procedury pro dynamická pole](proofs.md#dynamická-pole): `append`, `append_nothing`, `inject_at`, `assign_at`, `pop`,
+  `pop_safe`, `pop_front`, `pop_front_safe`, `ordered_remove`, `unordered_remove`, `remove_range`, `clear`, `reserve`, `resize`
+  a `shrink`. Varianty `non_zero_*` také, ale `non_zero_make` a `non_zero_resize` jen pro prvky bez ukazatelů a `bool`. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
   [`contracts`](../../contracts), další jde [doplnit](proofs.md#knihovní-procedury). Kontrakty balíčků, které nejsou
   součástí Odinu, zatím psát nejde.
 - Typy z jiných balíčků, i když je program nejmenuje: po `m := match.matcher_init(s, "%a+")` jdou číst pole `m` a psát
@@ -261,8 +265,7 @@ proměnných.
   paměti, která je `in a`, také nejde.
 - Pole struktur, jejichž typ ověřovač nedokáže zjistit, například `[size_of(T)]u8`: po `new`, deklaraci bez hodnoty nebo
   v literálu, který je neuvádí, se neví, že jsou nulová.
-- Ostatní procedury pro dynamická pole, například `shrink`, `inject_at` nebo `ordered_remove`, a literály `[dynamic]T{...}`
-  s prvky. Dynamické pole v globální proměnné nejde zvětšit.
+- Zvětšení dynamického pole v globální proměnné.
 - Mapy, `[dynamic; N]T`, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
 - Ostatní převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
 - Literály řezů mimo volání a literály s poli dostupnými přes `using`.

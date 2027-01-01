@@ -3,8 +3,8 @@
 odin-prove verifies that every access of an Odin program goes to live memory and that nothing is freed twice or with a
 wrong allocator. Memory which is never freed is not an error. `nil`, threads and results of procedures are not
 checked. Bounds of slices are checked by the program when it runs, so `#no_bounds_check` and `-no-bounds-check` can't be
-used. `pop` of an empty dynamic array is checked by `assert`, so a program which calls `pop` can't be compiled with
-`-disable-assert`.
+used. `pop` and `pop_front` of an empty dynamic array are checked by `assert`, so a program which calls them can't be
+compiled with `-disable-assert`.
 
 The result holds only for runs which don't access memory through `nil`. The verifier assumes that the program ends there,
 but the compiler can omit such an access or continue with a garbage value instead. An access which always goes through
@@ -226,6 +226,7 @@ the list with nodes in local variables too.
   value is known to stay the same only when the new type contains all values of the original one. `int` has 32 or 64 bits
   depending on the target, so it isn't true for `int(x)` where `x` is `i64`.
 - Conversions of bytes to a string: `string(bytes)`, `cast(string)bytes` and `transmute(string)bytes`.
+- Literals of dynamic arrays `[dynamic]int{1, 2}`, which need `#+feature dynamic-literals` in Odin.
 - Addresses of literals `&Node{value = 1}` of structures and fixed arrays, except for headers of loops and `case`.
 - Comparisons of allocators `a == b`. When they differ, it still isn't known whether they use different arenas.
 - Conditional expressions `x if c else y` and `c ? x : y`. They split the path in the same way as `if`. Elements of their
@@ -250,8 +251,11 @@ the list with nodes in local variables too.
   global variable with a pointer, must be passed explicitly. In library procedures only values written directly in the
   declaration are known, not constants.
 - A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
-  for slices, strings and dynamic arrays, `append`, `pop`, `clear`, `reserve` and `resize` for dynamic arrays,
-  `copy` and `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate statement in a block. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
+  for slices, strings and dynamic arrays, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate
+  statement in a block, and [procedures for dynamic arrays](proofs.md#dynamic-arrays): `append`, `append_nothing`, `inject_at`,
+  `assign_at`, `pop`, `pop_safe`, `pop_front`, `pop_front_safe`, `ordered_remove`, `unordered_remove`, `remove_range`, `clear`,
+  `reserve`, `resize` and `shrink`. Variants `non_zero_*` too, but `non_zero_make` and `non_zero_resize` only for elements
+  without pointers and booleans. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
   the directory [`contracts`](../../contracts), others can be [added](proofs.md#library-procedures). Contracts of packages
   which aren't a part of Odin can't be written yet.
 - Types from other packages, even if the program never names them: after `m := match.matcher_init(s, "%a+")` fields of `m`
@@ -270,8 +274,7 @@ the list with nodes in local variables too.
   [live parameter](proofs.md#live-parameters) and they can't be stored to memory which is `in a`.
 - Fields whose type the verifier can't find out, for example `[size_of(T)]u8`: they aren't known to be zero after `new`,
   a declaration without a value or in a literal which doesn't mention them.
-- Other procedures for dynamic arrays, for example `shrink`, `inject_at` or `ordered_remove`, and literals `[dynamic]T{...}` with
-  elements. A dynamic array in a global variable can't grow.
+- Growing a dynamic array in a global variable.
 - Maps, `[dynamic; N]T`, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
 - Other conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
 - Slice literals outside of calls and literals with fields found through `using`.

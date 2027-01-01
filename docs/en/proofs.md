@@ -1061,8 +1061,8 @@ replaces the array by one with another allocator must have separate `requires` a
 `from`. In a predicate `owns xs` without `from` promises nothing about the allocator.
 
 An array which grows can get a new block and free the old one. It depends on its free capacity, which the verifier doesn't
-track. So after each `append`, `reserve` and `resize` nothing which pointed to the old block can be used: neither `&xs[i]`, nor
-`xs[i:j]`, nor copies of `xs`.
+track. So after each `append`, `append_nothing`, `inject_at`, `assign_at`, `reserve`, `resize` and `shrink` nothing which pointed
+to the old block can be used: neither `&xs[i]`, nor `xs[i:j]`, nor copies of `xs`.
 
 ```
 bad_append :: proc(a: Allocator) {
@@ -1074,17 +1074,25 @@ bad_append :: proc(a: Allocator) {
 }
 ```
 
-- `pop` and `clear` change only the length, so pointers and copies stay live. It's enough for them when the array is live.
+- `pop`, `pop_front`, `ordered_remove`, `unordered_remove`, `remove_range` and `clear` keep the block, so pointers and copies stay
+  live. It's enough for them when the array is live. Except for `pop` and `clear` they move elements: a pointer then refers to
+  another element, and when elements contain pointers, [loans](#returning-a-pointer-from-a-live-parameter) from the array end in
+  the same way as after `xs[0] = xs[1]`.
+- `inject_at` and `assign_at` can't get a part of the same array, such as `inject_at(&xs, 0, ..xs[:])`, because they can free the
+  old block before they read it, see [Odin edge cases](odin.md#dynamic-arrays). `append(&xs, ..xs[:])` is fine.
+- A literal `[dynamic]T{x, y}` is an array from `context.allocator` which contains `x` and `y`, or an empty one when the
+  allocation fails.
 - `xs[:]` is only a part, as with slices: it can't be freed, it can't grow and it isn't owned separately.
-- An array which is `in a` can be read, its elements can be replaced and it can be shortened, but it can't grow. The verifier
-  wouldn't find other pointers to the old block, and when `a` isn't an arena, `append` frees that block. An array for a structure
+- An array which is `in a` can be read, its elements can be replaced and it can be shortened, but it can't grow or use `shrink`. The
+  verifier wouldn't find other pointers to the old block, and when `a` isn't an arena, `append` frees that block. An array for a structure
   in an arena must therefore be completed in a variable with `owns xs from a` and then stored to the structure, which turns it to
   `in a`.
 - [Pointers in elements](#pointers-in-elements) and [`each`](#assertions-about-elements) work as for slices. Growing keeps what is
   known about the elements and `append` adds the stored values.
 - A loop which makes the array grow needs an invariant like `owns xs from a`. `for x in xs` can contain `append`, but it
   goes through the added elements too, see [Odin edge cases](odin.md#changing-the-array-in-a-loop).
-- `append(xs, x)` does nothing when `xs == nil`, `pop(&xs)` ends the program when the array is empty.
+- `append(xs, x)` does nothing when `xs == nil`, `pop(&xs)` ends the program when the array is empty, and so
+  does `ordered_remove(&xs, i)` when `i` is out of bounds.
 
 ### Arrays without an allocator
 

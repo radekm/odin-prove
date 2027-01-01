@@ -1040,8 +1040,8 @@ alokátorem, musí mít zvlášť `requires` a `ensures`, cyklus invariant s `fr
 neslibuje nic.
 
 Pole si při zvětšení může pořídit nový blok a starý uvolnit. Jestli se to stane, záleží na volné kapacitě, a tu ověřovač
-nesleduje. Po každém `append`, `reserve` a `resize` proto nejde použít nic, co ukazovalo do starého bloku: `&xs[i]`, `xs[i:j]`
-ani kopie `xs`.
+nesleduje. Po každém `append`, `append_nothing`, `inject_at`, `assign_at`, `reserve`, `resize` a `shrink` proto nejde použít nic,
+co ukazovalo do starého bloku: `&xs[i]`, `xs[i:j]` ani kopie `xs`.
 
 ```
 bad_append :: proc(a: Allocator) {
@@ -1053,16 +1053,23 @@ bad_append :: proc(a: Allocator) {
 }
 ```
 
-- `pop` a `clear` mění jen délku, takže ukazatele i kopie po nich zůstanou živé. Stačí jim, že je pole živé.
+- `pop`, `pop_front`, `ordered_remove`, `unordered_remove`, `remove_range` a `clear` blok nechají, takže ukazatele i kopie po
+  nich zůstanou živé. Stačí jim, že je pole živé. Kromě `pop` a `clear` přesouvají prvky: ukazatel pak míří na jiný prvek,
+  a když prvky obsahují ukazatele, končí [výpůjčky](#vrácení-ukazatele-ze-živého-parametru) z pole stejně jako po
+  `xs[0] = xs[1]`.
+- `inject_at` a `assign_at` nesmí dostat část téhož pole, například `inject_at(&xs, 0, ..xs[:])`. Mohou totiž starý blok uvolnit
+  dřív, než ji přečtou, viz [zvláštnosti Odinu](odin.md#dynamická-pole). `append(&xs, ..xs[:])` je v pořádku.
+- Literál `[dynamic]T{x, y}` je pole z `context.allocator`, ve kterém jsou `x` a `y`, nebo prázdné, když alokace selže.
 - `xs[:]` je jen část jako u řezů: uvolnit ani zvětšit ji nejde a samostatně se nevlastní.
-- Pole, které je `in a`, jde číst, přepisovat mu prvky a zkracovat ho, ale ne zvětšit. Jiné ukazatele do starého bloku by
-  ověřovač nenašel, a když `a` není aréna, `append` starý blok uvolní. Pole pro strukturu v aréně je proto potřeba nejdřív celé
+- Pole, které je `in a`, jde číst, přepisovat mu prvky a zkracovat ho, ale ne zvětšit ani použít `shrink`. Jiné ukazatele do
+  starého bloku by ověřovač nenašel, a když `a` není aréna, `append` starý blok uvolní. Pole pro strukturu v aréně je proto potřeba nejdřív celé
   vytvořit v proměnné s `owns xs from a` a pak ho do struktury uložit, tím se převede na `in a`.
 - Pro [ukazatele v prvcích](#ukazatele-v-prvcích) a [`each`](#tvrzení-o-prvcích) platí totéž co u řezů. Zvětšení zachová, co se
   o prvcích ví, a `append` k tomu přidá uložené hodnoty.
 - Cyklus, který pole zvětšuje, potřebuje invariant jako `owns xs from a`. V `for x in xs` být `append` smí,
   ale cyklus projde i přidané prvky, viz [zvláštnosti Odinu](odin.md#změna-procházeného-pole).
-- `append(xs, x)` pro `xs == nil` neudělá nic, `pop(&xs)` na prázdném poli program ukončí.
+- `append(xs, x)` pro `xs == nil` neudělá nic, `pop(&xs)` na prázdném poli program ukončí,
+  stejně jako `ordered_remove(&xs, i)` s `i` mimo meze.
 
 ### Pole bez alokátoru
 

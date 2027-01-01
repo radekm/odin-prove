@@ -73,7 +73,27 @@ Co z toho plyne pro důkazy, je v částech [Cykly](proofs.md#cykly) a [Dynamick
 - Když `make([dynamic]T, 10, a)` selže, vrátí prázdné pole s alokátorem `a`. `strings.builder_make(10, a)` ale vrátí
   builder bez alokátoru, takže se do něj dál zapisuje bez chyby, jen z `context.allocator`.
 - `append(p, x)` pro `p == nil` neudělá nic a program pokračuje.
-- `pop` na prázdném poli hlídá jen `assert`, takže s `-disable-assert` čte mimo pole.
+- `pop` a `pop_front` na prázdném poli hlídá jen `assert`, takže s `-disable-assert` čtou mimo pole. `pop_safe`
+  a `pop_front_safe` vrátí `false`.
+- `append(&xs, ..xs[:])` funguje, `append` pozná, že kopíruje část téhož pole. `assign_at(&xs, 1, ..xs[:])`
+  a `inject_at(&text, 0, string(text[:]))` ale nejdřív uvolní starý blok a pak z něj čtou. `inject_at(&xs, i, ..xs[:])` část
+  téhož pole pozná, kromě `i` za koncem a části, která po zkrácení pole leží za jeho délkou.
+- `inject_at(&xs, i, x)` s `i` za koncem pole zvětší a mezeru vyplní nulami. Pro záporné `i` program skončí. `assign_at` pole
+  také zvětší, ale pro záporné `i` jen vrátí `false`.
+- `ordered_remove(&xs, i)` posune další prvky, takže `&xs[i]` pak ukazuje na jiný prvek. V `for x, i in xs` se tím prvek po
+  odebraném přeskočí:
+
+```
+for x, i in xs { // z 1, 2, 3, 4 zůstane 2, 4
+	ordered_remove(&xs, i)
+}
+```
+
+- `shrink(&xs)` obvykle blok přesune a u prázdného pole ho uvolní, `xs == nil` pak platí. `shrink(&xs, 2)` zkrátí i delší
+  pole. V aréně, která neumí uvolnit jeden blok, vrátí `shrink` prázdného pole chybu a nic se nezmění.
+- `non_zero_resize` nechá v nových prvcích, co v paměti zbylo, i po předchozích prvcích téhož pole.
+- Literál `[dynamic]int{1, 2}` alokuje z `context.allocator`, a to dřív, než se vyhodnotí jeho prvky. Když alokace selže,
+  je pole prázdné a program se to jinak nedozví. `[dynamic]int{}` je nulová hodnota, tedy bez alokátoru.
 
 ## Řezy a řetězce
 

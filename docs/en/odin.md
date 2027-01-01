@@ -77,7 +77,27 @@ What it means for proofs is described in [Loops](proofs.md#loops) and [Dynamic a
 - When `make([dynamic]T, 10, a)` fails, it returns an empty array with the allocator `a`. But `strings.builder_make(10, a)`
   returns a builder without an allocator, so later writes to it succeed, they only use `context.allocator`.
 - `append(p, x)` does nothing when `p == nil` and the program continues.
-- `pop` of an empty array is checked only by `assert`, so with `-disable-assert` it reads outside of the array.
+- `pop` and `pop_front` of an empty array are checked only by `assert`, so with `-disable-assert` they read outside of the
+  array. `pop_safe` and `pop_front_safe` return `false`.
+- `append(&xs, ..xs[:])` works, `append` notices that it copies a part of the same array. But `assign_at(&xs, 1, ..xs[:])` and
+  `inject_at(&text, 0, string(text[:]))` first free the old block and then read it. `inject_at(&xs, i, ..xs[:])` notices a part
+  of the same array, except when `i` is past the end and the part is beyond the length of an array which was shortened.
+- `inject_at(&xs, i, x)` with `i` past the end makes the array longer and fills the gap with zeros. The program ends when `i` is
+  negative. `assign_at` makes the array longer too, but for a negative `i` it only returns `false`.
+- `ordered_remove(&xs, i)` moves the following elements, so `&xs[i]` then points to another element. In `for x, i in xs` it
+  skips the element after the removed one:
+
+```
+for x, i in xs { // 2, 4 remain from 1, 2, 3, 4
+	ordered_remove(&xs, i)
+}
+```
+
+- `shrink(&xs)` usually moves the block and for an empty array it frees it, `xs == nil` is true then. `shrink(&xs, 2)` also cuts
+  a longer array. In an arena which can't free a single block, `shrink` of an empty array returns an error and changes nothing.
+- `non_zero_resize` leaves in the new elements whatever was in the memory, including previous elements of the same array.
+- A literal `[dynamic]int{1, 2}` allocates from `context.allocator` before its elements are evaluated. When the allocation fails,
+  the array is empty and nothing else tells the program. `[dynamic]int{}` is a zero value, so it has no allocator.
 
 ## Slices and strings
 

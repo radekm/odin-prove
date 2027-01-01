@@ -7,7 +7,7 @@ predicate pool(n: ^Node, a: Allocator):
 proc f:
     requires each n in array: owns n from a // ERROR: for fixed arrays only `in`, `via` and `live` about all elements are supported yet
     requires each n in array[:1]: n in a // ERROR: for fixed arrays only `in`, `via` and `live` about all elements are supported yet
-    requires each row in rows: each x in row: owns x // ERROR: `each` inside another `each` isn't supported yet
+    requires each row in rows: each x in row: owns row // ERROR: `row` isn't from `x`, so this must be outside of `each`
     requires each n in nodes: owns p // ERROR: `p` isn't from `n`, so this must be outside of `each`
     requires each n in nodes: (owns n and live n.name) // ERROR: `via` and `live` can be only in a separate `each` about all elements
     requires each n in nodes[:count]: live n // ERROR: `via` and `live` can be only in a separate `each` about all elements

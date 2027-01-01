@@ -95,9 +95,14 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 	v.checkpoints = make([dynamic]Checkpoint)
 	v.changed = make([dynamic]Changed_Variable)
 	v.tracked = make([dynamic]string)
-	track :: proc(v: ^Verifier, assertion: ^Assertion) {
+	tracked_predicates := make([dynamic]^Predicate)
+	track :: proc(v: ^Verifier, visited: ^[dynamic]^Predicate, assertion: ^Assertion) {
 		for part in assertion.parts {
-			track(v, part)
+			track(v, visited, part)
+		}
+		if assertion.kind == .Predicate && !slice.contains(visited[:], assertion.predicate) {
+			append(visited, assertion.predicate)
+			track(v, visited, assertion.predicate.body)
 		}
 		if assertion.owns_elements {
 			array := assertion.values[0]
@@ -116,17 +121,18 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 		clear(&v.checkpoints)
 		clear(&v.changed)
 		clear(&v.tracked)
+		clear(&tracked_predicates)
 		for contract in procedure.proof.contracts if procedure.proof != nil else nil {
-			track(v, contract.assertion)
+			track(v, &tracked_predicates, contract.assertion)
 		}
 		for loop in procedure.proof.loops if procedure.proof != nil else nil {
 			for invariant in loop.invariants {
-				track(v, invariant)
+				track(v, &tracked_predicates, invariant)
 			}
 		}
 		for _, call in procedure.calls {
 			for contract in call.callee.proof.contracts if call.callee.proof != nil else nil {
-				track(v, contract.assertion)
+				track(v, &tracked_predicates, contract.assertion)
 			}
 		}
 		diagnostic_count := len(p.diagnostics)

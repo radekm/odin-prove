@@ -1,0 +1,17 @@
+predicate live_elements(n: ^Node):
+    owns n and owns n.nodes and each m in n.nodes: live m // ERROR: `live` can't be used in predicates
+
+predicate other_element(rows: [][]^Node, a: Allocator): // types are written like in Odin
+    owns rows from a and each row in rows: (owns row from a and each n in row: owns row) // ERROR: `row` isn't from `n`, so this must be outside of `each`
+
+predicate unknown_bound(n: ^Node):
+    owns n and owns n.nodes and each m in n.nodes[:count]: owns m // ERROR: `count` isn't a parameter
+
+predicate wrong_type(nodes: [dynamic]^Node, a: Allocator):
+    owns nodes from a
+
+predicate without_memory(n: ^Node, pair: [2]^Node, a: Allocator): // elements of fixed arrays exist even when nothing is owned
+    each m in pair: without_memory(m, pair, a) // ERROR: `owns` must precede the use of predicate `without_memory`
+
+proc f:
+    requires wrong_type(rows, a) // ERROR: parameter `nodes` of predicate `wrong_type` has type `[dynamic]^Node`, found `[][]^Node`

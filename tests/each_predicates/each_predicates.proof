@@ -1,0 +1,117 @@
+predicate tree(t: ^Tree, a: Allocator):
+    t == nil or (owns t from a and owns t.name from a and owns t.children from a and each c in t.children: tree(c, a))
+
+predicate nodes(row: []^Node, a: Allocator):
+    owns row from a and each n in row: owns n from a
+
+proc destroy:
+    requires tree(t, a)
+    loop 1:
+        invariant owns t from a and owns t.name from a and owns t.children from a
+        invariant each x in t.children[index(c):]: tree(x, a)
+
+proc sum:
+    loop 1:
+        invariant t via t
+
+proc sum_owned:
+    borrows tree(t, a)
+
+proc increment:
+    borrows tree(t, a)
+    loop 1:
+        invariant owns t from a and owns t.name from a and owns t.children from a
+        invariant each x in t.children: tree(x, a)
+
+proc leaf:
+    ensures tree(return, a)
+
+proc pair:
+    requires tree(x, a) and tree(y, a)
+    ensures tree(return, a)
+
+proc first_child:
+    borrows tree(t, a)
+    ensures return via t
+
+proc destroy_rows:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+    loop 1:
+        invariant owns rows from a and each r in rows[index(row):]: (owns r from a and each n in r: owns n from a)
+    loop 2:
+        invariant owns row from a and each m in row[index(n):]: owns m from a
+
+proc destroy_rows_by_predicate:
+    requires owns rows from a and each row in rows: nodes(row, a)
+    loop 1:
+        invariant owns rows from a and each r in rows[index(row):]: nodes(r, a)
+    loop 2:
+        invariant owns row from a and each m in row[index(n):]: owns m from a
+
+proc convert:
+    requires owns rows from a and each row in rows: nodes(row, a)
+
+proc convert_back:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+
+predicate forest(name: string, forests: []Forest, a: Allocator):
+    owns name from a and owns forests from a and each f in forests: forest(f.name, f.forests, a)
+
+proc destroy_forest:
+    requires forest(f.name, f.forests, a)
+    loop 1:
+        invariant owns f.forests from a and each x in f.forests[index(other):]: forest(x.name, x.forests, a)
+
+proc look_at_forest:
+
+proc use_forest:
+    requires forest(f.name, f.forests, a)
+
+predicate stack(s: ^Stack, a: Allocator):
+    owns s and owns s.items from a and each n in s.items[:s.count]: owns n from a
+
+proc push:
+    borrows stack(s, a)
+    requires owns n from a
+    ensures return or owns n from a
+
+proc pop_item:
+    borrows stack(s, a)
+    ensures return == nil or owns return from a
+
+proc use_stack:
+    borrows stack(s, a)
+
+predicate table(t: ^Table, a: Allocator):
+    owns t and owns t.buckets from a and each b in t.buckets: (owns b from a and each n in b: owns n from a)
+
+proc add_bucket:
+    borrows table(t, a)
+    loop 1:
+        invariant owns bucket from a and each n in bucket[index(other):]: owns n from a
+
+proc destroy_table:
+    requires table(t, a)
+    loop 1:
+        invariant owns t and owns t.buckets from a
+        invariant each b in t.buckets[index(bucket):]: (owns b from a and each x in b: owns x from a)
+    loop 2:
+        invariant owns bucket from a and each x in bucket[index(n):]: owns x from a
+
+predicate all_names(names: ^Names, a: Allocator, b: Allocator):
+    owns names from a and owns names.list from a and each name in names.list: name in b
+
+proc first_name:
+    borrows all_names(names, a, b)
+    ensures return in b
+
+proc find_row:
+    borrows owns rows from a and each row in rows: nodes(row, a)
+    ensures return via rows
+    loop 1:
+        invariant rows via rows
+    loop 2:
+        invariant row via rows
+
+proc change_rows:
+    borrows owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)

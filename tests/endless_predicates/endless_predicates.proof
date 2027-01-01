@@ -25,5 +25,20 @@ predicate later_or_nil(n: ^Node, a: Allocator):
 predicate end(n: ^Node, a: Allocator):
     owns n from a
 
+predicate tree(n: ^Node, a: Allocator): // arrays can be empty
+    owns n from a and owns n.nodes from a and each m in n.nodes: tree(m, a)
+
+predicate always_two(n: ^Node, a: Allocator): // ERROR: predicate `always_two` can never hold
+    owns n from a and owns n.nodes from a and each m in n.nodes[:2]: always_two(m, a)
+
+predicate after_two(n: ^Node, a: Allocator):
+    owns n from a and owns n.nodes from a and each m in n.nodes[2:]: after_two(m, a)
+
+predicate arena_in_element(n: ^Node, a: Allocator): // `arena` is found in predicates declared later too
+    owns n and owns n.nodes and each m in n.nodes: late_arena(m, a) // ERROR: predicate `late_arena` owns `arena`, so it can't be inside `each`
+
+predicate late_arena(n: ^Node, a: Allocator):
+    owns n from a and arena(a)
+
 proc look:
     requires ring(n, a)

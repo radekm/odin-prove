@@ -68,6 +68,7 @@ Assertion :: struct {
 	predicate_name: string,
 	predicate:      ^Predicate, // set by `bind_assertion`
 	element_name:   string, // for `Each`
+	depth:          int, // number of `each` outside of this one, for `Each`, set by `bind_assertion`
 	low, high:      ^Path, // of `each x in xs[low:high]`, nil when it isn't written
 	owns_elements:  bool, // the body holds for each element separately, see `Element_Range`, set by `bind_assertion`
 	is_implication: bool, // `Or` written as `A and B ==> C`, the parts are `!A`, `!B` and `C`
@@ -105,7 +106,7 @@ Path_Root :: enum {
 	Param, // `index` is the order in the procedure or the predicate
 	Result, // likewise
 	Local, // `index` is the entity
-	Element, // of `array`
+	Element, // of `array`, `index` is `depth` of its `each`
 	Number, // `index` is the value
 	Position, // the index of the element with which the loop continues, or the number in `for i in low ..< high`
 }
@@ -460,16 +461,25 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 				param.name = expect_name(q, "a name of a parameter") or_return
 				expect(q, ":") or_return
 				type_start := q.index
-				for peek(q) == "^" {
-					next(q)
+				for peek(q) == "^" || peek(q) == "[" {
+					if next(q).text == "^" {
+						continue
+					}
+					if text := peek(q); text == "dynamic" || text != "" && '0' <= text[0] && text[0] <= '9' {
+						next(q)
+					}
+					expect(q, "]") or_return
 				}
-				pointers := strings.repeat("^", q.index - type_start)
+				prefix := strings.builder_make()
+				for token in q.tokens[type_start:q.index] {
+					strings.write_string(&prefix, token.text)
+				}
 				type := expect_name(q, "a type") or_return
 				if peek(q) == "." {
 					next(q)
 					type = expect_name(q, "a type") or_return // types are exported without packages
 				}
-				param.type = strings.concatenate({pointers, type})
+				param.type = strings.concatenate({strings.to_string(prefix), type})
 				append(&params, param)
 			}
 			next(q)

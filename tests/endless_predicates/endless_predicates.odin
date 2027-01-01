@@ -7,6 +7,7 @@ Allocator :: runtime.Allocator
 Node :: struct {
 	next:  ^Node,
 	other: ^Node,
+	nodes: []^Node,
 }
 
 look :: proc(n: ^Node, a: Allocator) {

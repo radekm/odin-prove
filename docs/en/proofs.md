@@ -47,8 +47,9 @@ proc list_destroy:
 - `==`, `!=`: a pointer, a slice, a dynamic array, a string or an enumeration with `nil`, two pointers of the same type,
   or a string with `""`. An empty slice doesn't have to be `nil`.
 - `x`, `!x`: the boolean `x` is `true` or `false`.
-- `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` must
-  precede that use. Allocators in a predicate must be its parameters.
+- `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` of
+  a pointer must precede that use, or it must be in [`each`](#each-in-predicates) about a slice or a dynamic array.
+  Allocators in a predicate must be its parameters.
 
 An assertion can read only memory which it owns thanks to a preceding `owns`. So `owns n from a and list(n.next, a)` is
 fine, but `list(n.next, a) and owns n from a` can't read `n.next`.
@@ -209,7 +210,9 @@ Memory from another allocator `b` stays live only when `b` is known to be a diff
 
 `owns p from a` becomes `p in a` when it's needed, for example when `p` is stored to memory which is `in a`. It can't be
 reversed and `p` can't be freed separately anymore. Everything `p` points to must be `in a` too, so blocks owned by its
-fields are converted with it.
+fields are converted with it. Whole lists, trees and arrays with owned elements are converted at once, when it follows from
+the definition of the predicate or from `each` that everything reachable is from `a`, see
+[below](#moving-elements-to-an-arena).
 
 The verifier doesn't remember contents of memory which is `in a`, because other pointers can change it. Two reads of
 `n.child` can give different values, so a check for `nil` must use a local variable when `-check-nil` is on or when
@@ -964,7 +967,7 @@ proc swap:
 
 - With `each x in xs: x in a` only the elements are in the arena, not the slice. Owned blocks which are stored in the slice are
   moved there.
-- Nested `each` and `each` in predicates aren't supported yet.
+- `each` can also be in a predicate or in another `each`, see [below](#each-in-predicates).
 
 ### Owned elements
 
@@ -1091,8 +1094,121 @@ proc make_nodes:
 To know which elements are left, the verifier needs exact indices. It knows them for `i + 1` and `i - 1`, including `i += 1`, when it's
 sure that the result doesn't overflow, for example after the comparison `i < len(nodes)`. Results of other arithmetic aren't known.
 
-These don't work yet: ownership of elements of fixed arrays, moving an array with owned elements to an arena, and owning
-a single element or a part separately, such as `push(&lists[i], x)` and `sort(nodes[:n])` where the callee needs `owns`.
+It doesn't work yet to own a single element or a part separately, such as `push(&lists[i], x)` and `sort(nodes[:n])` where the
+callee needs `owns`.
+
+### `each` in predicates
+
+```
+Tree :: struct {
+	value:    int,
+	children: []^Tree,
+}
+
+destroy_tree :: proc(t: ^Tree, a: Allocator) {
+	if t == nil {
+		return
+	}
+	for c in t.children {
+		destroy_tree(c, a)
+	}
+	delete(t.children, a)
+	free(t, a)
+}
+
+sum :: proc(t: ^Tree) -> int {
+	if t == nil {
+		return 0
+	}
+	total := t.value
+	for c in t.children {
+		total += sum(c)
+	}
+	return total
+}
+```
+
+```
+predicate tree(t: ^Tree, a: Allocator):
+    t == nil or (owns t from a and owns t.children from a and each c in t.children: tree(c, a))
+
+proc destroy_tree:
+    requires tree(t, a)
+    loop 1:
+        invariant owns t from a and owns t.children from a and each x in t.children[index(c):]: tree(x, a)
+
+proc sum:
+    loop 1:
+        invariant t via t
+```
+
+The children are all different and each of them is a whole tree. A predicate which uses itself inside `each` about a slice or a
+dynamic array doesn't need any other `owns` before it: when there is an element, memory of the array is owned. For a fixed array
+`owns` of some pointer must precede, like outside of `each`.
+
+Types of parameters are written like in Odin, for example `[]^Node`, `[dynamic]^Node` or `[4]^Node`.
+
+`each` can also be directly in another `each`:
+
+```
+destroy_rows :: proc(rows: [][]^Node, a: Allocator) {
+	for row in rows {
+		for n in row {
+			free(n, a)
+		}
+		delete(row, a)
+	}
+	delete(rows, a)
+}
+```
+
+```
+proc destroy_rows:
+    requires owns rows from a and each row in rows: (owns row from a and each n in row: owns n from a)
+    loop 1:
+        invariant owns rows from a
+        invariant each r in rows[index(row):]: (owns r from a and each n in r: owns n from a)
+    loop 2:
+        invariant owns row from a and each m in row[index(n):]: owns m from a
+```
+
+A predicate can say the same and it's shorter when it's needed in more places:
+
+```
+predicate nodes(row: []^Node, a: Allocator):
+    owns row from a and each n in row: owns n from a
+
+proc destroy_rows:
+    requires owns rows from a and each row in rows: nodes(row, a)
+```
+
+Both notations mean the same, so an array described by one of them can be passed to a procedure which uses the other one. In
+the inner `each` every assertion must be about its own element, `each row in rows: each n in row: owns row` is an error.
+
+### Moving elements to an arena
+
+```
+Scene :: struct {
+	root: ^Tree,
+}
+
+set_root :: proc(scene: ^Scene, t: ^Tree, a: Allocator) {
+	scene.root = t
+}
+```
+
+```
+proc set_root:
+    requires scene in a and tree(t, a)
+```
+
+The whole tree is moved to the arena at once and nothing in it can be freed separately anymore. The verifier finds out from the
+definition of `tree` that everything reachable from `t` is from `a`. It works in the same way for a list and for an array
+whose elements are described by `each`. The definition must therefore talk about all pointers, for a node with a name
+`owns n from a` alone isn't enough, `n.name in a` must be there too.
+
+A dynamic array from which something was removed by `pop`, `clear` or `ordered_remove` can't be moved with owned elements,
+because its older copy can still contain pointers which are behind the end now.
 
 ### Fixed arrays
 
@@ -1132,7 +1248,8 @@ and parts of slices holds for it too:
 - `p[:]` with `p: ^[4]T` counts as an access to `p`, like the address of a field, so `p` can't be `nil`.
 - When a local array is sliced, its address is used, so it's [a variable in memory](#addresses-of-variables): the part
   can't be used after the variable ends.
-- The verifier remembers only which pointers were stored to the array, not to which index. An array declared without a value
+- The verifier remembers only which pointers were stored to the array, not to which index, unless some contract or invariant
+  talks about [ownership of elements](#owned-elements) of such an array. An array declared without a value
   or made by `new` contains `nil`. After `owns` nothing is known about [pointers in elements](#pointers-in-elements).
 - Static data, such as string literals, can be stored even in a loop. When a loop stores other pointers, only
   what invariants say is known about elements after it, such as `names via s` or `each x in names: x in a`.
@@ -1140,7 +1257,60 @@ and parts of slices holds for it too:
   changes made by previous iterations are visible.
 
 An array in a parameter can contain only pointers which the caller keeps [live](#live-parameters), or those for which the
-contract says `each x in xs: x in a`.
+contract says something in `each`, such as `each x in xs: x in a` or `each x in xs: owns x from a`.
+
+Elements can be owned like in slices:
+
+```
+Table :: struct {
+	buckets: [64]^Node,
+}
+
+insert :: proc(t: ^Table, n: ^Node, a: Allocator) {
+	i := uint(n.value) % len(t.buckets)
+	n.next = t.buckets[i]
+	t.buckets[i] = n
+}
+
+destroy_table :: proc(t: ^Table, a: Allocator) {
+	for first in t.buckets {
+		n := first
+		for n != nil {
+			next := n.next
+			free(n, a)
+			n = next
+		}
+	}
+	free(t, a)
+}
+```
+
+```
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+predicate table(t: ^Table, a: Allocator):
+    owns t from a and each first in t.buckets: list(first, a)
+
+proc insert:
+    borrows table(t, a)
+    requires owns n from a
+
+proc destroy_table:
+    requires table(t, a)
+    loop 1:
+        invariant owns t from a and each f in t.buckets[index(first):]: list(f, a)
+    loop 2:
+        invariant list(n, a)
+```
+
+- The array itself isn't owned. It's enough that it can be read, so it can also be in a parameter, a result or a local variable:
+  `ensures each n in return: (n == nil or owns n from a)`.
+- After `other := nodes` both arrays contain the same pointers and the ownership is there only once. An element can be freed
+  through any of them. When an element of one of them is changed, the ownership of the others stays with it and nothing is known
+  about elements of the other array.
+- The same element must have provably the same index. Two results of `uint(n.value) % 64` are different for the verifier, so the
+  index must be stored in a variable as in `insert`.
 
 ## Dynamic arrays
 
@@ -1530,5 +1700,5 @@ bound     = operand | NUMBER | "len" "(" operand ")" .
 operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
 root      = NAME | "nil" | ( "param" | "index" ) "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
-type      = { "^" } NAME [ "." NAME ] .
+type      = { "^" | "[" [ NUMBER | "dynamic" ] "]" } NAME [ "." NAME ] .
 ```

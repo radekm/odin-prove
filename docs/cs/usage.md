@@ -273,8 +273,7 @@ proměnných.
 - Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.
 - Složky polí jako `v.x` nebo `v.xy` a porovnání polí, která obsahují ukazatele nebo řetězce.
 - Adresy proměnných a polí struktur a prvky řezů a polí, které mohou mít nulovou velikost.
-- Některá použití [vlastněných prvků](proofs.md#vlastněné-prvky): v polích pevné délky a predikátech, jejich převod na `in a`
-  a samostatné vlastnictví jednoho prvku nebo části pole.
+- Samostatné vlastnictví jednoho [prvku](proofs.md#vlastněné-prvky) nebo části pole.
 - Globální proměnné, které ukazují na paměť z alokátoru, globální proměnné z jiných balíčků a z bloků `foreign` a ty, které
   mají jiné atributy než `private` a `rodata`. Tvrzení globální proměnné zmiňovat nemohou.
 - Pole za `old(...)` a alokátory v něm, viz [důkazy](proofs.md#hodnoty-před-voláním).

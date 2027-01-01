@@ -380,3 +380,15 @@ bad_returned_reset :: proc(nodes: []^Node, a, b: Allocator) {
 		look(same[0]) // ERROR: isn't proved to be in live memory
 	}
 }
+
+look_at_many :: proc(n0, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10, n11, n12, n13, n14, n15, n16: ^Node) {
+}
+
+bad_after_many :: proc(nodes: []^Node, n: ^Node, a: Allocator) {
+	if len(nodes) < 17 {
+		return
+	}
+	look_at_many(nodes[0], nodes[1], nodes[2], nodes[3], nodes[4], nodes[5], nodes[6], nodes[7], nodes[8], nodes[9], nodes[10], nodes[11], nodes[12], nodes[13], nodes[14], nodes[15], nodes[16])
+	free(n, a)
+	free(n, a) // ERROR: isn't proved
+}

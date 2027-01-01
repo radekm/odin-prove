@@ -2102,7 +2102,8 @@ take_element :: proc(
 				loan.reach = join_reach(loan.reach, predicate_reach(holds))
 			}
 		}
-		if !can_split(v.p, holds.predicate.body) { // others are unfolded when it's needed
+		// Others are unfolded when it's needed.
+		if !can_split(v.p, holds.predicate.body) && v.unfoldings < MAX_UNFOLDINGS {
 			unfold(v, len(v.chunks) - 1) or_return
 		}
 	}

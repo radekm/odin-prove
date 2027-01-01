@@ -106,7 +106,9 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 		}
 		if assertion.owns_elements {
 			array := assertion.values[0]
-			append(&v.tracked, element_type(v.p, array.types[len(array.steps)]))
+			type := array.types[len(array.steps)]
+			_, kind := resolve_type(v.p, type)
+			append(&v.tracked, type if kind == .Array else element_type(v.p, type))
 		}
 	}
 
@@ -339,6 +341,7 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 	}
 
 	// The memory is whole again, but divided in the same way as `ensures` describe it.
+	restored: [dynamic]Chunk
 	for lost in v.lost[first_lost:] {
 		if lost.kind == .Shared {
 			continue
@@ -356,8 +359,14 @@ execute_path :: proc(v: ^Verifier) -> (ok: bool) {
 			}
 		}
 		chunk.ranges = ranges[:]
-		append(&v.chunks, chunk)
+		append(&restored, chunk)
 	}
+	for &chunk in v.chunks { // the same array can be also in `restored`
+		if chunk.kind == .Elements {
+			chunk.ranges = nil
+		}
+	}
+	append(&v.chunks, ..restored[:])
 	regions := make([]Term, len(scope.returned)) // all of them first, because looking for memory can unfold predicates
 	for returned, i in scope.returned {
 		regions[i] = region_of(v, returned_reach(v, &scope, returned.assertion) or_return)
@@ -752,7 +761,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			pointer, length, capacity := data_pointer(value), value.fields[1].term, value.fields[2].term
 			memory := memory_type(v.p, type)
 			contents = make_value(v, memory, is_zero = true)
-			add_block(v, {kind = .Block, pos = e.pos, pointer = pointer, allocator = allocator, type = memory, value = contents, length = length})
+			block := Chunk{kind = .Block, pos = e.pos, pointer = pointer, allocator = allocator, type = memory}
+			block.value, block.length = contents, length
+			add_block(v, block)
 			zero := make_integer(s, 0)
 			has_length := make_less(s, zero, length)
 			if _, is_named := e.elems[0].derived_expr.(^ast.Field_Value); !is_named {
@@ -772,7 +783,9 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 					append(&elements, Element{make_integer(s, i128(i)), part})
 				}
 			} else if index < 0 {
-				value = add_element(v, value, part_type, part)
+				_, is_named := elem.derived_expr.(^ast.Field_Value)
+				at := OPAQUE if is_named else make_integer(s, i128(i))
+				value = change_element(v, value, part_type, at, part, e.pos, "") or_return
 			} else {
 				value.fields[index] = part // `make_value` returned a new slice
 			}
@@ -791,8 +804,8 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 	case ^ast.Index_Expr: // of an array which isn't in memory
 		array := eval(v, e.expr) or_return
 		length := array_length(array_type(v.p, v.procedure.types[e.expr]))
-		_ = check_index(v, e, make_integer(s, length)) or_return
-		return read_fields(v, array, {{-1, type, OPAQUE}}, type, expr.pos), true
+		index := check_index(v, e, make_integer(s, length)) or_return
+		return read_fields(v, array, {{-1, type, index}}, type, expr.pos)
 
 	case ^ast.Slice_Expr:
 		source: Place
@@ -807,7 +820,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			access(v, place, is_address = true) or_return // even `p[:]`, otherwise it could be `nil` and have elements
 			base := address_of(v, place, fmt.aprintf("&%s", expr_text(v, e.expr))) or_return
 			memory := memory_type(v.p, type)
-			value = {OPAQUE, make([]Value, 2)}
+			value = {term = OPAQUE, fields = make([]Value, 2)}
 			value.fields[0].term = add_part(v, base, array, memory, fmt.aprintf("%s[:]", expr_text(v, e.expr)), zero)
 			value.fields[1].term = make_integer(s, array_length(array))
 			assume(v, make_not(s, is_null(v, value.fields[0].term)))
@@ -817,7 +830,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 		whole := value
 		sliced_type := indexed_type(v.p, v.procedure.types[e.expr])
 		if _, kind := resolve_type(v.p, sliced_type); kind == .Dynamic { // even `xs[:]` is only a part, it can't grow
-			value = {OPAQUE, make([]Value, 2)}
+			value = {term = OPAQUE, fields = make([]Value, 2)}
 			base, base_type := data_pointer(whole), memory_type(v.p, sliced_type)
 			name := fmt.aprintf("%s[:]", expr_text(v, e.expr))
 			value.fields[0].term = add_part(v, base, base_type, memory_type(v.p, type), name, zero)
@@ -839,7 +852,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			return value, true
 		}
 		memory := memory_type(v.p, type)
-		part := Value{OPAQUE, make([]Value, 2)}
+		part := Value{term = OPAQUE, fields = make([]Value, 2)}
 		part.fields[0].term = add_part(v, pointer, memory, memory, expr_text(v, expr), low)
 		assume(v, make_equal(s, is_null(v, part.fields[0].term), is_null(v, pointer)))
 		part.fields[1].term = make_subtract(s, high, low)
@@ -1143,12 +1156,28 @@ check_sliced :: proc(v: ^Verifier, source: Place, value: Value, indices: []^ast.
 }
 
 // Goes through `fields` from the value to its part with the given type.
-read_fields :: proc(v: ^Verifier, value: Value, fields: []Place_Field, type: string, pos: tokenizer.Pos) -> Value {
-	values, is_element := inner_values(value, fields)
-	if !is_element && (values[0].term != OPAQUE || len(values[0].fields) > 0) {
-		return values[0]
+read_fields :: proc(
+	v: ^Verifier, value: Value, fields: []Place_Field, type: string, pos: tokenizer.Pos,
+) -> (result: Value, ok: bool) {
+	original, value := value, value
+	for field, i in fields { // to the first array with tracked elements
+		if field.index < 0 {
+			if value.array != 0 && field.at != OPAQUE {
+				element, _ := take_element(v, array_chunk(v, value) or_return, field.at, pos) or_return
+				return read_fields(v, element, fields[i + 1:], type, pos)
+			}
+			break
+		}
+		if field.index >= len(value.fields) {
+			break
+		}
+		value = value.fields[field.index]
 	}
-	result := make_value(v, type) // the type of the field could be unknown
+	values, is_element := inner_values(original, fields)
+	if !is_element && (values[0].term != OPAQUE || len(values[0].fields) > 0) {
+		return values[0], true
+	}
+	result = make_value(v, type) // the type of the field could be unknown
 	share :: proc(v: ^Verifier, result: Value, values: []Value, type: string, pos: tokenizer.Pos) {
 		if is_plain(v.p, type) {
 			return
@@ -1183,20 +1212,20 @@ read_fields :: proc(v: ^Verifier, value: Value, fields: []Place_Field, type: str
 	if is_element {
 		share(v, result, values, type, pos)
 	}
-	return result
+	return result, true
 }
 
 read_place :: proc(v: ^Verifier, place: Place, type: string) -> (value: Value, ok: bool) {
 	if place.entity >= 0 {
-		return read_fields(v, find_local(v, place.entity).value, place.fields, type, place.expr.pos), true
+		return read_fields(v, find_local(v, place.entity).value, place.fields, type, place.expr.pos)
 	}
 	block, fields := access(v, place) or_return
 	if block.kind == .Block {
 		if len(fields) > 0 && fields[0].at != OPAQUE && tracks_elements(v, block.type) {
 			element, _ := take_element(v, chunk_index(v, block.id), fields[0].at, place.expr.pos) or_return
-			return read_fields(v, element, fields[1:], type, place.expr.pos), true
+			return read_fields(v, element, fields[1:], type, place.expr.pos)
 		}
-		return read_fields(v, block.value, fields, type, place.expr.pos), true
+		return read_fields(v, block.value, fields, type, place.expr.pos)
 	}
 	value = make_value(v, type)
 	add_shared(v, value, type, block.allocator, place.expr.pos)
@@ -1233,7 +1262,11 @@ address_of :: proc(v: ^Verifier, place: Place, text: string) -> (pointer: Term, 
 }
 
 // The array can have an element with this value.
-add_element :: proc(v: ^Verifier, array: Value, type: string, element: Value) -> Value {
+add_element :: proc(v: ^Verifier, array: Value, type: string, element: Value) -> (changed: Value) {
+	changed.term = ARRAY
+	if array.array != 0 {
+		changed.array = new_array(v, v.arrays[abs(array.array) - 1])
+	}
 	is_static :: proc(v: ^Verifier, value: Value, type: string) -> bool {
 		_, kind := resolve_type(v.p, type)
 		switch kind {
@@ -1260,9 +1293,11 @@ add_element :: proc(v: ^Verifier, array: Value, type: string, element: Value) ->
 		return false
 	}
 	if is_static(v, element, type) {
-		return array
+		changed.fields = array.fields
+		return
 	}
-	return {ARRAY, slice.concatenate([][]Value{array.fields, {element}})}
+	changed.fields = slice.concatenate([][]Value{array.fields, {element}})
+	return
 }
 
 // Comparing strings reads their memory, unless one of them is empty. `left_expr` can be nil.
@@ -1591,7 +1626,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			results[0] = make_value(v, type, is_zero = true)
 			assume(v, make_or(v.solver, is_zero, make_not(v.solver, is_null(v, results[1].term))))
 		} else {
-			results[0] = Value{OPAQUE, make([]Value, 2)}
+			results[0] = Value{term = OPAQUE, fields = make([]Value, 2)}
 			results[0].fields[0].term, results[0].fields[1].term = pointer, length
 			results[1].term = make_integer(v.solver, 0)
 			block := Chunk{kind = .Block, pos = expr.pos, pointer = pointer, allocator = args[2].term, length = length}
@@ -1908,7 +1943,7 @@ eval_array_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr, call: Call) -> (resu
 	pointer, length := data_pointer(array), array.fields[1].term
 	assume_nil_is_empty(v, array, type)
 	assume(v, make_not(s, make_less(s, length, zero)))
-	changed := Value{OPAQUE, slice.clone(array.fields)}
+	changed := Value{term = OPAQUE, fields = slice.clone(array.fields)}
 
 	#partial switch builtin {
 	case .Clear:
@@ -2276,9 +2311,12 @@ eval_place :: proc(v: ^Verifier, expr: ^ast.Expr) -> (place: Place, ok: bool) {
 }
 
 store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
-	replace :: proc(v: ^Verifier, old: Value, type: string, fields: []Place_Field, value: Value) -> Value {
+	// `reason` says why ownership of elements is lost when an index isn't known.
+	replace :: proc(
+		v: ^Verifier, old: Value, type: string, fields: []Place_Field, value: Value, pos: tokenizer.Pos, reason: string,
+	) -> (changed: Value, ok: bool) {
 		if len(fields) == 0 {
-			return value
+			return value, true
 		}
 		old, index := old, fields[0].index
 		if index < 0 {
@@ -2286,17 +2324,22 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			if old.term != ARRAY {
 				old = make_value(v, type) // likewise
 			}
-			return add_element(v, old, fields[0].type, replace(v, element, fields[0].type, fields[1:], value))
+			if old.array != 0 && fields[0].at != OPAQUE && len(fields) > 1 {
+				element, _ = take_element(v, array_chunk(v, old) or_return, fields[0].at, pos) or_return
+				unfold_element(v, element) or_return
+			}
+			element = replace(v, element, fields[0].type, fields[1:], value, pos, reason) or_return
+			return change_element(v, old, fields[0].type, fields[0].at, element, pos, reason)
 		}
 		if index >= len(old.fields) {
 			old = make_value(v, type) // the type of the field could be unknown
 		}
 		if index >= len(old.fields) {
-			return old // nothing is known about it, so nothing changes
+			return old, true // nothing is known about it, so nothing changes
 		}
-		new_value := Value{OPAQUE, slice.clone(old.fields)}
-		new_value.fields[index] = replace(v, old.fields[index], fields[0].type, fields[1:], value)
-		return new_value
+		new_value := Value{term = OPAQUE, fields = slice.clone(old.fields)}
+		new_value.fields[index] = replace(v, old.fields[index], fields[0].type, fields[1:], value, pos, reason) or_return
+		return new_value, true
 	}
 
 	if place.expr == nil {
@@ -2327,29 +2370,41 @@ store :: proc(v: ^Verifier, place: Place, value: Value) -> (ok: bool) {
 			}
 			return check_shared(v, value, type, block.allocator, place.expr.pos, purpose)
 		}
+		id := block.id
+		lost_reason := fmt.aprintf("%s changed at an unknown index", text)
 		if tracks_elements(v, block.type) && len(fields) > 0 {
 			if fields[0].at == OPAQUE {
 				block.elements, block.ranges = nil, nil
-				block.lost_ranges = fmt.aprintf("%s changed at an unknown index", text)
+				block.lost_ranges = lost_reason
 			} else {
-				id := block.id
 				element, i := take_element(v, chunk_index(v, id), fields[0].at, place.expr.pos) or_return
 				if len(fields) > 1 {
 					unfold_element(v, element) or_return
 				}
+				element = replace(v, element, fields[0].type, fields[1:], value, place.expr.pos, lost_reason) or_return
 				block = &v.chunks[chunk_index(v, id)]
 				block.elements = slice.clone(block.elements)
-				block.elements[i].value = replace(v, element, fields[0].type, fields[1:], value)
+				block.elements[i].value = element
+				fields = slice.clone(fields) // `value` of the block is for all elements
+				for &field in fields {
+					field.at = OPAQUE
+				}
+				lost_reason = ""
 			}
 		}
-		block.value = replace(v, block.value, block.type, fields, value)
+		changed := replace(v, block.value, block.type, fields, value, place.expr.pos, lost_reason) or_return
+		block = &v.chunks[chunk_index(v, id)]
+		block.value = changed
 		if !is_plain(v.p, type) {
 			end_loans(v, block^, fmt.aprintf("`%s` was changed", expr_text(v, place.expr)))
 		}
 		return true
 	}
 	local := find_local(v, place.entity)
-	local.value = replace(v, local.value, local.type, place.fields, value)
+	changed := replace(v, local.value, local.type, place.fields, value, place.expr.pos,
+	                   fmt.aprintf("%s changed at an unknown index", text)) or_return
+	local = find_local(v, place.entity)
+	local.value = changed
 	return true
 }
 
@@ -3079,7 +3134,7 @@ next_element :: proc(
 	element: Value
 	entity := range_variable(v.p, v.procedure.file, range.vals[0]) if len(range.vals) > 0 else -1
 	if array.element.expr == nil {
-		element = read_fields(v, array.value, {{-1, array.type, OPAQUE}}, array.type, range.expr.pos)
+		element = read_fields(v, array.value, {{-1, array.type, index}}, array.type, range.expr.pos) or_return
 	} else if slice.contains(v.procedure.references[:], entity) {
 		element.term = address_of(v, array.element, fmt.aprintf("&%s", v.p.semantics.entities[entity].name)) or_return
 	} else {

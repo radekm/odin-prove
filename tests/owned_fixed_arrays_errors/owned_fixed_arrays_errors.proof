@@ -1,0 +1,144 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+predicate table(t: ^Table, a: Allocator):
+    owns t from a and each first in t.buckets: list(first, a)
+
+proc destroy:
+    requires each n in nodes: (n == nil or owns n from a)
+    loop 1:
+        invariant each m in nodes[index(n):]: (m == nil or owns m from a)
+
+proc look:
+
+proc look_at_table:
+
+proc bad_twice:
+    requires each n in nodes: (n == nil or owns n from a)
+
+proc bad_copy:
+    requires each n in nodes: owns n from a
+
+proc bad_struct_copy:
+    requires owns t and each n in t.buckets: owns n from a
+
+proc old_value:
+    requires each n in nodes: (owns n from a and n.next == nil)
+
+proc bad_duplicate:
+    requires each n in nodes: owns n from a
+
+proc bad_unknown_index:
+    requires each n in nodes: owns n from a
+
+proc bad_loop:
+    requires each n in nodes: owns n from a
+
+proc bad_read_in_loop:
+    requires each n in nodes: (owns n from a and n.next == nil)
+    loop 1:
+        invariant each n in nodes[i:]: (owns n from a and n.next == nil)
+
+proc bad_range:
+    requires each n in nodes: owns n from a
+    loop 1:
+        invariant each n in nodes[i:]: owns n from a
+
+proc bad_bounds:
+    requires each n in nodes: owns n from a
+
+proc rest:
+    requires each n in nodes[i:]: owns n from a
+
+proc bad_after_call:
+    requires table(t, a)
+
+proc shuffle:
+    borrows owns t
+
+proc first_entry:
+    borrows owns e and each x in e.list: (x.node in a and (x.is_used ==> x.node == nil))
+    ensures return via e
+
+proc bad_changed_flag:
+    borrows owns e and each x in e.list: (x.node in a and (x.is_used ==> x.node == nil))
+
+proc bad_reset:
+    requires arena(a) and each n in nodes: (owns n from a and n.next == nil)
+
+proc bad_literal:
+    requires owns n from a
+
+proc bad_missing_return:
+    ensures each n in return: (n == nil or owns n from a)
+
+proc unknown:
+
+proc bad_returned:
+    requires table(t, a)
+    ensures owns t
+    ensures return via t
+
+proc same_node:
+    borrows each n in nodes: (owns n from a and n.next == nil)
+    ensures return via nodes
+
+proc bad_borrowed:
+    requires each n in nodes: (owns n from a and n.next == nil)
+
+proc bad_borrowed_from_consumed:
+    requires each n in nodes: (owns n from a and n.next == nil)
+
+proc bad_arena:
+    requires place in a and each n in nodes: (owns n from a and n.next == nil)
+
+proc bad_arena_all:
+    requires place in a and table(t, a)
+
+proc bad_arena_part:
+    requires place in a and owns t from a and each n in t.buckets[1:]: list(n, a)
+
+proc bad_slice:
+    requires owns nodes and each n in nodes^: (owns n from a and n.next == nil)
+
+proc bad_slice_changed:
+    requires owns nodes and each n in nodes^: owns n from a
+    ensures owns nodes and each n in nodes^[2:]: owns n from a
+
+predicate four(nodes: [4]^Node, a: Allocator):
+    each n in nodes: owns n from a
+
+proc destroy_all:
+    requires each n in nodes: owns n from a
+    loop 1:
+        invariant each m in nodes[index(n):]: owns m from a
+
+proc destroy_predicate:
+    requires four(nodes, a)
+
+proc bad_changed_argument:
+    requires four(nodes, a)
+
+proc bad_changed_in_loop:
+    requires each n in nodes: owns n from a
+
+proc bad_overwritten:
+    requires owns nodes and each n in nodes^: owns n from a
+
+proc bad_returned_rest:
+    requires each n in nodes: (owns n from a and n.next == nil)
+    ensures each n in nodes[:2]: owns n from a
+    ensures return via nodes
+
+proc first_flagged:
+    borrows each x in list: (owns x from a and x.next in a and (x.is_used ==> x.next == nil))
+    ensures return via list
+
+proc bad_changed_flag_behind:
+    borrows each x in list: (owns x from a and x.next in a and (x.is_used ==> x.next == nil))
+
+proc bad_moved:
+    requires place in a and each n in nodes: (owns n from a and n.next == nil)
+
+proc bad_zeros:
+    requires owns nodes and four(nodes^, a)

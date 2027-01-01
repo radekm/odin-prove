@@ -23,6 +23,7 @@ ARRAY :: Term(-2) // `term` of arrays
 Value :: struct {
 	term:   Term,
 	fields: []Value, // never changed in place
+	array:  int, // for fixed arrays with tracked elements, the same number means the same elements, see `array_chunk`
 }
 
 // A pointer, a length, a capacity and an allocator. Values with the same pointer have the same capacity and allocator too,
@@ -35,6 +36,7 @@ Chunk_Kind :: enum {
 	Arena,
 	Predicate,
 	Shared, // `pointer in allocator`, unlike the others it isn't owned
+	Elements, // `elements` and `ranges` of a fixed array, its memory is owned separately or it isn't in memory
 }
 
 Chunk :: struct {
@@ -51,11 +53,13 @@ Chunk :: struct {
 	value:     Value,
 	split:     []int, // fields which were taken out, they are in their own blocks or lost
 
-	// only for arrays with `tracks_elements`, never changed in place
+	// only for `Elements` and blocks with `tracks_elements`, never changed in place
 	elements:    []Element, // known ones, the index of each is different
 	ranges:      []Element_Range, // none of `elements` is there
 	lost_ranges: string, // why some of `ranges` were lost, for messages
 	length:      Maybe(Term), // of the slice or the dynamic array, nil when it isn't known
+
+	array: int, // for `Elements`, which use also `type` and `value`, see `Value`
 
 	// predicate
 	predicate: ^Predicate,
@@ -176,6 +180,7 @@ State :: struct {
 	origins:    [dynamic]Origin,
 	addresses:  [dynamic]Field_Address,
 	integers:   [dynamic]Integer,
+	arrays:     [dynamic]string, // types of arrays from `Value.array`, its absolute value is from 1
 	shortened:  [dynamic]Term, // pointers of dynamic arrays from which something was removed, longer copies can exist
 	positions:  [dynamic]Position, // for messages
 	last_id:    int, // of chunks
@@ -460,7 +465,7 @@ make_value :: proc(v: ^Verifier, type: string, is_zero := false) -> Value {
 		return {term = make_integer(v.solver, 0) if is_zero || kind == .Nil else make_symbol(v.solver, .Int)}
 	case .Struct:
 		fields := struct_fields(v.p, type)
-		value := Value{OPAQUE, make([]Value, len(fields))}
+		value := Value{term = OPAQUE, fields = make([]Value, len(fields))}
 		for field, i in fields {
 			value.fields[i] = make_value(v, field.type, is_zero)
 		}
@@ -471,15 +476,18 @@ make_value :: proc(v: ^Verifier, type: string, is_zero := false) -> Value {
 			value.fields = make([]Value, 1)
 			value.fields[0] = make_value(v, element)
 		}
+		if tracks_array(v, type) {
+			value.array = -new_array(v, type) if is_zero else new_array(v, type)
+		}
 		return value
 	case .String, .Slice:
-		value := Value{OPAQUE, make([]Value, 2)}
+		value := Value{term = OPAQUE, fields = make([]Value, 2)}
 		for &field in value.fields {
 			field.term = make_integer(v.solver, 0) if is_zero else make_symbol(v.solver, .Int)
 		}
 		return value
 	case .Dynamic:
-		value := Value{OPAQUE, make([]Value, DYNAMIC_FIELDS)}
+		value := Value{term = OPAQUE, fields = make([]Value, DYNAMIC_FIELDS)}
 		for &field in value.fields {
 			field.term = make_integer(v.solver, 0) if is_zero else make_symbol(v.solver, .Int)
 		}
@@ -574,7 +582,8 @@ pointer_to_block :: proc(v: ^Verifier, block: Chunk) -> (value: Value, type: str
 
 proves_same :: proc(v: ^Verifier, a, b: Value) -> bool {
 	if a.term == ARRAY || b.term == ARRAY { // assertions can't read elements, so numbers there don't matter
-		return a.term == b.term && len(a.fields) == len(b.fields) && raw_data(a.fields) == raw_data(b.fields)
+		is_same := a.term == b.term && a.array == b.array && len(a.fields) == len(b.fields)
+		return is_same && raw_data(a.fields) == raw_data(b.fields)
 	}
 	if len(a.fields) > 0 && len(a.fields) == len(b.fields) {
 		for field, i in a.fields {
@@ -600,7 +609,7 @@ proves_same_pointers :: proc(v: ^Verifier, a, b: Value, type: string, split: []i
 			}
 			return false
 		}
-		return a.term == ARRAY && b.term == ARRAY
+		return a.term == ARRAY && b.term == ARRAY && a.array == b.array
 	case .Struct:
 		fields := struct_fields(v.p, type)
 		if len(a.fields) != len(fields) || len(b.fields) != len(fields) {
@@ -758,15 +767,69 @@ forget_numbers :: proc(v: ^Verifier, value: Value, type: string) -> Value {
 	case .Boolean, .Number, .Enum:
 		return make_value(v, type)
 	case .Struct:
-		new_value := Value{OPAQUE, slice.clone(value.fields)}
+		new_value := Value{term = OPAQUE, fields = slice.clone(value.fields)}
 		for field, i in struct_fields(v.p, type) {
 			if i < len(value.fields) {
 				new_value.fields[i] = forget_numbers(v, value.fields[i], field.type)
 			}
 		}
 		return new_value
+	case .Array:
+		has_numbers :: proc(p: ^Program, type: string) -> bool {
+			#partial switch _, kind := resolve_type(p, type); kind {
+			case .Pointer, .String, .Slice, .Dynamic, .Allocator:
+				return false
+			case .Array:
+				return has_numbers(p, element_type(p, type))
+			case .Struct:
+				for field in struct_fields(p, type) {
+					if has_numbers(p, field.type) {
+						return true
+					}
+				}
+				return false
+			}
+			return true
+		}
+		if value.array == 0 || !has_numbers(v.p, element_type(v.p, type)) {
+			break // numbers of other arrays aren't tracked
+		}
+		new_value := value
+		new_value.array = new_array(v, type)
+		for chunks in ([]^[dynamic]Chunk{&v.chunks, &v.hidden}) {
+			for &chunk in chunks {
+				if chunk.kind == .Elements && chunk.array == value.array {
+					chunk.array, chunk.value = new_value.array, new_value
+					forget_element_numbers(v, &chunk)
+				}
+			}
+		}
+		return new_value
 	}
 	return value
+}
+
+// Forgets numbers in elements and everything what depends on them.
+forget_element_numbers :: proc(v: ^Verifier, array: ^Chunk) {
+	type := element_type(v.p, array.type)
+	elements := slice.clone(array.elements)
+	for &element in elements {
+		element.value = forget_numbers(v, element.value, type)
+	}
+	ranges: [dynamic]Element_Range
+	for range in array.ranges {
+		_, kind := resolve_type(v.p, type)
+		is_changed := kind == .Struct || kind == .Array
+		if range.holds.predicate != nil {
+			is_changed = depends_on_numbers(v.p, range.holds.predicate, in_array = true)
+		}
+		if !is_changed {
+			append(&ranges, range)
+		} else {
+			array.lost_ranges = "numbers in the elements could have been changed through a borrowed pointer"
+		}
+	}
+	array.elements, array.ranges = elements, ranges[:]
 }
 
 // Whether the predicate says something about numbers, booleans or enumerations in memory. They can be changed through
@@ -814,24 +877,19 @@ forget_borrowed_numbers :: proc(v: ^Verifier, reach: Reach) {
 			#partial switch chunk.kind {
 			case .Block:
 				chunk.value = forget_numbers(v, chunk.value, chunk.type)
-				elements := slice.clone(chunk.elements)
-				for &element in elements {
-					element.value = forget_numbers(v, element.value, element_type(v.p, chunk.type))
+				if is_elements(chunk.type) {
+					forget_element_numbers(v, chunk)
 				}
+			case .Elements: // numbers in the array itself are in a block or a variable
 				ranges: [dynamic]Element_Range
 				for range in chunk.ranges {
-					_, kind := resolve_type(v.p, element_type(v.p, chunk.type))
-					is_changed := kind == .Struct || kind == .Array
-					if range.holds.predicate != nil {
-						is_changed = depends_on_numbers(v.p, range.holds.predicate, in_array = true)
-					}
-					if !is_changed {
+					if range.holds.predicate == nil || !depends_on_numbers(v.p, range.holds.predicate) {
 						append(&ranges, range)
 					} else {
-						chunk.lost_ranges = "numbers in the elements could have been changed through a borrowed pointer"
+						chunk.lost_ranges = "numbers in memory of elements could have been changed through a borrowed pointer"
 					}
 				}
-				chunk.elements, chunk.ranges = elements, ranges[:]
+				chunk.ranges = ranges[:]
 			case .Predicate:
 				if depends_on_numbers(v.p, chunk.predicate) {
 					reason := "numbers in its memory could have been changed through a borrowed pointer"
@@ -1068,8 +1126,10 @@ invalidate :: proc(v: ^Verifier, reason: string) {
 			chunk := chunks[i]
 			ok, full_reason := true, ""
 			#partial switch chunk.kind {
-			case .Block:
-				ok, full_reason = is_live(v, chunk.allocator, reason)
+			case .Block, .Elements:
+				if chunk.kind == .Block {
+					ok, full_reason = is_live(v, chunk.allocator, reason)
+				}
 				ranges: [dynamic]Element_Range
 				for range in chunk.ranges if ok else nil {
 					is_kept, range_reason := true, ""
@@ -1235,6 +1295,17 @@ check_shared :: proc(
 			return true
 		}
 	case .Array:
+		if index, is_found := array_chunk(v, value); is_found && index >= 0 {
+			array := v.chunks[index]
+			length := make_integer(v.solver, array_length(array.type))
+			if covers_elements(v, array.elements, array.ranges, make_integer(v.solver, 0), length) {
+				check_shared_elements(v, array, allocator, pos, purpose) or_return
+				index = chunk_index(v, array.id)
+				v.chunks[index].ranges, v.chunks[index].lost_ranges = nil, purpose
+				end_loans(v, array, purpose)
+				return true
+			}
+		}
 		for element in value.fields {
 			check_shared(v, element, element_type(v.p, type), allocator, pos, purpose) or_return
 		}
@@ -1395,6 +1466,11 @@ live_places :: proc(p: ^Program, procedure: ^Procedure) -> []Live_Place {
 			collect_mentioned(p, paths, part)
 		}
 		#partial switch assertion.kind {
+		case .Each: // all elements of a fixed array are described together, others are described by `owns`
+			path := assertion.values[0]
+			if _, kind := resolve_type(p, path.types[len(path.steps)]); kind == .Array && assertion.owns_elements {
+				append(paths, path)
+			}
 		case .Owns, .In:
 			path := assertion.values[0]
 			for path.root == .Element && len(path.steps) == 0 {
@@ -1544,10 +1620,7 @@ check_live :: proc(
 			return true
 		}
 	case .Array:
-		for element in value.fields {
-			check_live(v, visited, element, element_type(v.p, type), pos, purpose) or_return
-		}
-		return true
+		return check_live_array(v, visited, value, type, make_integer(v.solver, 0), OPAQUE, pos, purpose)
 	case .Pointer, .String, .Slice, .Dynamic:
 		pointer := data_pointer(value)
 		if pointer == OPAQUE {
@@ -1592,6 +1665,31 @@ check_live :: proc(
 			if array_index, fields, offset := find_owned_array(v, pointer, memory_type(v.p, type)); array_index >= 0 {
 				append(&visited.pointers, pointer)
 				add_owned_reach(v, visited, v.chunks[array_index])
+				outer := v.chunks[array_index].value // the first array on the way to the pointer
+				for field in fields {
+					if field.index < 0 || field.index >= len(outer.fields) {
+						break
+					}
+					outer = outer.fields[field.index]
+				}
+				if outer.array != 0 {
+					// The pointer refers to the whole array, to its element or to something in it.
+					id := v.chunks[array_index].id
+					contents_type := fields[len(fields) - 1].type if len(fields) > 0 else v.chunks[array_index].type
+					_, contents_kind := resolve_type(v.p, contents_type)
+					if contents_kind == .Array { // it gets a new number
+						forget_borrowed_numbers(v, {chunks = {id}})
+					}
+					contents := read_fields(v, v.chunks[chunk_index(v, id)].value, fields, contents_type, pos) or_return
+					if contents_kind != .Array {
+						forget_borrowed_numbers(v, {chunks = {id}})
+					}
+					if contents.term == ARRAY && is_elements(memory_type(v.p, type)) {
+						end := add_offset(v, offset, value.fields[1].term)
+						return check_live_array(v, visited, contents, contents_type, offset, end, pos, purpose)
+					}
+					return check_live(v, visited, contents, contents_type, pos, purpose)
+				}
 				values, _ := inner_values(v.chunks[array_index].value, fields)
 				if tracks_elements(v, v.chunks[array_index].type) {
 					if len(fields) > 0 && fields[0].at != OPAQUE {
@@ -1632,6 +1730,25 @@ check_live :: proc(
 	text := type if type != "" else "unknown"
 	stop_unsupported(v, pos, "passing memory which contains a value of type `%s`", text)
 	return
+}
+
+// Checks elements of a fixed array from `low` to `high`, to the end without `high`.
+check_live_array :: proc(
+	v: ^Verifier, visited: ^Live_Visited, array: Value, type: string, low, high: Term, pos: tokenizer.Pos, purpose: string,
+) -> (ok: bool) {
+	if index := array_chunk(v, array) or_return; index >= 0 {
+		loan := &v.loans[visited.loan]
+		loan.reach = join_reach(loan.reach, {chunks = {v.chunks[index].id}})
+		definition, _ := resolve_type(v.p, type)
+		end := make_integer(v.solver, array_length(definition)) if high == OPAQUE else high
+		if check_live_elements(v, visited, index, low, end, pos, purpose) or_return {
+			return true
+		}
+	}
+	for element in array.fields {
+		check_live(v, visited, element, element_type(v.p, type), pos, purpose) or_return
+	}
+	return true
 }
 
 // Checks the same as `check_live` and returns where the memory is.
@@ -1698,8 +1815,8 @@ is_same_path :: proc(a, b: Path) -> bool {
 
 Param_Set :: bit_set[0 ..< 64; u64]
 
-// Whether everything reachable from the parameter is live as long as the predicate holds. With `allocators` all of it must
-// also be from one of these parameters.
+// Whether everything reachable from the parameter is live as long as the predicate holds. With `allocators` all of it
+// must also be from one of these parameters.
 keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int, allocators: Maybe(Param_Set) = nil) -> bool {
 	Visited :: struct {
 		predicate:  ^Predicate,
@@ -1860,15 +1977,16 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int, allocators: M
 can_move :: proc(v: ^Verifier, holds: Chunk, arg: int, allocator: Term) -> bool {
 	allocators: Param_Set
 	for param, i in holds.predicate.params[:min(len(holds.args), 64)] {
-		if _, kind := resolve_type(v.p, param.type); kind == .Allocator && proves(v, make_equal(v.solver, holds.args[i].term, allocator)) {
+		_, kind := resolve_type(v.p, param.type)
+		if kind == .Allocator && proves(v, make_equal(v.solver, holds.args[i].term, allocator)) {
 			allocators += {i}
 		}
 	}
 	return keeps_live(v.p, holds.predicate, arg, allocators)
 }
 
-// Returns an index to arguments of the predicate which can be moved to the allocator, or -1. Everything else which the predicate
-// owns would be lost, so all other arguments must be numbers or allocators.
+// Returns an index to arguments of the predicate which can be moved to the allocator, or -1. Everything else which the
+// predicate owns would be lost, so all other arguments must be numbers or allocators.
 movable_arg :: proc(v: ^Verifier, chunk: Chunk, allocator: Term) -> int {
 	found := -1
 	for param, i in chunk.predicate.params {
@@ -1989,10 +2107,19 @@ eval_path :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (value: Value, ok:
 	return value, true
 }
 
-// Returns memory of the slice or of the dynamic array in `each`, it's in `scope.owned`.
+// Returns memory of the slice or of the dynamic array in `each`, it's in `scope.owned`. For a fixed array it returns
+// a copy of its `Elements`.
 find_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (owned: ^Chunk, ok: bool) {
 	path := assertion.values[0]
 	array := eval_path(v, scope, path) or_return
+	if _, kind := resolve_type(v.p, path.types[len(path.steps)]); kind == .Array {
+		index := array_chunk(v, array) or_return
+		if index < 0 {
+			stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
+			return
+		}
+		return new_clone(v.chunks[index]), true
+	}
 	for &candidate in scope.owned {
 		is_candidate := is_same_type(v.p, candidate.type, memory_type(v.p, path.types[len(path.steps)]))
 		if is_candidate && proves(v, make_equal(v.solver, candidate.pointer, data_pointer(array))) {
@@ -2020,7 +2147,7 @@ eval_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (el
 	return array.fields, true
 }
 
-set_element :: proc(scope: ^Scope, each: ^Assertion, element: Value) {
+enter_element :: proc(scope: ^Scope, each: ^Assertion, element: Value) {
 	resize(&scope.elements, each.depth + 1)
 	scope.elements[each.depth] = element
 }
@@ -2036,6 +2163,158 @@ tracks_elements :: proc(v: ^Verifier, type: string) -> bool {
 		}
 	}
 	return false
+}
+
+// Like `tracks_elements`, for fixed arrays.
+tracks_array :: proc(v: ^Verifier, type: string) -> bool {
+	for tracked in v.tracked {
+		if is_same_type(v.p, tracked, type) {
+			return !is_elements(type)
+		}
+	}
+	return false
+}
+
+// Returns a number for `Value.array`. Nothing is known about the array, with the opposite number all elements are zero.
+new_array :: proc(v: ^Verifier, type: string) -> int {
+	append(&v.arrays, type)
+	return len(v.arrays)
+}
+
+// Returns an index to `chunks` of what is known about elements of the fixed array, -1 when they aren't tracked. It belongs
+// to the value, not to the place where the array is, so copies of the array share it. When an element changes, the array
+// gets a new number and `Elements` move to it. Nothing is known about other copies with the old number then.
+array_chunk :: proc(v: ^Verifier, array: Value) -> (index: int, ok: bool) {
+	contains :: proc(value: Value, array: int) -> bool {
+		if value.array == array {
+			return true
+		}
+		for field in value.fields if value.term != ARRAY else nil {
+			if contains(field, array) {
+				return true
+			}
+		}
+		return false
+	}
+	if array.array == 0 {
+		return -1, true
+	}
+	for i := 0; i < len(v.chunks); { // predicates can own elements of arrays in their arguments
+		is_found := false
+		for arg in v.chunks[i].args {
+			is_found ||= contains(arg, array.array)
+		}
+		if is_found && v.unfoldings < MAX_UNFOLDINGS {
+			unfold(v, i) or_return
+			i = 0
+		} else {
+			i += 1
+		}
+	}
+	index = -1
+	for i := 0; i < len(v.chunks); i += 1 {
+		chunk := v.chunks[i]
+		if chunk.kind != .Elements || chunk.array != array.array {
+			continue
+		}
+		if index < 0 {
+			index = i
+			continue
+		}
+		// A loop hid one of them and the other one is from the loop, or a procedure returns only some elements.
+		id := v.chunks[index].id
+		ordered_remove(&v.chunks, i)
+		for &loan in v.loans {
+			if lost, is_there := slice.linear_search(loan.chunks, chunk.id); is_there {
+				loan.chunks = slice.concatenate([][]int{loan.chunks[:lost], loan.chunks[lost + 1:]})
+				loan.reach = join_reach(loan.reach, {chunks = {id}})
+			}
+		}
+		for element in chunk.elements {
+			value, _ := take_element(v, index, element.index, v.pos) or_return
+			assume_same(v, value, element.value)
+		}
+		for range in chunk.ranges {
+			add_range(v, index, range) or_return
+		}
+		return array_chunk(v, array)
+	}
+	if index < 0 {
+		definition, _ := resolve_type(v.p, v.arrays[abs(array.array) - 1])
+		chunk := Chunk{kind = .Elements, pos = v.pos, type = definition, value = array, array = array.array}
+		if array.array < 0 {
+			length := make_integer(v.solver, array_length(definition))
+			chunk.ranges = slice.clone([]Element_Range{{low = make_integer(v.solver, 0), high = length}})
+		}
+		index = len(v.chunks)
+		add_chunk(v, chunk)
+	}
+	return index, true
+}
+
+// Both are values of the same element.
+assume_same :: proc(v: ^Verifier, a, b: Value) {
+	for field, i in a.fields if a.term != ARRAY else nil {
+		if i < len(b.fields) {
+			assume_same(v, field, b.fields[i])
+		}
+	}
+	if a.term >= 0 && b.term >= 0 {
+		assume(v, make_equal(v.solver, a.term, b.term))
+	}
+	for &chunk in v.chunks {
+		if a.array != 0 && chunk.kind == .Elements && chunk.array == b.array {
+			chunk.array = a.array
+		}
+	}
+}
+
+// Adds a range to the array. Elements which are already known are left out of it and what holds for them is added
+// separately.
+add_range :: proc(v: ^Verifier, array: int, range: Element_Range) -> (ok: bool) {
+	s := v.solver
+	parts: [dynamic]Element_Range
+	append(&parts, range)
+	for element in v.chunks[array].elements {
+		for part, i in parts {
+			is_inside := make_and(s, make_not(s, make_less(s, element.index, part.low)), make_less(s, element.index, part.high))
+			if !decide(v, is_inside) {
+				continue
+			}
+			before, after := part, part
+			before.high, after.low = element.index, make_add(s, element.index, make_integer(s, 1))
+			parts[i] = before
+			append(&parts, after)
+			if range.holds.predicate != nil {
+				hold_element(v, v.chunks[array].id, with_element(range.holds, element.value)) or_return
+			}
+			break
+		}
+	}
+	v.chunks[array].ranges = slice.concatenate([][]Element_Range{v.chunks[array].ranges, parts[:]})
+	return true
+}
+
+// Returns the array with another value of one element. Nothing is known about the others when `index` is `OPAQUE`.
+change_element :: proc(
+	v: ^Verifier, array: Value, type: string, index: Term, element: Value, pos: tokenizer.Pos, reason: string,
+) -> (changed: Value, ok: bool) {
+	changed = add_element(v, array, type, element)
+	if array.array == 0 || index == OPAQUE {
+		if array.array != 0 && reason != "" {
+			chunk := array_chunk(v, changed) or_return
+			v.chunks[chunk].lost_ranges = reason
+		}
+		return changed, true
+	}
+	chunk := array_chunk(v, array) or_return
+	id := v.chunks[chunk].id
+	_, i := take_element(v, chunk, index, pos) or_return
+	chunk = chunk_index(v, id)
+	elements := slice.clone(v.chunks[chunk].elements)
+	elements[i].value = element
+	v.chunks[chunk].elements, v.chunks[chunk].array, v.chunks[chunk].value = elements, changed.array, changed
+	return changed, true
 }
 
 chunk_index :: proc(v: ^Verifier, id: int) -> int {
@@ -2099,7 +2378,12 @@ eval_range :: proc(
 
 	s := v.solver
 	array := assertion.values[0]
-	zero, length := make_integer(s, 0), (eval_path(v, scope, array) or_return).fields[1].term
+	zero, length := make_integer(s, 0), OPAQUE
+	if definition, kind := resolve_type(v.p, array.types[len(array.steps)]); kind == .Array {
+		length = make_integer(s, array_length(definition))
+	} else {
+		length = (eval_path(v, scope, array) or_return).fields[1].term
+	}
 	assume(v, make_not(s, make_less(s, length, zero)))
 	range.low, range.high = zero, length
 	for bound, i in ([]^Path{assertion.low, assertion.high}) {
@@ -2146,6 +2430,35 @@ describe_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion, ho
 	}
 }
 
+// Adds what holds for an element which was taken out of the array with the `id`.
+hold_element :: proc(v: ^Verifier, id: int, holds: Chunk) -> (ok: bool) {
+	can_split :: proc(p: ^Program, assertion: ^Assertion) -> bool {
+		for part in assertion.parts if assertion.kind != .Each else nil {
+			if can_split(p, part) {
+				return true
+			}
+		}
+		if assertion.kind == .Owns {
+			_, kind := resolve_type(p, assertion.values[0].types[len(assertion.values[0].steps)])
+			return kind == .Slice || kind == .String
+		}
+		return assertion.kind == .Or
+	}
+	add_chunk(v, holds)
+	holds := holds
+	holds.id = v.last_id
+	for &loan in v.loans {
+		if slice.contains(loan.chunks, id) {
+			loan.reach = join_reach(loan.reach, predicate_reach(holds))
+		}
+	}
+	// Others are unfolded when it's needed.
+	if !can_split(v.p, holds.predicate.body) && v.unfoldings < MAX_UNFOLDINGS {
+		unfold(v, len(v.chunks) - 1) or_return
+	}
+	return true
+}
+
 // Returns the value of the element and its position in `elements`. `array` is an index to `chunks`, which stays the same. The
 // element must be in bounds.
 take_element :: proc(
@@ -2159,7 +2472,7 @@ take_element :: proc(
 		}
 	}
 	type := element_type(v.p, block.type)
-	value = read_fields(v, block.value, {{-1, type, index}}, type, pos)
+	value = read_fields(v, block.value, {{-1, type, OPAQUE}}, type, pos) or_return
 	ranges, taken: [dynamic]Element_Range
 	for range in block.ranges {
 		is_inside := make_and(s, make_not(s, make_less(s, index, range.low)), make_less(s, index, range.high))
@@ -2184,31 +2497,8 @@ take_element :: proc(
 	block.elements = slice.concatenate([][]Element{block.elements, {{index, value}}})
 	block.ranges = ranges[:]
 	v.chunks[array] = block
-	can_split :: proc(p: ^Program, assertion: ^Assertion) -> bool {
-		for part in assertion.parts if assertion.kind != .Each else nil {
-			if can_split(p, part) {
-				return true
-			}
-		}
-		if assertion.kind == .Owns {
-			_, kind := resolve_type(p, assertion.values[0].types[len(assertion.values[0].steps)])
-			return kind == .Slice || kind == .String
-		}
-		return assertion.kind == .Or
-	}
 	for range in taken {
-		holds := with_element(range.holds, value)
-		add_chunk(v, holds)
-		holds.id = v.last_id
-		for &loan in v.loans {
-			if slice.contains(loan.chunks, block.id) {
-				loan.reach = join_reach(loan.reach, predicate_reach(holds))
-			}
-		}
-		// Others are unfolded when it's needed.
-		if !can_split(v.p, holds.predicate.body) && v.unfoldings < MAX_UNFOLDINGS {
-			unfold(v, len(v.chunks) - 1) or_return
-		}
+		hold_element(v, block.id, with_element(range.holds, value)) or_return
 	}
 	return value, element, true
 }
@@ -2332,7 +2622,7 @@ consume_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> 
 		return
 	}
 
-	first_lost := len(v.lost)
+	first_lost, first_given := len(v.lost), len(scope.given_ranges)
 	ranges := slice.clone_to_dynamic(owned.ranges)
 	kept: [dynamic]Element_Range // parts of `ranges` which were already used or aren't needed
 	at := wanted.low
@@ -2377,7 +2667,7 @@ consume_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> 
 			if !is_same && decide(v, make_less(s, at, end)) {
 				// It's enough to check it for any element, because nothing else is known about this one. No other memory may be
 				// used for it, because there are more elements and each of them would need its own.
-				element := read_fields(v, owned.value, {{-1, type, OPAQUE}}, type, v.pos)
+				element := read_fields(v, owned.value, {{-1, type, OPAQUE}}, type, v.pos) or_return
 				if range.holds.predicate == nil {
 					element = make_value(v, type, is_zero = true)
 				}
@@ -2407,11 +2697,37 @@ consume_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> 
 			}
 		}
 		reason := fmt.aprintf("\n\townership of elements was lost: %s", owned.lost_ranges) if owned.lost_ranges != "" else ""
-		fail(v, v.pos, "%s, but nothing is known about `%s[%s]`%s\n\towned here: `%s`", scope.purpose, name, describe_number(v, at),
-		     reason, describe_chunk(v, owned^))
+		what := describe_chunk(v, owned^)
+		fail(v, v.pos, "%s, but nothing is known about `%s[%s]`%s\n\towned here: %s", scope.purpose, name, describe_number(v, at),
+		     reason, fmt.aprintf("`%s`", what) if what != "" else "nothing")
 		return
 	}
 	append(&kept, ..ranges[:])
+	if owned.kind == .Elements { // what was used is lost now, for blocks it happened when the block was lost
+		for i := 0; i < len(kept); {
+			if proves(v, make_equal(s, kept[i].low, kept[i].high)) {
+				ordered_remove(&kept, i)
+			} else {
+				i += 1
+			}
+		}
+		v.chunks[chunk_index(v, owned.id)].ranges = kept[:]
+		if len(scope.given_ranges) > first_given {
+			if !v.is_ending {
+				end_loans(v, owned^, scope.purpose)
+			}
+			given: [dynamic]Element_Range
+			v.last_id += 1
+			for &range in scope.given_ranges[first_given:] {
+				range.array = v.last_id
+				append(&given, range.range)
+			}
+			lost := owned^
+			lost.id, lost.elements, lost.ranges = v.last_id, nil, given[:]
+			append(&v.lost, Lost_Chunk{lost, v.pos, scope.purpose})
+			trace_chunk(v, "-", lost, scope.purpose)
+		}
+	}
 	owned.ranges = kept[:]
 	chunks: [dynamic]int
 	for lost in v.lost[first_lost:] {
@@ -2436,7 +2752,7 @@ check_live_elements :: proc(
 		   is_bounded && proves(v, make_not(s, make_less(s, range.low, high))) {
 			continue
 		}
-		is_changed := depends_on_numbers(v.p, range.holds.predicate, in_array = true)
+		is_changed := depends_on_numbers(v.p, range.holds.predicate, in_array = v.chunks[array].kind == .Block)
 		if is_changed || !keeps_live(v.p, range.holds.predicate, 0) {
 			fail(v, pos, "%s, but `%s` %s", purpose, describe_chunk(v, range.holds),
 			     "depends on numbers or booleans in the elements, which can be changed" if is_changed else
@@ -2789,6 +3105,13 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			array := find_elements(v, scope, assertion) or_return
 			range, is_inside := eval_range(v, scope, assertion) or_return
 			assume(v, is_inside)
+			if array.kind == .Elements {
+				index := chunk_index(v, array.id)
+				add_range(v, index, range) or_return
+				trace_chunk(v, "elements", v.chunks[index])
+				describe_elements(v, scope, assertion, range.holds, {array.id})
+				return true
+			}
 			for &chunk in v.chunks { // there is no memory when the array is `nil`
 				if chunk.id == array.id {
 					chunk.ranges = slice.concatenate([][]Element_Range{chunk.ranges, {range}})
@@ -2800,7 +3123,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		}
 		describe_memory(v, scope, assertion.parts[0]) or_return
 		for element in eval_elements(v, scope, assertion) or_return {
-			set_element(scope, assertion, element)
+			enter_element(scope, assertion, element)
 			produce(v, scope, assertion.parts[0]) or_return
 		}
 	case .Or:
@@ -2909,7 +3232,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		}
 		describe_memory(v, scope, assertion.parts[0]) or_return
 		for element in eval_elements(v, scope, assertion) or_return {
-			set_element(scope, assertion, element)
+			enter_element(scope, assertion, element)
 			consume(v, scope, assertion.parts[0]) or_return
 		}
 	case .Or:
@@ -3385,6 +3708,7 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 			return kind != .Arena && proves(v, make_equal(v.solver, chunk.pointer, term))
 		case .Arena:
 			return kind == .Arena && proves(v, make_equal(v.solver, chunk.allocator, term))
+		case .Elements:
 		case .Predicate:
 			if kind == .Arena {
 				for arg, i in chunk.args {
@@ -3445,11 +3769,17 @@ explain_missing :: proc(v: ^Verifier, kind: Chunk_Kind, term: Term) -> string {
 		break
 	}
 	strings.write_string(&b, "\n\towned here: ")
-	for chunk, i in v.chunks {
-		separator := ", " if i > 0 else ""
-		fmt.sbprintf(&b, "%s`%s` (from %d:%d)", separator, describe_chunk(v, chunk), chunk.pos.line, chunk.pos.column)
+	owns_something := false
+	for chunk in v.chunks {
+		text := describe_chunk(v, chunk)
+		if text == "" { // known elements of a fixed array own nothing
+			continue
+		}
+		separator := ", " if owns_something else ""
+		fmt.sbprintf(&b, "%s`%s` (from %d:%d)", separator, text, chunk.pos.line, chunk.pos.column)
+		owns_something = true
 	}
-	if len(v.chunks) == 0 {
+	if !owns_something {
 		strings.write_string(&b, "nothing")
 	}
 	is_first := true
@@ -3472,13 +3802,7 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 		if !chunk.is_unnamed && !chunk.is_field && chunk.allocator != v.stack {
 			text = fmt.aprintf("%s from %s", text, describe_term(v, chunk.allocator))
 		}
-		for range in chunk.ranges {
-			if range.holds.predicate != nil {
-				array := describe_term(v, chunk.pointer)
-				bounds := fmt.aprintf("%s:%s", describe_number(v, range.low), describe_number(v, range.high))
-				text = fmt.aprintf("%s, each x in %s[%s]: %s", text, array, bounds, describe_chunk(v, range.holds))
-			}
-		}
+		text = strings.concatenate({text, describe_ranges(v, chunk, describe_term(v, chunk.pointer))})
 		for field, i in chunk.split {
 			name := struct_fields(v.p, chunk.type)[field].name
 			text = fmt.aprintf("%s%s.%s", text, " without " if i == 0 else ", ", name)
@@ -3508,6 +3832,8 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 		return fmt.aprintf("%s in %s", pointer, describe_term(v, chunk.allocator))
 	case .Arena:
 		return fmt.aprintf("arena(%s)", describe_term(v, chunk.allocator))
+	case .Elements:
+		return strings.trim_prefix(describe_ranges(v, chunk, describe_array(v, chunk.array)), ", ")
 	case .Predicate:
 	}
 	if chunk.predicate.name == "" {
@@ -3534,7 +3860,8 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 				for block in v.chunks[:] if path.name == "x" && len(arg.fields) > 0 else nil { // a structure
 					for element in block.elements {
 						if raw_data(element.value.fields) == raw_data(arg.fields) {
-							path.name = fmt.aprintf("%s[%s]", describe_term(v, block.pointer), describe_number(v, element.index))
+							name := describe_array(v, block.array) if block.kind == .Elements else describe_term(v, block.pointer)
+							path.name = fmt.aprintf("%s[%s]", name, describe_number(v, element.index))
 						}
 					}
 				}
@@ -3559,6 +3886,69 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 		}
 	}
 	return fmt.aprintf("%s(%s)", chunk.predicate.name, strings.join(args, ", "))
+}
+
+// Returns ranges of elements which are owned, each of them begins with a comma.
+describe_ranges :: proc(v: ^Verifier, chunk: Chunk, name: string) -> string {
+	b := strings.builder_make()
+	for range in chunk.ranges {
+		if range.holds.predicate != nil {
+			fmt.sbprintf(&b, ", each x in %s[%s:%s]: %s", name, describe_number(v, range.low), describe_number(v, range.high),
+			             describe_chunk(v, range.holds))
+		}
+	}
+	return strings.to_string(b)
+}
+
+// Finds a name of the fixed array with the number from `Value.array`.
+describe_array :: proc(v: ^Verifier, array: int, depth := 4) -> string {
+	find_steps :: proc(v: ^Verifier, value: Value, type: string, array: int) -> (steps: string, ok: bool) {
+		if value.array == array {
+			return "", true
+		}
+		for field, i in struct_fields(v.p, type) {
+			if i < len(value.fields) {
+				if inner, found := find_steps(v, value.fields[i], field.type, array); found {
+					return strings.concatenate({".", field.name, inner}), true
+				}
+			}
+		}
+		return
+	}
+	if depth == 0 {
+		return "?"
+	}
+	#reverse for local in v.locals {
+		if steps, found := find_steps(v, local.value, local.type, array); found {
+			return strings.concatenate({local.name, steps})
+		}
+	}
+	in_chunk :: proc(v: ^Verifier, chunk: Chunk, array, depth: int) -> string {
+		if steps, found := find_steps(v, chunk.value, chunk.type, array); found && chunk.kind == .Block {
+			if base := describe_term(v, chunk.pointer, depth - 1); base != "?" {
+				return strings.concatenate({strings.trim_prefix(base, "&"), steps})
+			}
+		}
+		for element in chunk.elements {
+			steps := find_steps(v, element.value, element_type(v.p, chunk.type), array) or_continue
+			base := describe_array(v, chunk.array, depth - 1) if chunk.kind == .Elements else describe_term(v, chunk.pointer, depth - 1)
+			if base != "?" {
+				return fmt.aprintf("%s[%s]%s", base, describe_number(v, element.index, depth - 1), steps)
+			}
+		}
+		return ""
+	}
+	for chunk in v.chunks {
+		if text := in_chunk(v, chunk, array, depth); text != "" {
+			return text
+		}
+	}
+	#reverse for chunk in v.lost {
+		if text := in_chunk(v, chunk, array, depth); text != "" {
+			return text
+		}
+	}
+	return "?"
 }
 
 // Finds a name under which the program knows the value.
@@ -3601,6 +3991,30 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 		}
 		return
 	}
+	in_block :: proc(v: ^Verifier, block: Chunk, term: Term, depth: int) -> string {
+		if block.kind != .Block && block.kind != .Elements {
+			return ""
+		}
+		for element in block.elements {
+			inner := find_steps(v, element.value, element_type(v.p, block.type), term) or_continue
+			base := describe_array(v, block.array, depth - 1) if block.kind == .Elements else describe_term(v, block.pointer, depth - 1)
+			if base != "?" {
+				return fmt.aprintf("%s[%s]%s", base, describe_number(v, element.index, depth - 1), inner)
+			}
+		}
+		if block.kind == .Elements {
+			return ""
+		}
+		steps, found := find_steps(v, block.value, block.type, term)
+		if !found {
+			return ""
+		}
+		base := describe_term(v, block.pointer, depth - 1)
+		if strings.has_prefix(base, "&") {
+			return strings.concatenate({base[1:], steps})
+		}
+		return strings.concatenate({base, steps if steps != "" else "^"}) if base != "?" else ""
+	}
 	for param, i in v.procedure.params {
 		if is_context(param) && i < len(v.params) && v.params[i].term == term {
 			return param.name
@@ -3617,6 +4031,13 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 		}
 	}
 	for in_arrays in ([]bool{false, true}) { // names of elements say less
+		for chunk in v.chunks { // their indices are known
+			if in_arrays && chunk.kind == .Elements {
+				if text := in_block(v, chunk, term, depth); text != "" {
+					return text
+				}
+			}
+		}
 		#reverse for local in v.locals {
 			if steps, found := find_steps(v, local.value, local.type, term, in_arrays); found {
 				return strings.concatenate({local.name, steps})
@@ -3637,26 +4058,6 @@ describe_term :: proc(v: ^Verifier, term: Term, depth := 4) -> string {
 			field := struct_fields(v.p, address.struct_type)[address.field].name
 			return fmt.aprintf("&%s.%s", strings.trim_prefix(base, "&"), field) if base != "?" else "?"
 		}
-	}
-	in_block :: proc(v: ^Verifier, block: Chunk, term: Term, depth: int) -> string {
-		if block.kind != .Block {
-			return ""
-		}
-		for element in block.elements {
-			inner := find_steps(v, element.value, element_type(v.p, block.type), term) or_continue
-			if base := describe_term(v, block.pointer, depth - 1); base != "?" {
-				return fmt.aprintf("%s[%s]%s", base, describe_number(v, element.index, depth - 1), inner)
-			}
-		}
-		steps, found := find_steps(v, block.value, block.type, term)
-		if !found {
-			return ""
-		}
-		base := describe_term(v, block.pointer, depth - 1)
-		if strings.has_prefix(base, "&") {
-			return strings.concatenate({base[1:], steps})
-		}
-		return strings.concatenate({base, steps if steps != "" else "^"}) if base != "?" else ""
 	}
 	for chunk in v.chunks {
 		if text := in_block(v, chunk, term, depth); text != "" {

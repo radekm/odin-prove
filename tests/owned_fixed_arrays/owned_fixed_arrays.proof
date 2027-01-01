@@ -1,0 +1,162 @@
+predicate list(n: ^Node, a: Allocator):
+    n == nil or (owns n from a and list(n.next, a))
+
+predicate table(t: ^Table, a: Allocator):
+    owns t from a and each first in t.buckets: list(first, a)
+
+predicate tree(t: ^Tree, a: Allocator):
+    t == nil or (owns t from a and each child in t.children: tree(child, a))
+
+predicate entry(e: Entry, a: Allocator):
+    !e.is_used or (owns e.node from a and e.node.next == nil)
+
+proc destroy_list:
+    requires list(first, a)
+    loop 1:
+        invariant list(n, a)
+
+proc sum_list:
+    loop 1:
+        invariant n via first
+
+proc make_table:
+    ensures return == nil or table(return, a)
+
+proc insert:
+    borrows owns t and each first in t.buckets: list(first, a)
+
+proc insert_by_address:
+    borrows owns t and each first in t.buckets: list(first, a)
+
+proc find:
+    borrows table(t, a)
+    ensures return via t
+    loop 1:
+        invariant n via first
+
+proc count:
+    loop 1:
+        invariant t via t
+
+proc use:
+    borrows table(t, a)
+
+proc destroy_table:
+    requires table(t, a)
+    loop 1:
+        invariant owns t from a and each f in t.buckets[index(first):]: list(f, a)
+
+proc destroy_by_index:
+    borrows table(t, a)
+    loop 1:
+        invariant table(t, a)
+
+proc destroy_by_reference:
+    borrows table(t, a)
+    loop 1:
+        invariant table(t, a)
+
+proc local_table:
+
+proc destroy_buckets:
+    requires each first in buckets: list(first, a)
+    loop 1:
+        invariant each f in buckets[index(first):]: list(f, a)
+
+proc destroy_rest:
+    requires each first in buckets[start:]: list(first, a)
+    loop 1:
+        invariant each first in buckets[i:]: list(first, a)
+
+proc destroy_halves:
+    requires each first in buckets: list(first, a)
+    loop 1:
+        invariant each first in buckets[i:4]: list(first, a)
+
+proc destroy_tree:
+    requires tree(t, a)
+    loop 1:
+        invariant owns t from a and each c in t.children[index(child):]: tree(c, a)
+
+proc make_tree:
+    requires tree(left, a) and tree(right, a)
+    ensures tree(return, a)
+
+proc rotate:
+    requires tree(t, a)
+    ensures tree(return, a)
+
+proc sum_tree:
+
+proc use_tree:
+
+proc pair:
+    ensures each n in return: (n == nil or owns n from a)
+
+proc use_pair:
+
+proc fill:
+    loop 1:
+        invariant each n in nodes[:i]: (n == nil or owns n from a)
+    loop 2:
+        invariant each m in nodes[index(n):]: (m == nil or owns m from a)
+
+proc set_entry:
+    borrows owns entries and each e in entries^: (e.is_used ==> owns e.node from a)
+
+proc destroy_matrix:
+    requires owns m from a and each row in m.rows: each n in row: (n == nil or owns n from a)
+    loop 1:
+        invariant owns m from a and each r in m.rows[index(row):]: each n in r: (n == nil or owns n from a)
+    loop 2:
+        invariant each x in row[index(n):]: (x == nil or owns x from a)
+
+proc change_matrix:
+    borrows owns m from a and each row in m.rows: each n in row: (n == nil or owns n from a)
+
+proc to_arena:
+    requires table(t, a)
+    ensures return in a
+
+proc tree_to_arena:
+    requires tree(t, a)
+    ensures return in a
+
+proc look_at_slice:
+
+proc use_slice:
+    borrows owns nodes and each n in nodes^: list(n, a)
+
+predicate names_in(names: ^Names, a: Allocator, b: Allocator):
+    owns names from a and each name in names.names: name in b
+
+proc first_name:
+    borrows names_in(names, a, b)
+    ensures return in b
+
+proc keep:
+    borrows each n in nodes: owns n from a
+
+proc read_before_call:
+    requires each n in nodes: owns n from a
+    loop 1:
+        invariant each n in nodes[i:]: owns n from a
+
+predicate pair_of(nodes: [2]^Node, a: Allocator):
+    each n in nodes: (n == nil or owns n from a)
+
+proc destroy_pair:
+    requires pair_of(nodes, a)
+
+proc pair_from_predicate:
+    requires pair_of(nodes, a)
+
+predicate shape(s: Shape, a: Allocator):
+    owns s.name from a and each n in s.nodes: (n == nil or owns n from a)
+
+proc destroy_shapes:
+    requires owns shapes and each s in shapes: shape(s, a)
+    loop 1:
+        invariant owns shapes and each s in shapes[index(shape):]: shape(s, a)
+    loop 2:
+        invariant each m in shape.nodes[index(n):]: (m == nil or owns m from a)

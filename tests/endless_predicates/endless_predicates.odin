@@ -8,6 +8,7 @@ Node :: struct {
 	next:  ^Node,
 	other: ^Node,
 	nodes: []^Node,
+	pair:  [2]^Node,
 }
 
 look :: proc(n: ^Node, a: Allocator) {

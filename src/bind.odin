@@ -364,10 +364,6 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		for part in body.parts if body.kind == .And else assertion.parts {
 			assertion.owns_elements ||= part.kind != .Live && part.kind != .In
 		}
-		if assertion.owns_elements && path_kind(p, values[0]) == .Array {
-			report(p, .Error, assertion.pos, "for fixed arrays only `in`, `via` and `live` about all elements are supported yet")
-			return
-		}
 		for bound in ([]^Path{assertion.low, assertion.high}) {
 			if bound == nil {
 				continue
@@ -628,8 +624,11 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 			}
 			if assertion.high != nil {
 				high = assertion.high.index if assertion.high.root == .Number else 0
-			} else if definition, kind := resolve_type(p, assertion.values[0].types[len(assertion.values[0].steps)]); kind == .Array {
-				high = int(array_length(definition))
+			} else {
+				array := assertion.values[0]
+				if definition, kind := resolve_type(p, array.types[len(array.steps)]); kind == .Array {
+					high = int(array_length(definition))
+				}
 			}
 			return low >= high || can_end(p, finite, assertion.parts[0])
 		case .Predicate:

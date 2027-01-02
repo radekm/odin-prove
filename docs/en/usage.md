@@ -256,6 +256,9 @@ the list with nodes in local variables too.
   declaration are known, not constants.
 - [Generic procedures](proofs.md#generic-procedures) of the checked package, including `$S/[]$E`, `$N: int`, `$T: typeid`, `where`
   and groups of procedures.
+- [Generic structures](proofs.md#generic-structures) with concrete types, such as `List(int)`, also from other packages, and in
+  generic procedures with their parameters, such as `^List($T)` and `^$L/List($T)`. The same applies to them as to other types
+  with the same name in several packages, see below: names are compared with arguments, like `Node(int)`.
 - A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
   for slices, strings and dynamic arrays, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate
   statement in a block, and [procedures for dynamic arrays](proofs.md#dynamic-arrays): `append`, `append_nothing`, `inject_at`,
@@ -282,8 +285,7 @@ the list with nodes in local variables too.
   a declaration without a value or in a literal which doesn't mention them.
 - Growing a dynamic array in a global variable.
 - Maps, `[dynamic; N]T`, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
-- Generic structures in parameters and results, such as `^List($T)` and also `^List(int)`, generic procedures from other packages,
-  a generic procedure as a value, and `size_of` elsewhere than in the condition of `when`.
+- Generic procedures from other packages, a generic procedure as a value, and `size_of` elsewhere than in the condition of `when`.
 - Other conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
 - Slice literals outside of calls and literals with fields found through `using`.
 - Fields of constants whose type is a structure: the constant can be used, but nothing is known about its pointers and

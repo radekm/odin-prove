@@ -135,6 +135,13 @@ set :: proc(#no_alias a: ^int, b: ^int) -> int {
 
 What it means for proofs is described in [Parameters with `#no_alias`](proofs.md#parameters-with-no_alias).
 
+## Generic structures
+
+- `^D`, where `D :: distinct List(int)`, can be passed to parameters `^List($T)` and `^$L/List($T)`. Inside of the procedure the
+  parameter has the type `^D`, not `^List(int)`, so `when type_of(list) == ^D` can choose another branch, although `T` is `int` in
+  both cases.
+- `nil` can't be passed to a procedure with the parameter `^List($T)`, its type can't be found from anything.
+
 ## Order of evaluation
 
 - An assignment first evaluates addresses on the left, then values on the right, and stores them at the end. So

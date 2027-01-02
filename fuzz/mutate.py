@@ -10,10 +10,10 @@ import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
 # `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past`,
-# `nil`, `owned`, `tree`, `fixed`, `lent`, `alias`, `generic` and `inst`
+# `nil`, `owned`, `tree`, `fixed`, `lent`, `alias`, `generic`, `inst` and `lib`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
 # `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
-# `returned`, `previous`, `slices`, `owned`, `nested`, `lent`, `aliases`, `generics` and `structures`
+# `returned`, `previous`, `slices`, `owned`, `nested`, `lent`, `aliases`, `generics`, `structures` and `library`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -453,6 +453,15 @@ M={
 'instalias':('types','	inner_args := args if found.value == ast.unparen_expr(expr) else nil // declarations','	inner_args := args // declarations'),
 'instescape':('types','		} else if is_quoted && !is_name_byte(c)','		} else if false && !is_name_byte(c)'),
 'exitlabel':('verify','			flow.label = e.label.derived_expr.(^ast.Ident).name\n','			_ = e.label\n'),
+'libcontract':('contracts/core/slice.proof','trusted proc clone:\n    ensures owns return from allocator and each x in return: x via a\n','trusted proc clone:\n    ensures owns return from allocator and each x in return: x in allocator\n'),
+'libfill':('contracts/core/slice.proof','trusted proc fill:\n    borrows owns array and each x in array: live x\n','trusted proc fill:\n    requires owns array and each x in array: live x\n    ensures owns array and each x in array: x via old(array)\n'),
+'libproof':('bind','					callee.proof = clone_proof(callee.proof)\n','					_ = clone_proof\n'),
+'libnames':('types','	for name in instance_finder.ambiguous {\n','	for name in instance_finder.ambiguous[:0] {\n'),
+'libunused':('generics','			if !is_used[i] && (entity.file','			if false && !is_used[i] && (entity.file'),
+'liborder':('main','			entity.file = order[entity.file]','			_ = order[entity.file]'),
+'libalias':('generics','					case ^ast.Ident, ^ast.Selector_Expr:\n						return nil','					case ^ast.Ident, ^ast.Selector_Expr:\n						break'),
+'libgroup':('generics','							f.is_constant = !param.is_type\n','							_ = param\n'),
+'libvariadic':('verify','				elements[index][i] = convert(v, eval(v, elem) or_return, v.procedure.types[elem], definition[2:])\n','				elements[index][i] = convert(v, eval(v, literal.elems[0]) or_return, v.procedure.types[elem], definition[2:])\n'),
 }
 only_tests='-tests' in sys.argv
 for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
@@ -467,7 +476,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+{'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases','gene':'generics','inst':'structures'}.get(name[:4],'tiny')).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+('library' if name[:3]=='lib' else {'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases','gene':'generics','inst':'structures'}.get(name[:4],'tiny'))).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

@@ -1,0 +1,32 @@
+proc add:
+    requires -1000 <= x and x <= 1000 and y <= 3000000 and y > 5
+    ensures return > x
+
+proc subtract:
+    requires 0 <= x and x <= len(xs)
+    ensures 0 <= return and return <= len(xs) and (x > 0 ==> return < len(xs))
+
+proc in_length:
+    requires 0 <= x and x <= len(xs) and y >= 0
+    ensures return <= len(xs)
+
+proc next:
+    ensures return <= len(xs)
+
+proc unsigned:
+    requires y <= x
+    ensures return <= x
+
+proc constants:
+    requires x >= 0
+    ensures return <= 31 and return >= 0
+
+proc same:
+    ensures a == b
+
+proc same_assignment:
+    ensures a == b
+
+proc exact_later:
+    ensures a == b
+    ensures 0 < x and x < 100 ==> x < a

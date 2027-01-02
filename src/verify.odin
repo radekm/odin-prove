@@ -856,11 +856,7 @@ eval :: proc(v: ^Verifier, expr: ^ast.Expr) -> (value: Value, ok: bool) {
 			check_compared_strings(v, left, right, e.left, e.right) or_return
 			return compare(v, e.op.kind, left, right, v.procedure.types[e.left], v.procedure.types[e.right]), true
 		}
-		#partial switch e.op.kind {
-		case .Add, .Sub:
-			return add_numbers(v, left, right, type, is_subtraction = e.op.kind == .Sub), true
-		}
-		return make_value(v, type), true
+		return calculate(v, e.op.kind, left, right, type), true
 
 	case ^ast.Comp_Lit:
 		value = make_value(v, type, is_zero = true)
@@ -1030,62 +1026,70 @@ cast_value :: proc(v: ^Verifier, value: Value, from, to: string) -> Value {
 	return make_value(v, to)
 }
 
-// The result is a new symbol, except for `x + 1` and `x - 1` which surely don't overflow.
-add_numbers :: proc(v: ^Verifier, left, right: Value, type: string, is_subtraction: bool) -> Value {
+// The result is exact when it surely fits in the type. Otherwise it's a symbol, the same one for the same operation.
+calculate :: proc(v: ^Verifier, operator: tokenizer.Token_Kind, left, right: Value, type: string) -> Value {
 	s := v.solver
-	low, high, is_integer := integer_range(v.p, type, word_bits = 32)
-	// Whether some fact says that there is a greater integer of the type than `x`, or a smaller one with `is_subtraction`.
-	has_space :: proc(v: ^Verifier, fact, x: Term, type: string, low, high: i128, is_subtraction: bool) -> bool {
-		info := v.solver.terms[fact]
-		#partial switch info.kind {
-		case .And:
-			return has_space(v, info.args[0], x, type, low, high, is_subtraction) ||
-			       has_space(v, info.args[1], x, type, low, high, is_subtraction)
-		case .Less:
-			less, other := info.args[0], info.args[1]
-			if is_subtraction {
-				less, other = other, less
-			}
-			if less != x {
-				return false
-			}
-			if constant := v.solver.terms[other]; constant.kind == .Constant {
-				return low <= constant.value && constant.value <= high
-			}
-			for integer in v.integers {
-				if integer.term == other && is_same_type(v.p, integer.type, type) {
-					return true
-				}
-			}
-		case .Not:
-			inner := v.solver.terms[info.args[0]]
-			if inner.kind != .Less {
-				break
-			}
-			bound := v.solver.terms[inner.args[1] if is_subtraction else inner.args[0]]
-			is_x := x == (inner.args[0] if is_subtraction else inner.args[1])
-			return is_x && bound.kind == .Constant && (bound.value > low if is_subtraction else bound.value < high)
-		}
-		return false
+	a, b := left.term, right.term
+	definition, _ := resolve_type(v.p, type)
+	low, high, is_known := integer_range(v.p, type, word_bits = 32)
+	is_untyped := definition == "untyped integer"
+	if !is_known && !is_untyped || a == OPAQUE || b == OPAQUE {
+		return make_value(v, type)
 	}
-	one := make_integer(s, 1)
-	x, added := left.term, right.term
-	if x == one && !is_subtraction {
-		x, added = added, x
+	is_sum := operator == .Add || operator == .Sub
+	if is_untyped {
+		LIMIT :: 1 << 100 // `i128` in the solver can't overflow
+		for term in ([]Term{a, b}) {
+			info := s.terms[term]
+			is_sum &&= info.kind == .Constant && -LIMIT < info.value && info.value < LIMIT
+		}
+		if !is_sum {
+			return make_value(v, type)
+		}
+		return {term = make_add(s, a, b) if operator == .Add else make_subtract(s, a, b)}
 	}
-	if is_integer && added == one && x != OPAQUE {
-		has_result := false
-		if info := s.terms[x]; info.kind == .Constant {
-			has_result = low < info.value && info.value < high
-		}
-		for fact in v.facts {
-			has_result ||= has_space(v, fact, x, type, low, high, is_subtraction)
-		}
-		if has_result {
-			return {term = make_add(s, x, make_integer(s, -1 if is_subtraction else 1))}
+
+	known: ^Operation
+	for &operation in v.operations {
+		if operation.operator == operator && operation.left == a && operation.right == b && operation.type == type {
+			known = &operation
 		}
 	}
-	return make_value(v, type)
+	is_exact := false
+	exact: Term
+	if is_sum && definition != "i128" {
+		exact = make_add(s, a, b) if operator == .Add else make_subtract(s, a, b)
+		if known != nil && known.result == exact {
+			return {term = exact}
+		}
+		// Any value of the type is a limit, even when the size of the type depends on the target.
+		is_above := make_not(s, make_less(s, exact, make_integer(s, low)))
+		is_below := make_not(s, make_less(s, make_integer(s, high), exact))
+		limits := slice.clone_to_dynamic([]Term{a, b})
+		for integer in v.integers {
+			if !slice.contains(limits[:], integer.term) && is_same_type(v.p, integer.type, type) {
+				append(&limits, integer.term)
+			}
+		}
+		for limit in limits {
+			is_above = make_or(s, is_above, make_not(s, make_less(s, exact, limit)))
+			is_below = make_or(s, is_below, make_not(s, make_less(s, limit, exact)))
+		}
+		is_traced := is_tracing(v) || v.are_queries_traced
+		is_exact = proves(v, make_and(s, is_above, is_below),
+		                  fmt.aprintf("%s fits in `%s`", describe_number(v, exact), type) if is_traced else "")
+	}
+	switch {
+	case is_exact && known != nil:
+		assume(v, make_equal(s, known.result, exact))
+		known.result = exact
+		return {term = exact}
+	case known != nil:
+		return {term = known.result}
+	}
+	result := Value{term = exact} if is_exact else make_value(v, type)
+	append(&v.operations, Operation{operator, a, b, type, result.term})
+	return result
 }
 
 eval_min_max :: proc(v: ^Verifier, expr: ^ast.Call_Expr, is_min: bool) -> (result: Value, ok: bool) {
@@ -2725,13 +2729,11 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			}
 			type := v.procedure.types[place.expr]
 			value: Value
-			#partial switch s.op.kind {
-			case .Eq:
+			if s.op.kind == .Eq {
 				value = convert(v, values[i], types[i], type)
-			case .Add_Eq, .Sub_Eq:
-				value = add_numbers(v, old, values[i], type, is_subtraction = s.op.kind == .Sub_Eq)
-			case:
-				value = make_value(v, type)
+			} else { // `+=` and others are in the same order as `+`
+				operator := tokenizer.Token_Kind(int(tokenizer.Token_Kind.Add) + int(s.op.kind) - int(tokenizer.Token_Kind.Add_Eq))
+				value = calculate(v, operator, old, values[i], type)
 			}
 			store(v, place, value) or_return
 		}

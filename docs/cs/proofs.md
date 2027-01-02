@@ -229,6 +229,14 @@ Typy musí být stejné jako v Odinu, `int` s `u8` porovnat nejde. Aritmetika v 
 - Čísla v paměti smí volaný změnit, i když ji má jen jako [živý parametr](#živé-parametry). Po volání se o nich proto ví jen to, co
   slibuje `ensures` nebo `borrows`. Když volající potřebuje původní hodnotu, musí kontrakt říkat `s.len == old(s.len)`.
 
+Co ví ověřovač o aritmetice v programu:
+
+- Výsledek `x + y` a `x - y` zná přesně, když je dokázané, že se vejde do svého typu. Stačí k tomu i to, že není větší než jiná hodnota
+  téhož typu, například délka řezu: po `i < len(xs)` se `i + 1` vejde vždy. Jinak by výsledek mohl přetéct a neví se o něm nic. `int`
+  má podle cílové platformy 32 nebo 64 bitů, takže se počítá s 32.
+- O výsledcích `*`, `/`, `%` a dalších operací neví nic.
+- Stejná operace se stejnými operandy dá pokaždé stejný výsledek, i když se neví jaký.
+
 ## Arény
 
 ```
@@ -1429,8 +1437,7 @@ proc make_nodes:
         invariant owns nodes from a and each m in nodes[index(other):i]: owns m from a
 ```
 
-Aby se vědělo, které prvky zbývají, potřebuje ověřovač přesné indexy. Zná je u `i + 1` a `i - 1`, i v `i += 1`, když je jisté, že
-výsledek nepřeteče, například po porovnání `i < len(nodes)`. Výsledky jiné aritmetiky nezná.
+Aby se vědělo, které prvky zbývají, potřebuje ověřovač přesné indexy. Kdy zná výsledek `i + 1`, popisuje část [Čísla](#čísla).
 
 ### Půjčení prvku nebo části
 

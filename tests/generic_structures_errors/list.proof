@@ -1,0 +1,45 @@
+predicate nodes(n: ^Node($T), a: Allocator):
+    n == nil or (owns n from a and n.value in a and nodes(n.next, a))
+
+// It doesn't say that strings are live.
+predicate values(n: ^Node($T), a: Allocator):
+    n == nil or (owns n from a and values(n.next, a))
+
+proc push:
+    requires nodes(first, a)
+    ensures nodes(return, a)
+
+proc destroy:
+    requires nodes(first, a)
+    loop 1:
+        invariant nodes(n, a)
+
+proc use_both:
+    requires nodes(numbers, a) and nodes(names, a) and name in a
+
+proc keep:
+    requires owns n
+    ensures owns n
+
+proc use_keep:
+
+proc first_is:
+    borrows values(n, a)
+
+proc use_first_is:
+    requires values(numbers, a) and values(names, a)
+
+proc lose_value:
+    requires owns n from a and owns n.value from a
+
+proc use_lose_value:
+
+proc release:
+    requires owns n from a
+
+proc use_release:
+
+proc release_twice:
+    requires owns n from a
+
+proc use_release_twice:

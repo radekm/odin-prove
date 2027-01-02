@@ -77,6 +77,7 @@ test_summary :: proc(t: ^testing.T) {
 	               "1 of 4 procedures proved\nnot proved: outer.inner, unsupported, wrong\ntrusted: never_called\n")
 	expect_summary(t, "generic",
 	               "22 of 22 procedures proved\ngeneric and never called, so not verified: never_called, never_called.nested\n")
+	expect_summary(t, "generic_structures", "21 of 21 procedures proved\n")
 	expect_summary(t, "endless_predicates", "0 of 1 procedures proved\nnot proved: look\n") // nothing is verified
 }
 

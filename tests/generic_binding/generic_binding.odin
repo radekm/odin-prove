@@ -8,10 +8,6 @@ Item :: struct {
 	link: ^int,
 }
 
-Box :: struct($T: typeid) {
-	value: T,
-}
-
 owned_number :: proc(x: $T, a: Allocator) {
 }
 
@@ -21,14 +17,6 @@ owned_structure :: proc(x: $T, a: Allocator) {
 use_owned :: proc(a: Allocator) {
 	owned_number(1, a)
 	owned_structure(Item{}, a)
-}
-
-takes_box :: proc(b: ^Box($T)) { // ERROR: generic type `^Box($T=int)` isn't supported yet
-}
-
-use_box :: proc() {
-	b: Box(int)
-	takes_box(&b) // ERROR: call with a generic or variadic parameter isn't supported yet
 }
 
 without_contract :: proc(x: $T) {

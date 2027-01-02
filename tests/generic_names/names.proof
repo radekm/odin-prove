@@ -1,0 +1,21 @@
+proc read_large:
+
+proc read_own:
+
+proc read_both:
+
+proc read_other:
+
+proc read_unique:
+    ensures return via c
+
+proc read_hidden:
+    ensures return via c
+
+proc read_named:
+
+proc swap:
+    requires owns x and owns y
+    ensures owns x and owns y
+
+proc use_swap:

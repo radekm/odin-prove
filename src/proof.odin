@@ -8,6 +8,9 @@ import "core:strings"
 Proofs :: struct {
 	predicates: map[string]^Predicate,
 	procs:      map[string]^Proc_Proof,
+
+	bound:         [dynamic]^Predicate, // generic ones are there separately for each use with different types
+	checked_count: int, // how many of `bound` were checked by `check_predicates`
 }
 
 Predicate :: struct {
@@ -16,6 +19,10 @@ Predicate :: struct {
 	index:  int, // order of declaration in the package
 	params: []Variable, // `Param` paths in `body` refer to them
 	body:   ^Assertion,
+
+	instances: map[string]^Predicate, // by `instance.text`, only for a generic predicate, whose own `body` is never bound
+	instance:  ^Instance, // only `text` is set, nil when the predicate isn't an instance
+	failed:    bool, // the instance is wrong, it was reported
 }
 
 Proc_Proof :: struct {
@@ -206,6 +213,51 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			return
 		}
 		return next(q).text, true
+	}
+	// Types are exported without packages.
+	parse_type :: proc(q: ^Parser, b: ^strings.Builder) -> (ok: bool) {
+		for peek(q) == "^" || peek(q) == "[" {
+			strings.write_string(b, next(q).text)
+			if q.tokens[q.index - 1].text == "^" {
+				continue
+			}
+			if peek(q) == "$" {
+				strings.write_string(b, next(q).text)
+				strings.write_string(b, expect_name(q, "a name") or_return)
+			} else if text := peek(q); is_name(text) || text != "" && '0' <= text[0] && text[0] <= '9' { // also `dynamic`
+				strings.write_string(b, next(q).text)
+			}
+			expect(q, "]") or_return
+			strings.write_string(b, "]")
+		}
+		if peek(q) == "$" {
+			strings.write_string(b, next(q).text)
+			strings.write_string(b, expect_name(q, "a name") or_return)
+			return true
+		}
+		type := expect_name(q, "a type") or_return
+		if peek(q) == "." {
+			next(q)
+			type = expect_name(q, "a type") or_return
+		}
+		strings.write_string(b, type)
+		if peek(q) != "(" {
+			return true
+		}
+		strings.write_string(b, next(q).text)
+		for is_first := true; is_first || peek(q) != ")"; is_first = false {
+			if !is_first {
+				expect(q, ",") or_return
+				strings.write_string(b, ", ")
+			}
+			if text := peek(q); text != "" && '0' <= text[0] && text[0] <= '9' {
+				strings.write_string(b, next(q).text)
+			} else {
+				parse_type(q, b) or_return
+			}
+		}
+		strings.write_string(b, next(q).text)
+		return true
 	}
 	parse_path :: proc(q: ^Parser) -> (path: Path, ok: bool) {
 		pos := q.tokens[q.index].pos
@@ -476,26 +528,9 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 				param: Variable
 				param.name = expect_name(q, "a name of a parameter") or_return
 				expect(q, ":") or_return
-				type_start := q.index
-				for peek(q) == "^" || peek(q) == "[" {
-					if next(q).text == "^" {
-						continue
-					}
-					if text := peek(q); text == "dynamic" || text != "" && '0' <= text[0] && text[0] <= '9' {
-						next(q)
-					}
-					expect(q, "]") or_return
-				}
-				prefix := strings.builder_make()
-				for token in q.tokens[type_start:q.index] {
-					strings.write_string(&prefix, token.text)
-				}
-				type := expect_name(q, "a type") or_return
-				if peek(q) == "." {
-					next(q)
-					type = expect_name(q, "a type") or_return // types are exported without packages
-				}
-				param.type = strings.concatenate({strings.to_string(prefix), type})
+				type := strings.builder_make()
+				parse_type(q, &type) or_return
+				param.type = strings.to_string(type)
 				append(&params, param)
 			}
 			next(q)

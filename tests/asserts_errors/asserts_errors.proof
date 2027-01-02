@@ -1,0 +1,13 @@
+proc always_fails:
+
+proc always_fails_named:
+
+proc never_reached:
+
+proc other_condition:
+
+proc other_branch:
+    requires owns p from context.allocator
+
+proc other_branch_missing:
+    requires owns p from context.allocator

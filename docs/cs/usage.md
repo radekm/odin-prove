@@ -2,8 +2,9 @@
 
 odin-prove ověřuje, že každý přístup programu v Odinu míří do živé paměti a že se nic neuvolní dvakrát ani špatným
 alokátorem. Neuvolněná paměť není chyba. `nil`, vlákna a výsledky procedur se nekontrolují. Meze řezů kontroluje program za
-běhu, proto nejde použít `#no_bounds_check` ani `-no-bounds-check`. `pop` a `pop_front` na prázdném dynamickém poli hlídá
-`assert`, takže program, který je volá, se nesmí přeložit s `-disable-assert`.
+běhu, proto nejde použít `-no-bounds-check`. Kde kontrolu vypne `#no_bounds_check`, [musí být meze
+dokázané](proofs.md#meze-bez-kontroly). Podmínkám `assert` ověřovač věří a `assert` hlídá i `pop` a `pop_front` na prázdném
+dynamickém poli, takže program, který je volá, se nesmí přeložit s `-disable-assert`.
 
 Výsledek platí jen pro běhy, které nesáhnou na paměť přes `nil`. Ověřovač předpokládá, že tam program skončí, ale
 překladač může takový přístup vynechat nebo místo něj použít nesmyslnou hodnotu a pokračovat. Přístup, který vede přes
@@ -257,7 +258,8 @@ proměnných.
   procedurách s jejich parametry, například `^List($T)` a `^$L/List($T)`. Pro stejná jména v různých balíčcích platí totéž co
   pro ostatní typy, viz níže, jen se jména porovnávají i s argumenty, například `Node(int)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy,
-  řetězce a dynamická pole, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku,
+  řetězce a dynamická pole, `copy`, `assert`, `ensure`, `assert_contextless`, `ensure_contextless`,
+  `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku,
   a [procedury pro dynamická pole](proofs.md#dynamická-pole): `append`, `append_nothing`, `inject_at`, `assign_at`, `pop`,
   `pop_safe`, `pop_front`, `pop_front_safe`, `ordered_remove`, `unordered_remove`, `remove_range`, `clear`, `reserve`, `resize`
   a `shrink`. Varianty `non_zero_*` také, ale `non_zero_make` a `non_zero_resize` jen pro prvky bez ukazatelů a `bool`. Několik procedur z `core:slice`, `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
@@ -278,6 +280,7 @@ proměnných.
 - Pole struktur, jejichž typ ověřovač nedokáže zjistit, například `[size_of(T)]u8`: po `new`, deklaraci bez hodnoty nebo
   v literálu, který je neuvádí, se neví, že jsou nulová.
 - Zvětšení dynamického pole v globální proměnné.
+- `#unroll(n, tail=...)`, kde platí [`#no_bounds_check`](odin.md#no_bounds_check).
 - Mapy, `[dynamic; N]T`, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
 - Generické procedury z balíčků, které nejsou součástí Odinu, generická procedura jako hodnota a `size_of` jinde než v podmínce `when`.
 - Ostatní převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.

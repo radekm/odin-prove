@@ -211,6 +211,7 @@ State :: struct {
 	results:    []Value, // of `called`
 	is_ending:  bool, // the caller is getting memory from `ensures`, nothing can happen to it anymore, so loans don't end
 	guard:      Maybe(Term), // a call of `DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD` for this allocator was just executed
+	unchecked:  bool, // `#no_bounds_check` applies to the current statement
 	jump:       Maybe(Flow), // `or_return` or a similar expression leaves the statement, `exec_block` continues from here
 }
 

@@ -1,0 +1,76 @@
+proc unknown_index:
+
+proc without_lower_bound:
+
+proc without_upper_bound:
+
+proc always_outside:
+
+proc signed:
+
+proc too_large:
+
+proc huge:
+
+proc variable:
+
+proc value:
+
+proc make_numbers:
+
+proc text:
+
+proc address:
+
+proc longer:
+
+proc shorter:
+
+proc reversed:
+
+proc iterated:
+
+proc block:
+
+proc assignment:
+
+proc declaration:
+
+proc condition:
+
+proc loop:
+
+proc after_fallthrough:
+    requires kind == 0
+
+proc after_checked_block:
+
+proc nested:
+
+proc nested.inner:
+
+proc chosen:
+
+proc chosen_block:
+
+proc deferred_in_block:
+
+proc deferred_at_end:
+
+proc unchecked_return:
+
+proc unchecked_break:
+
+proc unchecked_or_return:
+
+proc same:
+
+proc promised:
+
+proc check:
+
+proc set_all:
+
+proc use:
+
+proc unrolled:

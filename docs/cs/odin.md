@@ -106,6 +106,25 @@ for x, i in xs { // z 1, 2, 3, 4 zůstane 2, 4
 - Když index volá proceduru, která řez změní, `xs[f(&xs)]` použije starý ukazatel, ale novou délku, takže může číst za koncem.
   `xs[f(&xs):]` použije nový řez.
 
+## `#no_bounds_check`
+
+- Platí pro všechno v proceduře, bloku nebo příkazu, ale ne pro volané a vnořené procedury.
+- Odložený příkaz se kontroluje podle místa, kde se provede, ne kde je zapsaný. V bloku s direktivou se
+  na jeho konci nekontroluje. Nekontroluje se ale ani tady:
+
+```
+set :: proc(xs: []int, i: int) {
+	defer xs[i] = 1 // provede ho `return`
+	#no_bounds_check return
+}
+```
+
+  Totéž platí pro `break`, `continue` a `or_return`. `#no_bounds_check defer xs[i] = 1` se proto kontroluje vždy, pokud není
+  direktiva i kolem něj.
+- `#no_bounds_check when` platí pro příkazy zvolené větve. `defer` ve větvi patří k bloku kolem `when`, takže pro něj
+  neplatí.
+- Vypne i kontrolu `#unroll(n, tail=.None)`, že počet iterací je násobek `n`. Program pak poslední iterace tiše vynechá.
+
 ## `#no_alias`
 
 `#no_alias` u parametru slibuje, že se k jeho paměti během volání nedá dostat jinudy. Překladač z něj dělá `noalias` pro LLVM a žádné

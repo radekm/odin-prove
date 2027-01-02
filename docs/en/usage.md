@@ -2,9 +2,10 @@
 
 odin-prove verifies that every access of an Odin program goes to live memory and that nothing is freed twice or with a
 wrong allocator. Memory which is never freed is not an error. `nil`, threads and results of procedures are not
-checked. Bounds of slices are checked by the program when it runs, so `#no_bounds_check` and `-no-bounds-check` can't be
-used. `pop` and `pop_front` of an empty dynamic array are checked by `assert`, so a program which calls them can't be
-compiled with `-disable-assert`.
+checked. Bounds of slices are checked by the program when it runs, so `-no-bounds-check` can't be used. Where
+`#no_bounds_check` turns the check off, [bounds must be proved](proofs.md#unchecked-bounds). The verifier relies on `assert`, which also
+checks that `pop` and `pop_front` don't get an empty dynamic array. So a program which calls any of them can't be compiled with
+`-disable-assert`.
 
 The result holds only for runs which don't access memory through `nil`. The verifier assumes that the program ends there,
 but the compiler can omit such an access or continue with a garbage value instead. An access which always goes through
@@ -261,7 +262,8 @@ the list with nodes in local variables too.
   generic procedures with their parameters, such as `^List($T)` and `^$L/List($T)`. The same applies to them as to other types
   with the same name in several packages, see below: names are compared with arguments, like `Node(int)`.
 - A called procedure must have a contract, even an empty one. Built in are `new`, `free`, `free_all`, `make` and `delete`
-  for slices, strings and dynamic arrays, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate
+  for slices, strings and dynamic arrays, `copy`, `assert`, `ensure`, `assert_contextless`, `ensure_contextless`,
+  `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, which must be a separate
   statement in a block, and [procedures for dynamic arrays](proofs.md#dynamic-arrays): `append`, `append_nothing`, `inject_at`,
   `assign_at`, `pop`, `pop_safe`, `pop_front`, `pop_front_safe`, `ordered_remove`, `unordered_remove`, `remove_range`, `clear`,
   `reserve`, `resize` and `shrink`. Variants `non_zero_*` too, but `non_zero_make` and `non_zero_resize` only for elements
@@ -285,6 +287,7 @@ the list with nodes in local variables too.
 - Fields whose type the verifier can't find out, for example `[size_of(T)]u8`: they aren't known to be zero after `new`,
   a declaration without a value or in a literal which doesn't mention them.
 - Growing a dynamic array in a global variable.
+- `#unroll(n, tail=...)` where [`#no_bounds_check`](odin.md#no_bounds_check) applies.
 - Maps, `[dynamic; N]T`, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
 - Generic procedures from packages which aren't a part of Odin, a generic procedure as a value, and `size_of` elsewhere than in
   the condition of `when`.

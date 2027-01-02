@@ -1948,6 +1948,17 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int, allocators: M
 					return search_elements(p, visited, known, param, steps, type, allocators)
 				}
 				if _, pointed_kind := resolve_type(p, definition[1:]); pointed_kind == .Struct {
+					for other in known { // `n^ in a` is about all fields
+						is_shared := other.kind == .In && is_wanted(other, allocators)
+						path := other.values[0] if is_shared else {}
+						count := len(steps)
+						if is_shared && len(path.steps) == count + 1 && path.steps[count] == "^" {
+							path.steps = path.steps[:count]
+							if is_path(path, param, steps) {
+								return true
+							}
+						}
+					}
 					return search_fields(p, visited, known, param, steps, definition[1:], allocators)
 				}
 				inner := slice.clone_to_dynamic(steps)
@@ -2956,6 +2967,17 @@ eval_memory :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (chun
 	return chunk, value, true
 }
 
+// For `p in a`, where `p` can also be a structure or a fixed array.
+eval_shared :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (value: Value, allocator: Term, ok: bool) {
+	value = eval_path(v, scope, assertion.values[0]) or_return
+	allocator = (eval_path(v, scope, assertion.values[1]) or_return).term
+	if value.term == OPAQUE && len(value.fields) == 0 || allocator == OPAQUE {
+		stop_unsupported(v, assertion.pos, "`%s`", assertion_text(assertion))
+		return
+	}
+	return value, allocator, true
+}
+
 eval_arena :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (arena: Chunk, ok: bool) {
 	allocator := eval_path(v, scope, assertion.values[0]) or_return
 	if allocator.term == OPAQUE {
@@ -3229,6 +3251,14 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		add_chunk(v, chunk)
 		describe_memory(v, scope, assertion, {v.last_id}) or_return
 	case .In:
+		path := assertion.values[0]
+		type := path.types[len(path.steps)]
+		if _, kind := resolve_type(v.p, type); kind == .Struct || kind == .Array {
+			value, allocator := eval_shared(v, scope, assertion) or_return
+			add_shared(v, value, type, allocator, v.pos)
+			describe_memory(v, scope, assertion) or_return
+			return true
+		}
 		shared, _ := eval_memory(v, scope, assertion) or_return
 		if shared.pointer != make_integer(v.solver, 0) {
 			append(&v.shared, shared)
@@ -3391,9 +3421,9 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 		inner := Scope{params = wanted.args, purpose = scope.purpose, context_allocator = wanted.context_allocator}
 		return consume(v, &inner, wanted.predicate.body)
 	case .In:
-		wanted, value := eval_memory(v, scope, assertion) or_return
+		value, allocator := eval_shared(v, scope, assertion) or_return
 		path := assertion.values[0]
-		check_shared(v, value, path.types[len(path.steps)], wanted.allocator, v.pos, scope.purpose) or_return
+		check_shared(v, value, path.types[len(path.steps)], allocator, v.pos, scope.purpose) or_return
 	case .Live:
 		path := assertion.values[0]
 		value := eval_path(v, scope, path) or_return
@@ -3447,6 +3477,22 @@ predicate_pointers :: proc(v: ^Verifier, predicate: ^Predicate, args: []Value, t
 		}
 		return value
 	}
+	// Elements of fixed arrays aren't known, see `Value`.
+	collect_value :: proc(v: ^Verifier, pointers: ^[dynamic]Term, value: Value, value_type, type: string) {
+		if _, kind := resolve_type(v.p, value_type); kind == .Struct {
+			for field, i in struct_fields(v.p, value_type) {
+				if i < len(value.fields) {
+					collect_value(v, pointers, value.fields[i], field.type, type)
+				}
+			}
+			return
+		}
+		memory := memory_type(v.p, value_type)
+		pointer := data_pointer(value) if memory != "" else OPAQUE
+		if pointer != OPAQUE && (type == "" || is_same_type(v.p, memory, type)) {
+			append(pointers, pointer)
+		}
+	}
 	collect :: proc(
 		v: ^Verifier, pointers: ^[dynamic]Term, assertion: ^Assertion, args: []Value, type: string, depth: int,
 	) {
@@ -3457,11 +3503,7 @@ predicate_pointers :: proc(v: ^Verifier, predicate: ^Predicate, args: []Value, t
 			}
 		case .Owns, .In:
 			path := assertion.values[0]
-			pointer := data_pointer(eval_arg(v, args, path))
-			is_wanted := type == "" || is_same_type(v.p, memory_type(v.p, path.types[len(path.steps)]), type)
-			if pointer != OPAQUE && is_wanted {
-				append(pointers, pointer)
-			}
+			collect_value(v, pointers, eval_arg(v, args, path), path.types[len(path.steps)], type)
 		case .Predicate:
 			if depth == 0 {
 				return // predicates can use each other forever

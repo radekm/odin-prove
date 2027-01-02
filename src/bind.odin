@@ -17,6 +17,7 @@ Variable :: struct {
 	default:     ^ast.Expr, // value of a parameter or a result, usually nil
 	no_alias:    bool, // the parameter has `#no_alias`
 	is_constant: bool, // it's `$T` or `$N`, so its value is known when the program is compiled
+	is_variadic: bool, // `xs: ..int`, its type is `[]int`
 }
 
 Default_Kind :: enum {
@@ -116,6 +117,7 @@ Procedure :: struct {
 Call :: struct {
 	callee: ^Procedure,
 	args:   []^ast.Expr, // in the order of parameters, nil when the default value is used
+	values: []^ast.Expr, // those of `args` which are in the code, in the order of evaluation
 }
 
 // Names which can be used in an assertion.
@@ -1077,6 +1079,9 @@ make_procedure :: proc(
 					no_alias := .No_Alias in field.flags
 					variable := Variable{name = text, entity = entity, default = field.default_value, no_alias = no_alias}
 					variable.is_constant = is_poly
+					if field.type != nil {
+						_, variable.is_variadic = field.type.derived_expr.(^ast.Ellipsis)
+					}
 					append(&list, variable)
 				}
 				if len(field.names) == 0 {
@@ -1089,6 +1094,9 @@ make_procedure :: proc(
 		}
 		for &variable, i in list {
 			variable.type = types[i]
+			if variable.is_variadic && strings.has_prefix(types[i], "..") {
+				variable.type = strings.concatenate({"[]", types[i][2:]})
+			}
 		}
 		return list[:], true
 	}
@@ -2099,13 +2107,18 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			case:
 				can_spread = false
 			}
-			if kind != .Procedure || e.ellipsis.kind == .Ellipsis && !can_spread {
+			if kind != .Procedure {
 				reject(b, e, "call isn't supported yet")
 				return ""
 			}
 			callee := find_callee(p, index, e.pos)
 			if callee == nil {
 				b.procedure.failed = true
+				return ""
+			}
+			is_spread := e.ellipsis.kind == .Ellipsis
+			if is_spread && !can_spread && callee.builtin != .None {
+				reject(b, e, "call isn't supported yet")
 				return ""
 			}
 
@@ -2115,8 +2128,16 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 
 			args := make([]^ast.Expr, len(callee.params))
+			values: [dynamic]^ast.Expr
 			if callee.builtin in ARRAY_BUILTINS {
 				args = e.args
+			}
+			variadic: ^ast.Comp_Lit // `f(1, 2)` is the same as `f({1, 2})`
+			variadic_index := -1
+			for param, i in callee.params {
+				if param.is_variadic && callee.builtin == .None {
+					variadic_index = i
+				}
 			}
 			for arg, i in e.args if !(callee.builtin in ARRAY_BUILTINS) else nil {
 				param_index, value := i, arg
@@ -2130,11 +2151,28 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 						}
 					}
 				}
+				if value == arg && !is_spread && variadic_index >= 0 && i >= variadic_index {
+					if variadic == nil {
+						variadic = ast.new(ast.Comp_Lit, value.pos, value.end)
+						args[variadic_index] = variadic
+						append(&values, variadic)
+					}
+					elems := slice.clone_to_dynamic(variadic.elems)
+					append(&elems, value)
+					variadic.elems, variadic.end = elems[:], value.end
+					continue
+				}
 				if param_index < 0 || param_index >= len(args) || args[param_index] != nil {
 					reject(b, arg, "argument isn't supported yet")
 					return ""
 				}
 				args[param_index] = value
+				append(&values, value)
+			}
+			if variadic == nil && variadic_index >= 0 && args[variadic_index] == nil {
+				variadic = ast.new(ast.Comp_Lit, e.end, e.end)
+				args[variadic_index] = variadic
+				append(&values, variadic)
 			}
 
 			result := callee.results[0].type if len(callee.results) > 0 else "()"
@@ -2148,8 +2186,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 					continue
 				}
 				arg := args[i]
-				if callee.builtin == .None && (strings.contains(param.type, "$") || strings.has_prefix(param.type, "..")) {
-					reject(b, e, "call with a generic or variadic parameter isn't supported yet")
+				if callee.builtin == .None && strings.contains(param.type, "$") {
+					reject(b, e, "call with a generic parameter isn't supported yet")
 					return ""
 				}
 				if arg == nil && param.default != nil {
@@ -2189,7 +2227,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				ok &&= bind_expr(b, arg, param.type) != ""
 			}
-			for arg, i in args {
+			for arg, i in slice.concatenate([][]^ast.Expr{args, variadic.elems if variadic != nil else nil}) {
 				if arg == nil || i < len(callee.params) && callee.params[i].is_constant || len(value_types(b.procedure, arg)) < 2 {
 					continue
 				}
@@ -2202,7 +2240,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				reject(b, arg, "argument with several values isn't supported yet") // they are several arguments
 				return ""
 			}
-			b.procedure.calls[e] = Call{callee, args}
+			b.procedure.calls[e] = Call{callee, args, values[:]}
 			return result if ok else ""
 
 		case ^ast.Ternary_If_Expr:
@@ -2639,11 +2677,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			continue
 		}
 		for field in fields.list {
-			is_variadic := false
-			if field.type != nil {
-				_, is_variadic = field.type.derived_expr.(^ast.Ellipsis)
-			}
-			if is_variadic || field.flags & {.Ellipsis, .Using, .C_Vararg, .By_Ptr, .Subtype} != {} {
+			if field.flags & {.Using, .C_Vararg, .By_Ptr, .Subtype} != {} {
 				reject(b, field, "parameter isn't supported yet")
 			}
 		}

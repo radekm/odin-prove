@@ -163,7 +163,7 @@ anonymous :: proc() {
 	_ = f
 }
 
-variadic :: proc(xs: ..int) { // ERROR: parameter isn't supported yet
+by_pointer :: proc(#by_ptr x: [4]int) { // ERROR: parameter isn't supported yet
 }
 
 lanes :: proc(xs: [4]int) {

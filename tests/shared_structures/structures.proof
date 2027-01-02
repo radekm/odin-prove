@@ -1,0 +1,64 @@
+predicate nodes(n: ^Node($T), a: Allocator):
+    n == nil or (owns n from a and n.value in a and nodes(n.next, a))
+
+predicate boxed(item: ^Item, a: Allocator, b: Allocator):
+    owns item from b and item^ in a
+
+proc push:
+    requires nodes(first, a) and value in a
+    ensures nodes(return, a)
+
+proc destroy:
+    requires nodes(first, a)
+    ensures value in a
+    loop 1:
+        invariant nodes(n, a) and value in a
+
+proc use_items:
+    requires name in a
+    ensures return in a
+
+proc make_item:
+    ensures return in a
+
+proc store_item:
+    requires item in a
+    ensures return in a
+
+proc use_make_item:
+
+proc first_tag:
+    ensures return via tags
+
+proc rename:
+    requires name in a
+    borrows owns item and item^ in a
+
+proc use_rename:
+    ensures return in a
+
+proc count_names:
+
+proc use_count_names:
+    loop 1:
+        invariant owns items from b and each item in items: item in a
+
+proc name_of:
+    ensures return via item
+
+proc use_boxed:
+    requires boxed(item, a, b)
+
+proc move_boxed:
+    requires boxed(item, a, a)
+    ensures return in a
+
+proc move_nodes:
+    requires nodes(first, a)
+    ensures return in a
+
+proc total:
+    loop 1:
+        invariant n via items
+
+proc use_total:

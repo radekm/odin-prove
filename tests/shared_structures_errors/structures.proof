@@ -1,0 +1,44 @@
+predicate boxed(item: ^Item, a: Allocator, b: Allocator):
+    owns item from b and item^ in a
+
+proc store:
+    requires item in a
+    ensures return in a
+
+proc other_field:
+    requires item in a
+
+proc other_element:
+    requires item in a
+
+proc other_allocator:
+    requires item in a
+
+proc after_reset:
+    requires arena(a) and item in a
+
+proc nested_after_reset:
+    requires arena(a) and item in a
+
+proc moved:
+
+proc changed:
+    borrows owns item and item^ in a
+
+proc use_boxed:
+    requires arena(a) and boxed(item, a, b)
+
+proc move_boxed:
+    requires boxed(item, a, b)
+    ensures return in b
+
+proc name_length:
+
+proc map_result:
+    ensures return in context.allocator
+
+proc freed:
+    requires item in a
+
+proc elements:
+    requires owns items from a and arena(b) and each item in items: item in b

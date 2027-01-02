@@ -183,12 +183,12 @@ Výpis nemění výsledek ani dotazy.
 ## Větší příklady
 
 V [`examples/text_match`](../../examples/text_match) je nezměněný balíček `core:text/match` a k němu důkazy. Z jeho 41 procedur
-je jich dokázaných 36 a zbylých 5 je `trusted`:
+je jich dokázaných 38 a zbylé 3 jsou `trusted`:
 
 - `gsub_with` volá ukazatel na proceduru,
-- `matcher_find`, `matcher_match`, `matcher_capture` a `matcher_capture_raw` mají `#no_bounds_check`.
+- `matcher_match` a `matcher_capture` mají `#no_bounds_check` a opravdu mohou vrátit řetězec mimo meze textu.
 
-Poslední skupina ukazuje, proč je potřeba `trusted` kontrakty promýšlet. Nabízí se, že `matcher_capture` vrací část textu,
+Poslední dvě ukazují, proč je potřeba `trusted` kontrakty promýšlet. Nabízí se, že `matcher_capture` vrací část textu,
 tedy `ensures return via matcher`. Neplatí to: vzor `hello()` si zapamatuje pozici za `hello`, a když tam text končí,
 vrátí `matcher_capture` bajt za jeho koncem. Její kontrakt proto o výsledku nic neslibuje a ověřovač nedovolí ho číst.
 

@@ -185,13 +185,13 @@ Tracing changes neither the result nor the queries.
 
 ## Larger examples
 
-[`examples/text_match`](../../examples/text_match) contains an unchanged copy of `core:text/match` with its proofs. 36 of its
-41 procedures are proved and the other 5 are `trusted`:
+[`examples/text_match`](../../examples/text_match) contains an unchanged copy of `core:text/match` with its proofs. 38 of its
+41 procedures are proved and the other 3 are `trusted`:
 
 - `gsub_with` calls a pointer to a procedure,
-- `matcher_find`, `matcher_match`, `matcher_capture` and `matcher_capture_raw` have `#no_bounds_check`.
+- `matcher_match` and `matcher_capture` have `#no_bounds_check` and can really return a string which is out of bounds of the text.
 
-The last group shows why `trusted` contracts need care. It seems that `matcher_capture` returns a part of the text, which
+The last two show why `trusted` contracts need care. It seems that `matcher_capture` returns a part of the text, which
 would be `ensures return via matcher`. That doesn't hold: the pattern `hello()` captures the position after `hello`, and
 when the text ends there, `matcher_capture` returns the byte after its end. Its contract therefore promises nothing about the
 result and the verifier doesn't allow reading it.

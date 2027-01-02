@@ -749,6 +749,54 @@ complete_types :: proc(p: ^Program) {
 		}
 	}
 
+	// Generic structures which only types of library procedures mention, like `Permutation_Iterator(T)` in `core:slice`.
+	Instance_Finder :: struct {
+		p:         ^Program,
+		file:      ^ast.File,
+		args:      map[string]string,
+		ambiguous: [dynamic]string,
+	}
+	instance_finder := Instance_Finder{p = p}
+	for index, instance in p.instances {
+		entity := &p.semantics.entities[index]
+		file := load_file(p, p.semantics.files[entity.file]) if entity.file >= len(p.semantics.exported) else nil
+		declaration := find_declaration(file, entity.offset) if file != nil else {}
+		if declaration.value == nil {
+			continue
+		}
+		instance_finder.file, instance_finder.args = file, nil
+		for name, value in instance.values {
+			instance_finder.args[name] = value.constant if value.constant != "" else value.type
+		}
+		visitor := ast.Visitor {
+			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+				if node == nil {
+					return nil
+				}
+				if call, is_call := node.derived.(^ast.Call_Expr); is_call {
+					f := (^Instance_Finder)(v.data)
+					name := instance_from_ast(f.p, f.file, call, f.args, 16)
+					if is_qualified(name) { // variables have the type without the package
+						exported: [dynamic]byte
+						for c in transmute([]byte)name {
+							if c != '.' {
+								append(&exported, c)
+								continue
+							}
+							for len(exported) > 0 && is_name_byte(exported[len(exported) - 1]) {
+								pop(&exported)
+							}
+						}
+						append(&f.ambiguous, string(exported[:]))
+					}
+				}
+				return v
+			},
+			data = &instance_finder,
+		}
+		ast.walk(&visitor, declaration.value.derived_expr.(^ast.Proc_Lit).type)
+	}
+
 	for name, index in p.type_entities {
 		if strings.has_suffix(p.types[name], "fields...}") {
 			entity := &p.semantics.entities[index]
@@ -793,6 +841,9 @@ complete_types :: proc(p: ^Program) {
 			}
 		}
 		p.types[type.instance if type.instance != "" else p.type_names[type.value]] = definition
+	}
+	for name in instance_finder.ambiguous {
+		p.types[name] = ""
 	}
 }
 

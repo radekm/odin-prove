@@ -1,0 +1,106 @@
+trusted proc all_of:
+
+trusted proc any_of:
+
+trusted proc binary_search:
+
+trusted proc clone:
+    ensures owns return from allocator and each x in return: x via a
+
+trusted proc clone_to_dynamic:
+    ensures owns return from allocator and each x in return: x via a
+
+trusted proc concatenate:
+    ensures owns res from allocator and each x in res: x via a
+
+trusted proc contains:
+
+trusted proc count:
+
+trusted proc equal:
+
+trusted proc fill:
+    borrows owns array and each x in array: live x
+
+trusted proc first:
+    ensures return via array
+
+trusted proc first_ptr:
+    ensures return via array
+
+trusted proc get:
+    ensures value via array
+
+trusted proc get_ptr:
+    ensures value via array
+
+trusted proc has_prefix:
+
+trusted proc has_suffix:
+
+trusted proc is_empty:
+
+trusted proc is_sorted:
+
+trusted proc last:
+    ensures return via array
+
+trusted proc last_ptr:
+    ensures return via array
+
+trusted proc length:
+
+trusted proc linear_search:
+
+trusted proc linear_search_reverse:
+
+trusted proc max:
+    ensures res via s
+
+trusted proc max_index:
+
+trusted proc min:
+    ensures res via s
+
+trusted proc min_index:
+
+trusted proc min_max:
+    ensures min via s and max via s
+
+trusted proc none_of:
+
+trusted proc prefix_length:
+
+trusted proc repeat:
+    ensures owns b from allocator and each x in b: x via s
+
+trusted proc reverse:
+    borrows owns array and each x in array: live x
+
+trusted proc reverse_sort:
+    borrows owns data and each x in data: live x
+
+trusted proc rotate_left:
+    borrows owns array and each x in array: live x
+
+trusted proc rotate_right:
+    borrows owns array and each x in array: live x
+
+trusted proc simple_equal:
+
+trusted proc sort:
+    borrows owns data and each x in data: live x
+
+trusted proc split_at:
+    ensures a via array and b via array
+
+trusted proc split_first:
+    ensures first via array and rest via array
+
+trusted proc split_last:
+    ensures rest via array and last via array
+
+trusted proc suffix_length:
+
+trusted proc swap:
+    borrows owns array and each x in array: live x

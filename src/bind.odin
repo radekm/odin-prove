@@ -5,7 +5,6 @@ import "core:odin/ast"
 import "core:odin/tokenizer"
 import tool_format "core:odin/tool-format"
 import "core:os"
-import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
@@ -1203,11 +1202,7 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 	callee, found := p.callees[entity_index]
 	entity := &p.semantics.entities[entity_index]
 	path := p.semantics.files[entity.file] if entity.file >= 0 else ""
-	library := "" // directory of the package relative to `odin_root`, empty for other packages
-	if directory := filepath.dir(path); strings.has_prefix(directory, p.odin_root) {
-		library, _ = strings.replace_all(directory[len(p.odin_root):], "\\", "/")
-		library = library[1:] if strings.has_prefix(library, "/") else ""
-	}
+	library := library_directory(p, path)
 	if !found {
 		for attribute in entity.attributes {
 			is_guard := entity.pkg == "runtime" && entity.name == "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD"
@@ -1261,12 +1256,25 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 			}
 			callee.proof = proofs.procs[entity.name]
 			if callee.proof != nil {
-				if !bind_contracts(p, callee, proofs) {
+				if callee.instance = p.instances[entity_index]; callee.instance != nil { // types are different in each of them
+					callee.proof = clone_proof(callee.proof)
+				}
+				caller := p.instance
+				p.instance = callee.instance
+				ok := bind_contracts(p, callee, proofs)
+				p.instance = caller
+				if !ok {
 					p.callees[entity_index] = nil // errors are reported only once
 					return nil
 				}
 				callee.name = strings.concatenate({entity.pkg, ".", entity.name})
-				report(p, .Unproved, pos, "the contract of `%s` is trusted", callee.name)
+				is_known := false
+				for _, other in p.callees {
+					is_known ||= other != nil && other.instance != nil && other.name == callee.name
+				}
+				if !is_known {
+					report(p, .Unproved, pos, "the contract of `%s` is trusted", callee.name)
+				}
 			}
 		}
 		p.callees[entity_index] = callee

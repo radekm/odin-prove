@@ -1,0 +1,2 @@
+trusted proc make_permutation_iterator:
+    ensures error == nil ==> owns iter.counters from allocator // ERROR: with T = string: cannot use `counters` on type `Permutation_Iterator(string)`

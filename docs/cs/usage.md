@@ -306,6 +306,10 @@ potřebuje i `count >= 0`, pro záporné číslo by zvětšila délku za konec p
   vlastněný.
 - Invariant, který vlastní seznam a zároveň má ukazatel do něj, například `list(first, a) and n via first`. Cyklus
   proto nemůže seznam procházet a zároveň do něj ukládat ukazatele nebo z něj uzly vyjímat.
+- Volání procedur s atributy `deferred_*`, kromě `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`.
+- Volání procedur s `@(disabled=...)`, pokud je hodnota `true`: [překladač je vynechá](odin.md#disabled), takže by kontrakt
+  neplatil. Odmítnou se i tehdy, když ověřovač hodnotu nezná. Rozumí jen konstantám a `!`, `&&` a `||`, takže místo `@(disabled=ODIN_OS != .Linux)` je potřeba deklarovat
+  `IS_OTHER :: ODIN_OS != .Linux` a napsat `@(disabled=IS_OTHER)`. Tělo procedury se ověřuje vždy, kromě vypnutých generických.
 - Volání `f(g())`, kde `g` vrací několik hodnot a každá je jeden argument. Hodnoty se musí nejdřív uložit do proměnných.
 - Vypůjčení z literálu řezu, například `find_name({"a", "b"})` s `ensures live return`.
 - Předání vlastněného řezu nebo pole, o jehož [prvcích](proofs.md#ukazatele-v-prvcích) se nic neví a mohou obsahovat ukazatele, jako

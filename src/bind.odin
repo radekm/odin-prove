@@ -1304,21 +1304,88 @@ called_entity :: proc(p: ^Program, file: ^ast.File, call: ^ast.Call_Expr) -> (en
 	return find_entity(p, file, ident.pos.offset) if ident != nil else -1, ident.name if ident != nil else ""
 }
 
+// Evaluates a constant expression with type `bool`. Names can be shadowed, even `false`, so only their entities are trusted.
+evaluate_flag :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr) -> (value, is_known: bool) {
+	#partial switch e in expr.derived_expr {
+	case ^ast.Paren_Expr:
+		return evaluate_flag(p, file, e.expr)
+	case ^ast.Unary_Expr:
+		value = evaluate_flag(p, file, e.expr) or_return
+		return !value, e.op.kind == .Not
+	case ^ast.Binary_Expr:
+		left := evaluate_flag(p, file, e.left) or_return
+		right := evaluate_flag(p, file, e.right) or_return
+		#partial switch e.op.kind {
+		case .Cmp_And:
+			return left && right, true
+		case .Cmp_Or:
+			return left || right, true
+		}
+	case ^ast.Selector_Expr:
+		if e.field != nil {
+			return evaluate_flag(p, file, e.field)
+		}
+	case ^ast.Ident:
+		if index := find_entity(p, file, e.pos.offset); index >= 0 {
+			entity := &p.semantics.entities[index]
+			is_known = entity.kind == .Constant && (entity.value == "true" || entity.value == "false")
+			return entity.value == "true", is_known
+		}
+		// Libraries distributed with Odin aren't exported, but they don't shadow these names.
+		if p.exported[file.fullpath] == nil && library_directory(p, file.fullpath) != "" {
+			switch e.name {
+			case "ODIN_DISABLE_ASSERT":
+				return slice.contains(p.flags, "-disable-assert"), true
+			case "ODIN_NO_BOUNDS_CHECK": // `check` refuses the flag
+				return false, true
+			}
+		}
+	}
+	return false, false
+}
+
 // Returns the procedure called through an identifier, nil when it can't be called. Reports why.
 find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Procedure {
 	callee, found := p.callees[entity_index]
 	entity := &p.semantics.entities[entity_index]
 	path := p.semantics.files[entity.file] if entity.file >= 0 else ""
 	library := library_directory(p, path)
-	if !found {
-		for attribute in entity.attributes {
-			is_guard := entity.pkg == "runtime" && entity.name == "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD"
-			if strings.has_prefix(attribute.name, "deferred_") && !is_guard {
-				report(p, .Error, pos, "calling `%s` with attribute `%s` isn't supported yet", entity.name, attribute.name)
-				return nil
+	name := entity.name if library == "" else strings.concatenate({entity.pkg, ".", entity.name})
+	if callee != nil {
+		name = callee.name
+	}
+	for attribute in entity.attributes {
+		is_guard := entity.pkg == "runtime" && entity.name == "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD"
+		if strings.has_prefix(attribute.name, "deferred_") && !is_guard {
+			report(p, .Error, pos, "calling `%s` with attribute `%s` isn't supported yet", name, attribute.name)
+			return nil
+		}
+		if attribute.name != "disabled" {
+			continue
+		}
+		is_disabled, is_known: bool
+		file := load_file(p, path) if path != "" else nil
+		if declaration := find_declaration(file, entity.offset) if file != nil else {}; declaration.value != nil {
+			for group in declaration.decl.attributes {
+				for elem in group.elems {
+					value := elem.derived_expr.(^ast.Field_Value) or_continue
+					if ident, is_ident := value.field.derived_expr.(^ast.Ident); is_ident && ident.name == "disabled" {
+						is_disabled, is_known = evaluate_flag(p, file, value.value)
+					}
+				}
 			}
 		}
-
+		if !is_known {
+			report(p, .Error, pos, "the value of `@(disabled=%s)` of `%s` isn't known, a constant must be used instead",
+			       attribute.value, name)
+			return nil
+		}
+		if is_disabled {
+			report(p, .Error, pos, "calling `%s` isn't supported yet, `@(disabled=%s)` removes the call", name, attribute.value)
+			return nil
+		}
+	}
+	if !found {
 		file := load_file(p, path) if path != "" else nil
 		if declaration := find_declaration(file, entity.offset) if file != nil else {}; declaration.value != nil {
 			if lit, is_lit := declaration.value.derived_expr.(^ast.Proc_Lit); is_lit {
@@ -1329,9 +1396,9 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 			report(p, .Error, pos, "the declaration of `%s` isn't supported yet", entity.name)
 			return nil
 		}
-		is_disabled := strings.has_prefix(entity.name, "assert") && callee.builtin == .Assert || callee.builtin == .Pop
-		if is_disabled && slice.contains(p.flags, "-disable-assert") {
-			report(p, .Error, pos, "`%s` can't be used with `-disable-assert`, because the program wouldn't check its condition", entity.name)
+		if callee.builtin == .Pop && slice.contains(p.flags, "-disable-assert") {
+			report(p, .Error, pos, "`%s` can't be used with `-disable-assert`, because the program wouldn't check that the array isn't empty",
+			       entity.name)
 			return nil
 		}
 

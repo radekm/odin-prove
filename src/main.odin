@@ -306,11 +306,15 @@ check :: proc(
 		fmt.eprintfln("%s is too old, dev-2026-12a is needed", version)
 		return nil, false
 	}
-	if slice.contains(flags, "-internal-by-reference") {
+	normalized := slice.clone(flags)
+	for &flag in normalized { // the compiler accepts `--flag` too
+		flag = flag[1:] if strings.has_prefix(flag, "--") else flag
+	}
+	if slice.contains(normalized, "-internal-by-reference") {
 		fmt.eprintln("-internal-by-reference isn't supported, parameters must be passed by value")
 		return nil, false
 	}
-	if slice.contains(flags, "-no-bounds-check") {
+	if slice.contains(normalized, "-no-bounds-check") {
 		fmt.eprintln("-no-bounds-check isn't supported, the program must end when an index is out of bounds")
 		return nil, false
 	}
@@ -325,7 +329,7 @@ check :: proc(
 		return nil, false
 	}
 
-	p.directory, p.flags = directory, flags
+	p.directory, p.flags = directory, normalized
 	p.semantics = export_semantics(p) or_return
 	if len(p.semantics.exported) == 0 {
 		fmt.eprintfln("Semantics of %s weren't exported", target)
@@ -493,7 +497,7 @@ check :: proc(
 					entity := find_entity(c.p, c.file, ident.pos.offset, is_definition = true)
 					origin := origin_of(c.p, c.file.fullpath, ident.pos.offset)
 					instance := c.p.instances[entity]
-					name := ident.name if instance == nil else instance.declaration.name.name
+					name := c.p.semantics.entities[entity].name if entity >= 0 else ident.name // without the number of the instance
 					if c.outer != "" {
 						name = strings.concatenate({c.outer, ".", name})
 					}

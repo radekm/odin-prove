@@ -130,6 +130,16 @@ set :: proc(xs: []int, i: int) {
 - It also turns off the check of `#unroll(n, tail=.None)` that the number of iterations is a multiple of `n`. The program then
   silently skips the last iterations.
 
+## `@(disabled=...)`
+
+- The compiler removes calls of a procedure with `@(disabled=true)` including their arguments: `log(f())` doesn't call `f`. It
+  applies in `defer` too.
+- Calls through a variable aren't removed. After `p := log`, `p(f())` calls both `f` and the body of `log`.
+- A procedure group skips disabled procedures. So for `show :: proc{show_int, show_any}` with `show_int` disabled, `show(1)` calls
+  generic `show_any`. When no other procedure matches, the program can't be compiled.
+- The compiler checks the body of a disabled procedure, but only the header of a generic one.
+- `false` and `ODIN_DISABLE_ASSERT` aren't keywords, a package can declare its own constant `false :: true`.
+
 ## `#no_alias`
 
 `#no_alias` on a parameter promises that nothing else leads to its memory during the call. The compiler turns it into `noalias` for

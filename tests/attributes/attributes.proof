@@ -1,0 +1,29 @@
+proc store:
+    borrows owns p
+    ensures p^ == q
+
+proc store_any:
+    borrows owns p
+    ensures p^ == q
+
+proc store_first:
+    borrows owns p
+    ensures p^ == q
+
+proc check:
+    ensures is_valid
+
+proc use:
+    borrows owns q
+
+proc use_any:
+    borrows owns q
+
+proc use_first:
+    borrows owns q
+
+proc use_check:
+    requires owns p from context.allocator
+
+proc use_library:
+    requires owns p from context.allocator

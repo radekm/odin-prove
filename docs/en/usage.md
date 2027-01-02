@@ -313,6 +313,11 @@ needs also `count >= 0`, for a negative number it would make the length larger t
 - Freeing a node found by another procedure, removing it from its list or storing pointers to it, when the list is owned.
 - Invariants which own a list and have a pointer to it at the same time, such as `list(first, a) and n via first`.
   A loop therefore can't go through a list and store pointers to it or remove its nodes.
+- Calls of procedures with attributes `deferred_*`, except for `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`.
+- Calls of procedures with `@(disabled=...)` when the value is `true`: [the compiler removes them](odin.md#disabled), so the
+  contract wouldn't hold. They are also refused when the verifier doesn't know the value. It understands only constants and `!`, `&&` and `||`, so instead of
+  `@(disabled=ODIN_OS != .Linux)` declare `IS_OTHER :: ODIN_OS != .Linux` and write `@(disabled=IS_OTHER)`. The body of the
+  procedure is always verified, except for disabled generic ones.
 - Calls `f(g())` where `g` returns several values and each of them is one argument. The values must be stored to variables
   first.
 - Borrowing from a slice literal, such as `find_name({"a", "b"})` with `ensures live return`.

@@ -671,7 +671,7 @@ instantiate :: proc(p: ^Program) {
 		lit := instance.declaration.lit
 		if entity.kind == .Procedure && origin.offset == instance.declaration.name.pos.offset {
 			entity.name = instance.declaration.name.name
-			if instance.is_complete {
+			if instance.is_complete && len(instance.values) > 0 { // the compiler doesn't check bodies of disabled ones
 				p.instances[index] = instance
 			}
 			continue

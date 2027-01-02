@@ -10,10 +10,10 @@ import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
 # `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past`,
-# `nil`, `owned`, `tree`, `fixed`, `lent`, `alias`, `generic`, `inst`, `lib` and `comp`
+# `nil`, `owned`, `tree`, `fixed`, `lent`, `alias`, `generic`, `inst`, `lib`, `comp` and `boun`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
 # `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
-# `returned`, `previous`, `slices`, `owned`, `nested`, `lent`, `aliases`, `generics`, `structures`, `library` and `numbers`
+# `returned`, `previous`, `slices`, `owned`, `nested`, `lent`, `aliases`, `generics`, `structures`, `library`, `numbers` and `bounds`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -477,6 +477,19 @@ M={
 'complibrary':('bind', 'path.root == .Unbound && !names.is_library {', 'path.root == .Unbound {'),
 'compdistinct':('bind', ' && types[i] != other {', ' && !is_same_type(p, types[i], other) {'),
 'compfits':('bind','if is_known && !(low','if false && is_known && !(low'),
+'bounskip':('verify', 'v.unchecked && !is_call {', 'false && !is_call {'),
+'bouncall':('verify', 'v.unchecked && !is_call {', 'v.unchecked || is_call && false {'),
+'bounproc':('bind', '\t\tlit.body.state_flags += {.No_Bounds_Check}\n', '\t\t_ = lit\n'),
+'bounjump':('verify', '\tif flow.kind == .Next { // otherwise deferred', '\tif true { // otherwise deferred'),
+'bounpost':('verify', '\t\t\tv.unchecked = is_unchecked\n\t\t\texec_stmt(v, post)', '\t\t\texec_stmt(v, post)'),
+'bounwhen':('bind', '\t\t\t\t\t\tstmt.state_flags += flags\n', '\t\t\t\t\t\t_ = flags\n'),
+'bounown':('bind', '\t\t\t\t\tif stmt.state_flags & {.Bounds_Check, .No_Bounds_Check} == {} {', '\t\t\t\t\tif true {'),
+'bounfall':('verify', 'flow, v.unchecked = {}, is_unchecked\n', 'flow = {}\n'),
+'bounlow':('verify', 'word_bits = 64); is_known && low == 0 {', 'word_bits = 64); is_known {'),
+'bounhigh':('verify', 'make_integer(v.solver, high), value.term', 'make_integer(v.solver, high - 1), value.term'),
+'bounroll':('verify', 'if is_unchecked && len(s.unroll_args) > 1 {', 'if false && is_unchecked {'),
+'bounassert':('verify', '		check_bounds(v, expr, args[0].term) or_return\n', '		_ = expr\n'),
+'bouncontract':('contracts/base/runtime.proof', '0 <= index and index < count', '0 <= index and index <= count'),
 }
 only_tests='-tests' in sys.argv
 for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
@@ -491,7 +504,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+('library' if name[:3]=='lib' else {'comp':'numbers','loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases','gene':'generics','inst':'structures'}.get(name[:4],'tiny'))).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+('library' if name[:3]=='lib' else {'comp':'numbers','boun':'bounds','loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases','gene':'generics','inst':'structures'}.get(name[:4],'tiny'))).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

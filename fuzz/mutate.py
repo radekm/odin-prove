@@ -112,7 +112,7 @@ M={
 'sliceread':('heap','			return index >= 0\n		case .Unknown:','			return true\n		case .Unknown:'),
 'slicemake':('verify','		if decide(v, is_null(v, pointer)) {\n			results[0] = make_value(','		if proves(v, is_null(v, pointer)) {\n			results[0] = make_value('),
 'slicenilsize':('heap',' && has_size(v.p, memory) {',' {'),
-'slicetruncated':('verify',' && definition != "i128" && definition != "u128"\n','\n	_ = definition\n'),
+'slicetruncated':('verify','value.term == OPAQUE || definition == "i128" || definition == "u128" {','value.term == OPAQUE {\n		_ = definition'),
 'sliceoutside':('verify','	add_checkpoint(v, expr, can_pass)\n	assume','	add_checkpoint(v, expr, true)\n	assume'),
 'slicecompare':('verify','	if kind != .String || proves_no_memory(v, left)','	if true || kind != .String || proves_no_memory(v, left)'),
 'sliceswitch':('verify','				check_compared_strings(v, tag, value, s.cond, expr) or_return\n',''),

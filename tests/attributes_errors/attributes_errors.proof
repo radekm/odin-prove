@@ -1,0 +1,7 @@
+proc release:
+    requires owns p from context.allocator
+
+proc guard:
+
+proc deferred:
+    borrows owns p from context.allocator

@@ -1310,15 +1310,15 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 	entity := &p.semantics.entities[entity_index]
 	path := p.semantics.files[entity.file] if entity.file >= 0 else ""
 	library := library_directory(p, path)
-	if !found {
-		for attribute in entity.attributes {
-			is_guard := entity.pkg == "runtime" && entity.name == "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD"
-			if strings.has_prefix(attribute.name, "deferred_") && !is_guard {
-				report(p, .Error, pos, "calling `%s` with attribute `%s` isn't supported yet", entity.name, attribute.name)
-				return nil
-			}
+	for attribute in entity.attributes {
+		name := callee.name if callee != nil else entity.name
+		is_guard := entity.pkg == "runtime" && entity.name == "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD"
+		if strings.has_prefix(attribute.name, "deferred_") && !is_guard {
+			report(p, .Error, pos, "calling `%s` with attribute `%s` isn't supported yet", name, attribute.name)
+			return nil
 		}
-
+	}
+	if !found {
 		file := load_file(p, path) if path != "" else nil
 		if declaration := find_declaration(file, entity.offset) if file != nil else {}; declaration.value != nil {
 			if lit, is_lit := declaration.value.derived_expr.(^ast.Proc_Lit); is_lit {

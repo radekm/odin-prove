@@ -54,17 +54,19 @@ Modes:
            `when` does something else for each of them
   structures  `tiny` or `borrowed` depending on the seed, but `Node` and predicates are generic, nodes contain a number, a string or
            a structure
+  library  generic procedures of `core:slice` with the delivered contracts and variadic procedures, copies, parts and elements
+           are used after the original slice, its strings or the arena are lost
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent','aliases','generics','structures'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent','aliases','generics','structures','library'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
 seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else ['tiny','borrowed'][opt.seed%2] if opt.mode in ('generics','structures') else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
-NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15),'lent':(25,16,15),'aliases':(25,16,12)}[mode] # procedures in a round
+NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15),'lent':(25,16,15),'aliases':(25,16,12),'library':(25,12,15)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
 HEAD='''package fz
@@ -84,6 +86,21 @@ make_one :: proc(a: Allocator) -> []string {
 	return xs
 }
 '''.replace('%s','import "core:sys/posix"\n' if mode=='aliases' else '')
+if mode=='library': HEAD=HEAD.replace('import "core:strings"\n','import "core:strings"\nimport "core:slice"\n')+'''touched: int
+read_all :: proc(xs: ..string) { for x in xs { if len(x) > 0 { touched += int(x[0]) } } }
+pick :: proc(first: string, others: ..string) -> string { res := first; for other in others { if len(other) > len(res) { res = other } }; return res }
+add_all :: proc(to: ^[dynamic]$T, values: ..T) { for value in values { append(to, value) } }
+'''
+LIBRARY='''proc read_all:
+proc pick:
+    ensures live return
+    loop 1:
+        invariant live res
+proc add_all:
+    borrows owns to and owns to^ and each x in to^: live x
+    loop 1:
+        invariant owns to and owns to^ and each x in to^: live x
+'''
 if mode in ('variables','fields'): HEAD+='g0, g1: Node\ngp: ^Node\n'
 if opt.mode=='structures': HEAD='Word :: struct { k: int, s: string, t: [2]string }\n'.join(re.split('(?<=Allocator\n)',re.sub(r'(next|other|n): \^Node',r'\1: ^Node(V)',HEAD).replace(':: struct {',':: struct($V: typeid) {').replace('value: int }\nPair','value: int, item: V }\nPair'),maxsplit=1))
 if mode=='fields': HEAD+='Big :: struct { n0: Node, value: int, n1: Node, link: ^Node }\ngb: Big\n'
@@ -2940,6 +2957,64 @@ def proof(p):
     for i,inv in enumerate(p.loops):
         if inv: s+=f'    loop {i+1}:\n'+''.join(f'        invariant {spell(p,x,True)}\n' for x in inv)
     return s
+def gen_library(i):
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.loops=[]; p.lines=[]; p.ret=None; p.n=0; vs=[]; ss=[]; ps=[]; ds=[]
+    def L(x,ind=1): p.lines.append(chr(9)*ind+x)
+    def new(k): p.n+=1; return f'{k}{p.n}'
+    makers=[q for q in procs if q.kind=='M']; cutters=[q for q in procs if q.kind=='C']; p.kind=ch('M','C','D','D','D','D')
+    def text(): return ch('"lit"','"zz"',*ss,*ss,*ss,*[f'{v}[0]' for v in vs],*[f'slice.first({v})' for v in vs])
+    def source():
+        v=new('v')
+        if makers and R.random()<.4: q=R.choice(makers); p.calls.add(q.i); L(f'{v} := f{q.i}(k, a, b)'); L(f'if len({v}) < 2 {{ return }}' if not p.ret else f'if len({v}) < 2 {{ return nil }}')
+        else:
+            L(f'{v} := make([]string, 3, a)'); L(f'if len({v}) != 3 {{ return{" nil" if p.ret else ""} }}'); own=R.random()<.6
+            if own: t=new('s'); L(f'{t} := strings.clone("own", {ch("b","b","a")})'); ss.append(t); L(f'{v}[{ch(0,1)}] = {t}')
+            if R.random()<.5: L(f'{v}[2] = {text()}')
+        vs.append(v)
+    def derive():
+        v=R.choice(vs); al=ch('a','a','b'); c=R.random()
+        if c<.35:
+            w=new('v'); L(f'{w}, _ := '+ch(f'slice.clone({v}, {al})',f'slice.clone({v}, {al})',f'slice.concatenate([][]string{{{v}, {R.choice(vs)}}}, {al})',f'slice.repeat({v}, 2, {al})')); vs.append(w)
+        elif c<.6:
+            t=new('s'); o=new('o'); e=ch(f'{t} := slice.first({v})',f'{t} := slice.last({v})',f'{t}, {o} := slice.get({v}, k)',f'{t}, {o} := slice.min({v})',f'{t}, {o} := slice.max({v})',f'{t}, {o} := slice.split_first({v})',f'{t} := pick({text()}, ..{v})',f'{t} := {v}[0]'); L(e+(f'; _ = {o}' if o in e else '')); ss.append(t)
+        elif c<.8:
+            w=new('v'); o=new('o'); e=ch(f'{w}, {o} := slice.split_at({v}, 1)',f'{o}, {w} := slice.split_first({v})',f'{w}, {o} := slice.split_last({v})',f'{w} := {v}[1:]'); L(e+(f'; _ = {o}' if o in e else '')); vs.append(w)
+        elif c<.92: q=new('q'); L(f'{q} := slice.{ch("first_ptr","last_ptr")}({v})'); ps.append(q)
+        else: d=new('d'); L(f'{d}, _ := slice.clone_to_dynamic({v}, {al})'); ds.append(d)
+    def change():
+        v=R.choice(vs)
+        if ds and R.random()<.4: d=R.choice(ds); L(f'add_all(&{d}, {ch(text(),text()+", "+text(),".."+v)})')
+        elif ps and R.random()<.2: L(f'if {(q:=R.choice(ps))} != nil {{ {q}^ = {text()} }}')
+        else: L(ch(f'slice.sort({v})',f'slice.reverse_sort({v})',f'slice.reverse({v})',f'slice.swap({v}, 0, 1)',f'slice.fill({v}, {text()})',f'slice.fill({v}, {text()})',f'slice.rotate_left({v}, k)',f'{v}[1] = {text()}'))
+    def lose():
+        c=R.random()
+        if p.kind!='C' and p.arena and c<.25: L(f'free_all({R.choice(list(p.arena))})')
+        elif c<.7: L(f'delete({R.choice(vs)}, {ch("a","a","b")})')
+        elif ds and c<.8: L(f'delete({R.choice(ds)})')
+        else: L(f'delete({R.choice(ss) if ss else R.choice(vs)+"[0]"}, {ch("b","b","a")})')
+    def use():
+        c=R.random(); v=R.choice(vs)
+        if ps and c<.2: L(f'if {(q:=R.choice(ps))} != nil {{ read_all({q}^) }}')
+        elif ds and c<.35: L(f'read_all(..{R.choice(ds)}[:])')
+        elif ss and c<.7: t=R.choice(ss); L(ch(f'read_all({t})',f'read_all("l", {t}, {text()})',f'if slice.contains({v}, {t}) {{ touched += 1 }}'))
+        else: L(ch(f'read_all(..{v})',f'read_all(..{v})',f'if slice.is_sorted({v}) {{ touched += 1 }}',f'if slice.equal({v}, {R.choice(vs)}) {{ touched += 1 }}',f'read_all({v}[0], {text()})'))
+    if p.kind=='M':
+        p.ret='X'; source(); [derive() for _ in range(ch(0,1,1,2))]; [change() for _ in range(ch(0,0,1))]; R.random()<.4 and lose(); L(f'return {vs[-1]}')
+        al=ch('a','a','a','b'); p.ens.append(ch(f'owns return from {al}',f'owns return from {al} and each x in return: x in {ch("b","b","a")}',f'return in {al}'))
+    elif p.kind=='C':
+        p.ret=ch('S','X'); p.params=[('p0','X'),('p1','S')]; vs.append('p0'); ss.append('p1')
+        for _ in range(R.randint(1,3)): ch(derive,derive,use,change)()
+        L(f'return {R.choice(ss) if p.ret=="S" else R.choice(vs)}'); p.ens.append(ch('live return from p0','live return from p0','live return','live return from p1'))
+    else:
+        if R.random()<.5: p.arena={ch('a','b'):'borrows'}
+        source()
+        for _ in range(R.randint(2,7)):
+            if cutters and R.random()<.25: q=R.choice(cutters); p.calls.add(q.i); t=new('s' if q.ret=='S' else 'v'); L(f'{t} := f{q.i}({R.choice(vs)}, {text()}, k, a, b)'); (ss if q.ret=='S' else vs).append(t)
+            else: ch(derive,derive,change,lose,use)()
+        R.random()<.6 and lose(); use(); use()
+    for x in vs+ss+ps+ds:
+        if x not in ('p0','p1') and not re.search(rf'\b{x}\b(?!,? :?=)',re.sub(rf'^.*:=','', '\n'.join(p.lines),flags=re.M)): p.lines.insert(len(p.lines)-bool(p.ret),f'\t_ = {x}')
+    return p
 nxt=0; total=0; msgs={}
 for rnd in range(ROUNDS):
     old=list(procs); new=[] # in the modes `nested` and `lent` bodies of `old` aren't verified again, it would be slow
@@ -2947,13 +3022,13 @@ for rnd in range(ROUNDS):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_word=opt.mode=='structures' and R.random()<.4
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_words(nxt) if is_word else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); opt.mode=='generics' and (p.params or p.ret) and R.random()<.7 and make_generic(p); opt.mode=='structures' and (use_items(p) if not is_word else setattr(p,'type','V' if p.ret else 'Word')); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_words(nxt) if is_word else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases,'library':gen_library}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); opt.mode=='generics' and (p.params or p.ret) and R.random()<.7 and make_generic(p); opt.mode=='structures' and (use_items(p) if not is_word else setattr(p,'type','V' if p.ret else 'Word')); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
         t=src(p); where.append((line,line+t.count('\n'),p.i)); text+=t; line+=t.count('\n')
     open(W+'/v/a.odin','w').write(text)
-    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else RETURNED if mode=='returned' else PREVIOUS if mode=='previous' else NESTED_PREDS if mode=='nested' else LENT_PREDS if mode=='lent' else ALIASES if mode=='aliases' else '')+('proc use_N:\nproc own_N:\n    borrows owns n\nproc swap_B:\n    borrows owns p\n' if mode=='copies' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(proof(p) if mode not in ('nested','lent') or p in new else 'trusted '+proof(p).split('    loop ')[0] for p in procs))
+    open(W+'/v/a.proof','w').write(''.join(preds)+(ITERATORS if mode=='iterators' else LIBRARY if mode=='library' else RETURNED if mode=='returned' else PREVIOUS if mode=='previous' else NESTED_PREDS if mode=='nested' else LENT_PREDS if mode=='lent' else ALIASES if mode=='aliases' else '')+('proc use_N:\nproc own_N:\n    borrows owns n\nproc swap_B:\n    borrows owns p\n' if mode=='copies' else '')+'trusted proc make_names:\n    ensures return in a\ntrusted proc make_one:\n    ensures return in a\n'+('proc make_node:\n    ensures return in a\n'+''.join(f'proc use_{k}:\n' for k in USED) if mode=='arrays' else '')+('proc exit_value:\n' if opt.mode=='exits' else '')+(''.join(f'proc swap_{k}:\n    borrows owns p\nproc cut_{k}:\n    borrows owns p and p^ in a\n    ensures return in a\n' for k in 'IXWZS') if opt.mode=='indirect' else '')+''.join(proof(p) if mode not in ('nested','lent') or p in new else 'trusted '+proof(p).split('    loop ')[0] for p in procs))
     try: 
         pr=subprocess.Popen([prover,W+'/v'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True); out,err=pr.communicate(timeout=TIMEOUT)
     except subprocess.TimeoutExpired:

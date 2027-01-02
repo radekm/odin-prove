@@ -1,0 +1,53 @@
+predicate values(n: ^Node($T), a: Allocator):
+    n == nil or (owns n from a and owns n.value from a and values(n.next, a)) // ERROR: with T = int: expected a pointer, a slice or a string, found type `int`
+
+predicate endless(n: ^Node($T), a: Allocator): // ERROR: with T = string: predicate `endless` can never hold
+    owns n from a and endless(n.next, a)
+
+predicate unguarded(n: ^Node($T), a: Allocator):
+    n == nil or unguarded(n.next, a) // ERROR: with T = string: `owns` must precede the use of predicate `unguarded`
+
+predicate threes(ring: ^Ring(3, $T), x: T):
+    owns ring
+
+predicate square(ring: ^Ring($N, [N]$T)):
+    owns ring
+
+predicate each_arena(x: $T, a: Allocator):
+    arena(a)
+
+predicate both(n: ^Node($T), x: T):
+    owns n
+
+predicate slices(n: ^Node([]$T)):
+    owns n
+
+predicate green(c: ^Colored($C)):
+    owns c and !c.is_green // ERROR: with C = 0: cannot use `is_green` on type `^Colored(0)`
+
+proc uses_values:
+    requires values(m, a)
+    requires values(n, a)
+    ensures values(m, a)
+
+proc uses_endless:
+    requires endless(n, a)
+
+proc uses_unguarded:
+    requires unguarded(n, a)
+
+proc uses_rings:
+    requires threes(ring, nil) // ERROR: parameter `x` of predicate `threes` has type `int`, found `untyped nil`
+    requires threes(other, "") // ERROR: parameter `ring` of predicate `threes` has type `^Ring(3, string)`, found `^Ring(4, string)`
+    requires square(ring) // ERROR: parameter `ring` of predicate `square` has type
+    requires slices(nil) // ERROR: types of generic predicate `slices` can't be found from `nil`
+
+proc uses_arena:
+    requires each n in ns: each_arena(n, a) // ERROR: predicate `each_arena` owns `arena`, so it can't be inside `each`
+
+proc generic:
+    requires both(n, n) // ERROR: parameter `x` of predicate `both` has type
+    requires slices(n) // ERROR: parameter `n` of predicate `slices` has type
+
+proc use:
+    requires green(colored)

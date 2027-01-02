@@ -2,6 +2,7 @@ package odin_prove
 
 import "core:fmt"
 import "core:odin/ast"
+import tool_format "core:odin/tool-format"
 import "core:os"
 import "core:path/filepath"
 import "core:slice"
@@ -37,8 +38,19 @@ add_type :: proc(p: ^Program, entity_index: int) {
 		return // an alias like `c.int`, the export writes it as `i32`
 	}
 	definition := p.semantics.types[entity.type]
-	if strings.has_prefix(definition, "$") { // `$T`, types never mention it by this name
-		return
+	if strings.has_prefix(definition, "$") || strings.contains(entity.name, "$") {
+		return // `$T` or `List($T)`, types of values never mention them
+	}
+	is_instance := strings.contains(entity.name, "(")
+	if (is_instance || definition == "struct {}") && entity.file >= 0 {
+		file := load_file(p, p.semantics.files[entity.file])
+		declaration := find_declaration(file, entity.offset) if file != nil else {}
+		if is_instance && entity.name not_in p.type_instances {
+			p.type_instances[entity.name] = declaration.value
+		} else if !is_instance && declaration.value != nil && generic_struct(declaration.value) != nil {
+			p.generic_types[entity.name] = {}
+			return
+		}
 	}
 	old_index, found := p.type_entities[entity.name]
 	if !found {
@@ -60,6 +72,50 @@ Declaration :: struct {
 	file:  ^ast.File,
 	name:  string,
 	value: ^ast.Expr,
+
+	// Only for a generic structure with concrete arguments.
+	instance: string, // `List(int)`
+	args:     map[string]string, // types and constants by names of parameters
+}
+
+// Returns nil for other types.
+generic_struct :: proc(type: ^ast.Expr) -> ^ast.Struct_Type {
+	struct_type, _ := type.derived_expr.(^ast.Struct_Type)
+	return struct_type if struct_type != nil && struct_type.poly_params != nil else nil
+}
+
+// The export writes `List($T=int)`, here it's `List(int)`. Characters with a special meaning are escaped in string
+// constants, so types can be split without looking for quotes.
+shorten_type :: proc(type: string) -> string {
+	if !strings.contains(type, "(") {
+		return type
+	}
+	b := strings.builder_make()
+	is_quoted := false
+	for i := 0; i < len(type); i += 1 {
+		c := type[i]
+		if c == '"' {
+			is_quoted = !is_quoted
+		} else if is_quoted && !is_name_byte(c) && c != ' ' {
+			fmt.sbprintf(&b, "\\%02x", c)
+			if c == '\\' { // the next one isn't the end
+				i += 1
+				fmt.sbprintf(&b, "%02x", type[i])
+			}
+			continue
+		} else if !is_quoted && c == '$' {
+			end := i + 1
+			for end < len(type) && is_name_byte(type[end]) {
+				end += 1
+			}
+			if end < len(type) && type[end] == '=' {
+				i = end
+				continue
+			}
+		}
+		strings.write_byte(&b, c)
+	}
+	return strings.to_string(b)
 }
 
 BASIC_TYPES := []string{
@@ -115,7 +171,7 @@ find_in_package :: proc(p: ^Program, directory, name: string) -> Declaration {
 				for name, i in s.names {
 					if ident, is_ident := name.derived_expr.(^ast.Ident); is_ident {
 						is_known := !s.is_mutable && len(s.names) == len(s.values) && ident.name not_in declarations
-						declarations[ident.name] = {file, ident.name, s.values[i]} if is_known else {}
+						declarations[ident.name] = {file = file, name = ident.name, value = s.values[i]} if is_known else {}
 					}
 				}
 			}
@@ -182,8 +238,13 @@ find_named :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr) -> Declaration
 		}
 
 		is_basic := slice.contains(BASIC_TYPES, ident.name)
-		if found.file.fullpath in p.exported { // it can also be local
+		if exported := p.exported[found.file.fullpath]; exported != nil { // it can also be local
 			index := find_entity(p, found.file, ident.pos.offset)
+			for use in tool_format.find_idents(exported.uses, ident.pos.offset) if index < 0 else nil {
+				if !strings.contains(p.semantics.entities[use.entity].name, "(") { // others are its instances
+					index = int(use.entity)
+				}
+			}
 			if index < 0 {
 				return {}
 			}
@@ -209,10 +270,16 @@ find_named :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr) -> Declaration
 	return {}
 }
 
-// The value of an integer constant.
-integer_constant :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16) -> (value: i128, ok: bool) {
+// The value of an integer constant. In a declaration of a generic structure `args` are values of its parameters.
+integer_constant :: proc(
+	p: ^Program, file: ^ast.File, expr: ^ast.Expr, args: map[string]string = nil, depth := 16,
+) -> (value: i128, ok: bool) {
 	LIMIT :: 1 << 62
 	if ident, is_ident := ast.unparen_expr(expr).derived_expr.(^ast.Ident); is_ident { // it can be `$N`
+		if arg, is_param := args[ident.name]; is_param {
+			value, ok = strconv.parse_i128(arg)
+			return value, ok && -LIMIT < value && value < LIMIT
+		}
 		entity := find_entity(p, file, ident.pos.offset)
 		if entity >= 0 && p.semantics.entities[entity].kind == .Constant {
 			value, ok = strconv.parse_i128(p.semantics.entities[entity].value)
@@ -223,12 +290,13 @@ integer_constant :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth :=
 	if found.value == nil || depth == 0 {
 		return
 	}
+	inner_args := args if found.value == ast.unparen_expr(expr) else nil
 	#partial switch e in found.value.derived_expr {
 	case ^ast.Basic_Lit:
 		value = strconv.parse_i128(e.tok.text) or_return
 	case ^ast.Binary_Expr:
-		left := integer_constant(p, found.file, e.left, depth - 1) or_return
-		right := integer_constant(p, found.file, e.right, depth - 1) or_return
+		left := integer_constant(p, found.file, e.left, inner_args, depth - 1) or_return
+		right := integer_constant(p, found.file, e.right, inner_args, depth - 1) or_return
 		#partial switch e.op.kind {
 		case .Add:
 			value = left + right
@@ -251,12 +319,18 @@ integer_constant :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth :=
 }
 
 // The type written the way it's exported, except that names of unexported types can be qualified, see `type_name`. It's
-// empty when the type isn't known or can't be written.
-type_from_ast :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16) -> string {
+// empty when the type isn't known or can't be written. In a declaration of a generic structure `args` are values of its
+// parameters.
+type_from_ast :: proc(
+	p: ^Program, file: ^ast.File, expr: ^ast.Expr, args: map[string]string = nil, depth := 16,
+) -> string {
 	if depth == 0 {
 		return ""
 	}
 	if ident, is_ident := ast.unparen_expr(expr).derived_expr.(^ast.Ident); is_ident {
+		if arg, is_param := args[ident.name]; is_param {
+			return arg
+		}
 		if type, is_param := p.type_params[find_entity(p, file, ident.pos.offset)]; is_param {
 			return type
 		}
@@ -287,11 +361,17 @@ type_from_ast :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16
 	if found.value == nil {
 		return ""
 	}
+	inner_args := args if found.value == ast.unparen_expr(expr) else nil // declarations of aliases don't know them
 	prefix: string
 	elem: ^ast.Expr
 	#partial switch e in found.value.derived_expr {
 	case ^ast.Struct_Type:
-		return type_name(p, found) if found.name != "" else struct_definition(p, found.file, e, depth - 1)
+		if e.poly_params != nil {
+			return ""
+		}
+		return type_name(p, found) if found.name != "" else struct_definition(p, found.file, e, inner_args, depth - 1)
+	case ^ast.Call_Expr:
+		return instance_from_ast(p, found.file, e, inner_args, depth - 1)
 	case ^ast.Enum_Type, ^ast.Distinct_Type, ^ast.Union_Type, ^ast.Bit_Field_Type, ^ast.Proc_Type:
 		return type_name(p, found) if found.name != "" else ""
 	case ^ast.Pointer_Type:
@@ -312,7 +392,7 @@ type_from_ast :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16
 		}
 		prefix, elem = "[]", e.elem
 		if e.len != nil {
-			length, ok := integer_constant(p, found.file, e.len)
+			length, ok := integer_constant(p, found.file, e.len, inner_args)
 			if !ok || length < 0 {
 				return ""
 			}
@@ -321,19 +401,113 @@ type_from_ast :: proc(p: ^Program, file: ^ast.File, expr: ^ast.Expr, depth := 16
 	case:
 		return ""
 	}
-	inner := type_from_ast(p, found.file, elem, depth - 1)
+	inner := type_from_ast(p, found.file, elem, inner_args, depth - 1)
 	return strings.concatenate({prefix, inner}) if inner != "" else ""
 }
 
+// The name of a generic structure with concrete arguments, like `List(int)`. Empty when it isn't known.
+instance_from_ast :: proc(
+	p: ^Program, file: ^ast.File, call: ^ast.Call_Expr, outer_args: map[string]string, depth: int,
+) -> string {
+	callee := ast.unparen_expr(call.expr)
+	ident, _ := callee.derived_expr.(^ast.Ident)
+	if selector, is_selector := callee.derived_expr.(^ast.Selector_Expr); is_selector {
+		ident = selector.field
+	}
+	if exported := p.exported[file.fullpath]; exported != nil && ident != nil {
+		name := ""
+		count := 0 // there can be more in a declaration of another generic structure
+		for use in tool_format.find_idents(exported.uses, ident.pos.offset) {
+			used := &p.semantics.entities[use.entity]
+			if used.kind == .Type && strings.contains(used.name, "(") && !strings.contains(used.name, "$") {
+				name = used.name
+				count += 1
+			}
+		}
+		if count == 1 {
+			return name
+		}
+	}
+
+	found := find_named(p, file, call.expr)
+	struct_type := generic_struct(found.value) if found.value != nil && found.name != "" else nil
+	if struct_type == nil {
+		return ""
+	}
+	args: map[string]string
+	texts: [dynamic]string
+	index := 0
+	for field in struct_type.poly_params.list {
+		is_type := false
+		if field.type != nil {
+			_, is_type = field.type.derived_expr.(^ast.Typeid_Type)
+		}
+		for name in field.names {
+			param := name
+			if poly, is_poly := param.derived_expr.(^ast.Poly_Type); is_poly {
+				param = poly.type
+			}
+			param_name := param.derived_expr.(^ast.Ident).name
+			arg, arg_file, known := field.default_value, found.file, args
+			for other, i in call.args {
+				named, is_named := other.derived_expr.(^ast.Field_Value)
+				if is_named {
+					named_ident, _ := named.field.derived_expr.(^ast.Ident)
+					if named_ident != nil && named_ident.name == param_name {
+						arg, arg_file, known = named.value, file, outer_args
+					}
+				} else if i == index {
+					arg, arg_file, known = other, file, outer_args
+				}
+			}
+			index += 1
+			if arg == nil {
+				return ""
+			}
+			text := ""
+			if is_type {
+				text = type_from_ast(p, arg_file, arg, known, depth)
+			} else if value, is_integer := integer_constant(p, arg_file, arg, known); is_integer {
+				text = fmt.aprint(value)
+			} else if arg_ident, is_ident := arg.derived_expr.(^ast.Ident); is_ident {
+				text = known[arg_ident.name] or_else (arg_ident.name if arg_ident.name == "true" || arg_ident.name == "false" else "")
+			}
+			if text == "" {
+				return ""
+			}
+			args[param_name] = text
+			append(&texts, text)
+		}
+	}
+	found.args = args
+	// When another type already has the name, it's qualified by the package.
+	instance := strings.concatenate({found.name, "(", strings.join(texts[:], ", "), ")"})
+	found.instance = instance
+	for i := 1; (p.type_instances[found.instance] or_else found.value) != found.value; i += 1 {
+		found.instance = strings.concatenate({found.file.pkg_name, ".", instance})
+		if i > 1 {
+			found.instance = fmt.aprintf("%s_%d.%s", found.file.pkg_name, i, instance)
+		}
+	}
+	p.type_instances[found.instance] = found.value
+	if found.instance not_in p.types {
+		p.types[found.instance] = ""
+		append(&p.undefined_types, found)
+	}
+	return found.instance
+}
+
 // Structures which are written differently from `struct {...}` aren't supported.
-struct_definition :: proc(p: ^Program, file: ^ast.File, type: ^ast.Struct_Type, depth := 16) -> string {
-	if type.poly_params != nil || type.align != nil || type.is_packed || type.is_raw_union || type.is_no_copy ||
+struct_definition :: proc(
+	p: ^Program, file: ^ast.File, type: ^ast.Struct_Type, args: map[string]string = nil, depth := 16,
+) -> string {
+	if type.poly_params != nil && len(args) == 0 || type.align != nil || type.is_packed || type.is_raw_union || type.is_no_copy ||
 	   type.is_all_or_none || type.is_simple {
 		return ""
 	}
 	fields: [dynamic]string
 	for field in type.fields.list {
-		field_type := type_from_ast(p, file, field.type, depth)
+		field_type := type_from_ast(p, file, field.type, args, depth)
 		for name in field.names {
 			ident, is_ident := name.derived_expr.(^ast.Ident)
 			if !is_ident {
@@ -383,6 +557,7 @@ complete_types :: proc(p: ^Program) {
 		file:    ^ast.File,
 		types:   map[^ast.Expr]Declaration,
 		poly:    [dynamic]string,
+		args:    map[string]string, // of the generic structure whose declaration is visited
 	}
 	// Collects types mentioned in the node, the export replaces aliases by them.
 	collect :: proc(c: ^Collector, file: ^ast.File, node: ^ast.Node) {
@@ -397,7 +572,10 @@ complete_types :: proc(p: ^Program) {
 				collect(c, found.file, found.value)
 			}
 		}
-		old_file := c.file
+		old_file, old_args := c.file, c.args
+		if c.file != nil {
+			c.args = nil
+		}
 		c.file = file
 		visitor := ast.Visitor {
 			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
@@ -416,6 +594,8 @@ complete_types :: proc(p: ^Program) {
 					}
 				case ^ast.Ident:
 					add(c, find_named(c.p, c.file, n))
+				case ^ast.Call_Expr:
+					type_from_ast(c.p, c.file, n, c.args) // it can be an instance which the export doesn't contain
 				case ^ast.Selector_Expr:
 					if _, is_import := imported_directory(c.p, c.file, n.expr); is_import {
 						add(c, find_named(c.p, c.file, n))
@@ -437,7 +617,7 @@ complete_types :: proc(p: ^Program) {
 			data = c,
 		}
 		ast.walk(&visitor, node)
-		c.file = old_file
+		c.file, c.args = old_file, old_args
 	}
 
 	for entity in p.semantics.entities {
@@ -501,6 +681,9 @@ complete_types :: proc(p: ^Program) {
 				ast.walk(&visitor, decl)
 			}
 			if finder.decl != nil {
+				if entity.kind == .Type && len(finder.decl.values) == 1 {
+					collector.args = instance_args(finder.decl.values[0], entity.name)
+				}
 				collect(&collector, file, finder.decl)
 				if entity.kind == .Type && len(finder.decl.values) == 1 { // the text is the definition
 					type := find_named(p, file, finder.decl.values[0])
@@ -521,6 +704,23 @@ complete_types :: proc(p: ^Program) {
 			name := text[start:i]
 			if name == "" {
 				i += 1
+				continue
+			}
+			if name != "proc" && i < len(text) && text[i] == '(' { // arguments are checked later
+				instance := text[start:closing_bracket(text, i) + 1]
+				if strings.contains(instance, "$") {
+					continue
+				}
+				is_found, is_wrong := false, false
+				for value, type in collector.types {
+					if type.name == name && generic_struct(value) != nil {
+						is_found = true
+						is_wrong ||= (p.type_instances[instance] or_else value) != value
+					}
+				}
+				if is_wrong || !is_found && !(instance in p.type_entities && len(collector.poly) > 0) {
+					p.types[instance] = ""
+				}
 				continue
 			}
 			is_field := i < len(text) && text[i] == ':'
@@ -567,7 +767,8 @@ complete_types :: proc(p: ^Program) {
 			if type.value != nil {
 				struct_type, _ = type.value.derived_expr.(^ast.Struct_Type)
 			}
-			p.types[name] = struct_definition(p, type.file, struct_type) if struct_type != nil else ""
+			args := instance_args(struct_type, name) if struct_type != nil else nil
+			p.types[name] = struct_definition(p, type.file, struct_type, args) if struct_type != nil else ""
 		}
 	}
 
@@ -577,7 +778,7 @@ complete_types :: proc(p: ^Program) {
 		definition := ""
 		#partial switch e in type.value.derived_expr {
 		case ^ast.Struct_Type:
-			definition = struct_definition(p, type.file, e)
+			definition = struct_definition(p, type.file, e, type.args)
 		case ^ast.Distinct_Type:
 			definition = type_from_ast(p, type.file, e.type)
 		case ^ast.Enum_Type:
@@ -591,8 +792,32 @@ complete_types :: proc(p: ^Program) {
 				definition = strings.concatenate({"enum ", base, " {", strings.join(names, ", "), "}"})
 			}
 		}
-		p.types[p.type_names[type.value]] = definition
+		p.types[type.instance if type.instance != "" else p.type_names[type.value]] = definition
 	}
+}
+
+// Arguments of `List(int)` by names of parameters, `type` is its declaration. Empty for other types.
+instance_args :: proc(type: ^ast.Expr, instance: string) -> (args: map[string]string) {
+	open := strings.index_byte(instance, '(')
+	struct_type := generic_struct(type)
+	if open < 0 || struct_type == nil {
+		return
+	}
+	texts := split_list(instance[open + 1:closing_bracket(instance, open)])
+	index := 0
+	for field in struct_type.poly_params.list {
+		for name in field.names {
+			param := name
+			if poly, is_poly := param.derived_expr.(^ast.Poly_Type); is_poly {
+				param = poly.type
+			}
+			if ident, is_ident := param.derived_expr.(^ast.Ident); is_ident && index < len(texts) {
+				args[ident.name] = texts[index]
+			}
+			index += 1
+		}
+	}
+	return
 }
 
 // Replaces names by their definitions.

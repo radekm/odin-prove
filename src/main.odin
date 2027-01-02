@@ -63,6 +63,8 @@ Program :: struct {
 	types:           map[string]string, // definitions by names, empty when ambiguous
 	type_entities:   map[string]int, // the first entity of that name
 	type_names:      map[^ast.Expr]string, // names in `types` by values of declarations
+	generic_types:   map[string]struct{}, // names of generic structures
+	type_instances:  map[string]^ast.Expr, // values of declarations by names in `types` like `List(int)`
 	undefined_types: [dynamic]Declaration, // those which aren't exported, see `complete_types`
 	packages:        map[string]map[string]Declaration, // constants by directories, empty when ambiguous, filled lazily
 	globals:         map[int]struct{}, // entities of supported global variables
@@ -256,6 +258,14 @@ export_semantics :: proc(p: ^Program, overlay := "") -> (semantics: tool_format.
 		fmt.eprintfln("Cannot decode the output of `odin check -export-semantics`: %v", err)
 		return
 	}
+	for &type in semantics.types {
+		type = shorten_type(type)
+	}
+	for &entity in semantics.entities {
+		if entity.kind == .Type {
+			entity.name = shorten_type(entity.name)
+		}
+	}
 	return semantics, true
 }
 
@@ -297,6 +307,20 @@ check :: proc(
 		return nil, false
 	}
 	instantiate(p)
+	// Instances of generic structures are exported without their declarations. Both are at the same place where they are used.
+	for exported in p.semantics.exported {
+		for i := 0; i < len(exported.uses); i += 2 {
+			instance := &p.semantics.entities[exported.uses[i + 1]]
+			if instance.kind != .Type || instance.file >= 0 || !strings.contains(instance.name, "(") {
+				continue
+			}
+			for use in tool_format.find_idents(exported.uses, int(exported.uses[i])) {
+				if other := p.semantics.entities[use.entity]; other.file >= 0 {
+					instance.file, instance.offset = other.file, other.offset
+				}
+			}
+		}
+	}
 	for _, i in p.semantics.entities {
 		add_type(p, i)
 	}

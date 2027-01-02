@@ -1,0 +1,13 @@
+predicate without_arguments(n: ^Node): // ERROR: type `Node` is generic, it needs arguments like `Node($T)`
+    n == nil
+
+predicate twice(n: ^Node($T), m: ^Node($T)): // ERROR: `$T` is declared twice, other uses are written as `T`
+    n == nil
+
+predicate unknown(n: ^Missing($T)): // ERROR: `Missing` isn't a known generic structure
+    n == nil
+
+predicate unused(n: ^Node($T)): // nothing uses it, so its body isn't checked
+    nothing(n)
+
+proc look:

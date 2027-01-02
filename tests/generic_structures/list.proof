@@ -1,0 +1,105 @@
+predicate nodes(n: ^Node($T), a: Allocator):
+    n == nil or (owns n from a and n.value in a and nodes(n.next, a))
+
+predicate slices(n: ^Node([]$E), a: Allocator):
+    n == nil or (owns n from a and owns n.value from a and slices(n.next, a))
+
+// A different version of `nodes` for one type.
+predicate numbers(n: ^Node(int), a: Allocator):
+    n == nil or (owns n from a and numbers(n.next, a))
+
+predicate filled(ring: ^Ring($N, $T), a: Allocator):
+    owns ring and each item in ring.items: (item == nil or owns item from a)
+
+proc push:
+    requires value in a
+    borrows owns list and nodes(list.first, a)
+
+proc pop:
+    borrows owns list and nodes(list.first, a)
+    ensures value in a
+
+proc destroy:
+    requires owns list and nodes(list.first, a)
+    ensures owns list and list.first == nil
+    loop 1:
+        invariant owns list and nodes(n, a)
+
+proc last:
+    ensures return via list
+    loop 1:
+        invariant res via list and n via list
+
+proc use_numbers:
+
+proc use_others:
+    requires name in a
+    ensures return in a
+
+proc sum:
+    loop 1:
+        invariant n via list
+
+proc clear:
+    requires owns list and nodes(list.first, a)
+    ensures owns list
+
+proc make_node:
+    ensures numbers(return, a)
+
+proc make_list:
+    ensures return == nil or owns return from a
+
+proc destroy_slices:
+    requires owns list and slices(list.first, a)
+    ensures owns list and list.first == nil
+    loop 1:
+        invariant owns list and slices(n, a)
+
+proc use_slices:
+
+proc init:
+    requires owns ring
+    ensures filled(ring, a)
+    loop 1:
+        invariant owns ring and each item in ring.items[:i]: (item == nil or owns item from a)
+
+proc free_items:
+    requires filled(ring, a)
+    ensures owns ring
+    loop 1:
+        invariant owns ring and each item in ring.items[i:]: (item == nil or owns item from a)
+
+proc capacity:
+
+proc use_rings:
+
+proc read_options:
+
+proc read_others:
+    ensures live return
+
+predicate item(x: $T, a: Allocator):
+    x in a
+
+predicate items(n: ^Node($T), a: Allocator):
+    n == nil or (owns n from a and item(n.value, a) and items(n.next, a))
+
+predicate clearable(n: ^Node(Number), a: Allocator):
+    items(n, a)
+
+proc store_both:
+    requires each x in xs: x in a
+    borrows owns list and items(list.first, a)
+    loop 1:
+        invariant owns list and items(list.first, a)
+        invariant each x in xs: x in a
+
+proc use_store_both:
+    requires name in a
+
+proc clear_numbers:
+    requires owns list and clearable(list.first, a)
+    ensures owns list
+    loop 1:
+        invariant owns list and items(list.first, a)

@@ -517,7 +517,6 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			report(p, .Error, assertion.pos, "predicate `%s` doesn't exist", assertion.predicate_name)
 			return
 		}
-		assertion.predicate = predicate
 		if len(values) != len(predicate.params) {
 			report(p, .Error, assertion.pos, "predicate `%s` needs %d arguments, there are %d", predicate.name,
 			       len(predicate.params), len(values))
@@ -529,6 +528,10 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			       "`owns` must precede the use of predicate `%s`, which is recursive or declared later", predicate.name)
 			return
 		}
+		if is_generic_predicate(predicate) {
+			predicate = bind_instance(p, names, predicate, values) or_return
+		}
+		assertion.predicate = predicate
 		for &value, i in values {
 			param := predicate.params[i]
 			_, param_kind := resolve_type(p, param.type)
@@ -572,7 +575,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			       ", memory reachable from a value is written as `p via x`" if assertion.kind == .In else "")
 			return
 		}
-		if each != nil && values[0].root == .Nil {
+		if (each != nil || names.predicate != nil && names.is_generic) && values[0].root == .Nil {
 			assertion^ = {kind = .And, pos = assertion.pos}
 			return true
 		}
@@ -582,6 +585,127 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 	}
 	return true
+}
+
+is_generic_predicate :: proc(predicate: ^Predicate) -> bool {
+	for param in predicate.params {
+		if strings.contains(param.type, "$") {
+			return true
+		}
+	}
+	return false
+}
+
+// Returns the version of a generic predicate for types of the values. It's bound when they are used for the first time.
+bind_instance :: proc(p: ^Program, names: ^Names, predicate: ^Predicate, values: []Path) -> (instance: ^Predicate, ok: bool) {
+	// Finds values of `$T` and `$N` in `type`, which has the form of `pattern`. Whether the rest is the same is checked later.
+	infer :: proc(p: ^Program, args: ^map[string]string, pattern, type: string) -> (ok: bool) {
+		if !strings.contains(pattern, "$") {
+			return true
+		}
+		if pattern[0] == '$' {
+			args[pattern[1:]] = type
+			return true
+		}
+		if pattern[0] == '^' || pattern[0] == '[' {
+			definition, _ := resolve_type(p, type)
+			if definition == "" || definition[0] != pattern[0] {
+				return
+			}
+			if pattern[0] == '^' {
+				return infer(p, args, pattern[1:], definition[1:])
+			}
+			end, definition_end := strings.index_byte(pattern, ']'), strings.index_byte(definition, ']')
+			if pattern[1] == '$' {
+				if definition[1] < '0' || definition[1] > '9' {
+					return
+				}
+				args[pattern[2:end]] = definition[1:definition_end]
+			}
+			return infer(p, args, pattern[end + 1:], definition[definition_end + 1:])
+		}
+
+		open := strings.index_byte(pattern, '(')
+		instance := type
+		for depth := 0; !strings.contains(instance, "(") && depth < 16; depth += 1 { // a distinct version or an alias
+			entity := &p.semantics.entities[p.type_entities[instance] or_return]
+			file := load_file(p, p.semantics.files[entity.file]) if entity.file >= 0 else nil
+			declaration := find_declaration(file, entity.offset) if file != nil else {}
+			if declaration.value == nil {
+				return
+			}
+			if distinct_type, is_distinct := declaration.value.derived_expr.(^ast.Distinct_Type); is_distinct {
+				declaration.value = distinct_type.type
+			}
+			instance = type_from_ast(p, file, declaration.value)
+		}
+		if !strings.has_prefix(instance, pattern[:open + 1]) {
+			return
+		}
+		patterns := split_list(pattern[open + 1:len(pattern) - 1])
+		types := split_list(instance[open + 1:len(instance) - 1])
+		if len(patterns) != len(types) {
+			return
+		}
+		for inner, i in patterns {
+			infer(p, args, inner, types[i]) or_return
+		}
+		return true
+	}
+
+	args: map[string]string
+	params := slice.clone(predicate.params)
+	text := strings.builder_make()
+	for &param, i in params {
+		type := values[i].types[len(values[i].steps)] if values[i].root != .Empty_String else "string"
+		pattern := param.type
+		if type == "untyped nil" && strings.contains(pattern, "$") {
+			report(p, .Error, values[i].pos, "types of generic predicate `%s` can't be found from `nil`", predicate.name)
+			return
+		}
+		if !infer(p, &args, pattern, type) {
+			report(p, .Error, values[i].pos, "parameter `%s` of predicate `%s` has type `%s`, found `%s`", param.name,
+			       predicate.name, pattern, type)
+			return
+		}
+		b := strings.builder_make()
+		for start := 0; start < len(pattern); {
+			end := start + 1
+			is_declared := pattern[start] == '$'
+			for end < len(pattern) && is_name_byte(pattern[end]) && (is_declared || is_name_byte(pattern[start])) {
+				end += 1
+			}
+			name := pattern[start:end]
+			if is_declared {
+				name = name[1:]
+				fmt.sbprintf(&text, "%s%s = %s", ", " if len(text.buf) > 0 else "", name, args[name])
+			}
+			strings.write_string(&b, args[name] or_else name)
+			start = end
+		}
+		param.type = strings.to_string(b)
+	}
+
+	instance = predicate.instances[strings.to_string(text)]
+	if instance != nil {
+		return instance, !instance.failed
+	}
+	instance = new_clone(Predicate{pos = predicate.pos, name = predicate.name, index = predicate.index, params = params})
+	instance.instance = new_clone(Instance{text = strings.to_string(text)})
+	instance.body = clone_assertion(predicate.body)
+	predicate.instances[instance.instance.text] = instance
+	outer := p.instance
+	p.instance = instance.instance
+	inner := Names{proofs = names.proofs, params = params, predicate = instance, is_generic = true}
+	instance.failed = !bind_assertion(p, &inner, instance.body)
+	p.instance = outer
+	if !instance.failed {
+		append(&names.proofs.bound, instance)
+		if names.predicate == nil { // all predicates which it uses are bound now
+			instance.failed = !check_predicates(p, names.proofs)
+		}
+	}
+	return instance, !instance.failed
 }
 
 // Reports predicates which own `arena` in the body of `each`.
@@ -598,8 +722,67 @@ check_elements_without_arena :: proc(p: ^Program, body: ^Assertion) -> (ok: bool
 	return true
 }
 
-// Binds predicates, contracts and types of parameters. Returns false when there was an error.
+// Binds predicates, those which are generic only when something uses them. Returns false when there was an error.
 bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
+	// Replaces aliases in arguments of generic structures, because the export does it too.
+	without_aliases :: proc(p: ^Program, type: string, depth := 16) -> string {
+		if type != "" && (type[0] == '^' || type[0] == '[') {
+			start := strings.index_byte(type, ']') + 1 if type[0] == '[' else 1
+			return strings.concatenate({type[:start], without_aliases(p, type[start:], depth)})
+		}
+		if open := strings.index_byte(type, '('); open >= 0 {
+			args := split_list(type[open + 1:len(type) - 1])
+			for &arg in args {
+				arg = without_aliases(p, arg, depth)
+			}
+			return strings.concatenate({type[:open + 1], strings.join(args, ", "), ")"})
+		}
+		index, is_declared := p.type_entities[type]
+		if !is_declared || p.semantics.entities[index].file < 0 || p.types[type] == "" {
+			return type
+		}
+		file := load_file(p, p.semantics.files[p.semantics.entities[index].file])
+		declaration := find_declaration(file, p.semantics.entities[index].offset) if file != nil else {}
+		if declaration.value == nil {
+			return type
+		}
+		#partial switch _ in declaration.value.derived_expr {
+		case ^ast.Struct_Type, ^ast.Enum_Type, ^ast.Distinct_Type, ^ast.Union_Type, ^ast.Bit_Field_Type, ^ast.Proc_Type:
+			return type
+		}
+		replaced := type_from_ast(p, file, declaration.value)
+		return replaced if replaced != "" else type
+	}
+	// Reports generic structures without arguments and wrong uses of `$T`.
+	check_type :: proc(p: ^Program, predicate: ^Predicate, type: string, declared: ^[dynamic]string) -> (ok: bool) {
+		for start := 0; start < len(type); {
+			end := start + 1
+			for end < len(type) && is_name_byte(type[end]) && (is_name_byte(type[start]) || type[start] == '$') {
+				end += 1
+			}
+			name := type[start:end]
+			if name[0] == '$' {
+				if slice.contains(declared[:], name[1:]) {
+					report(p, .Error, predicate.pos, "`%s` is declared twice, other uses are written as `%s`", name, name[1:])
+					return
+				}
+				append(declared, name[1:])
+			} else if is_name_byte(name[0]) && !slice.contains(declared[:], name) && name not_in p.types {
+				is_instance := end < len(type) && type[end] == '('
+				if name in p.generic_types && !is_instance {
+					report(p, .Error, predicate.pos, "type `%s` is generic, it needs arguments like `%s($T)`", name, name)
+					return
+				}
+				if is_instance && name not_in p.generic_types {
+					report(p, .Error, predicate.pos, "`%s` isn't a known generic structure", name)
+					return
+				}
+			}
+			start = end
+		}
+		return true
+	}
+
 	ok = true
 	predicates: [dynamic]^Predicate
 	for _, predicate in proofs.predicates {
@@ -608,8 +791,16 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 	slice.sort_by(predicates[:], proc(a, b: ^Predicate) -> bool {return a.index < b.index})
 	for predicate in predicates {
 		has_types := true
-		for param, i in predicate.params {
-			if _, kind := resolve_type(p, param.type); kind == .Unknown {
+		declared: [dynamic]string // `$T`
+		for &param, i in predicate.params {
+			if !check_type(p, predicate, param.type, &declared) {
+				has_types = false
+				continue
+			}
+			if strings.contains(param.type, "(") {
+				param.type = without_aliases(p, param.type)
+			}
+			if _, kind := resolve_type(p, param.type); kind == .Unknown && len(declared) == 0 {
 				report(p, .Error, predicate.pos, "type `%s` of parameter `%s` isn't known, is ambiguous or isn't supported yet",
 				       param.type, param.name)
 				has_types = false
@@ -621,14 +812,25 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 				}
 			}
 		}
+		if has_types && len(declared) > 0 {
+			continue
+		}
 		names := Names{proofs = proofs, params = predicate.params, predicate = predicate}
 		if !has_types || !bind_assertion(p, &names, predicate.body) {
 			ok = false
 		}
+		append(&proofs.bound, predicate)
 	}
 	if !ok {
+		proofs.checked_count = len(proofs.bound) // they can use the wrong ones
 		return
 	}
+	return check_predicates(p, proofs)
+}
+
+// Finds errors which can be found only when all predicates used by the new ones are bound. Marks the wrong ones and returns
+// false when there are some.
+check_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 
 	check_each :: proc(p: ^Program, assertion: ^Assertion) -> (ok: bool) {
 		if assertion.kind == .Each {
@@ -640,8 +842,14 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 		}
 		return
 	}
-	for predicate in predicates {
-		ok &= check_each(p, predicate.body)
+	unchecked := proofs.bound[proofs.checked_count:]
+	proofs.checked_count = len(proofs.bound)
+	outer := p.instance
+	defer p.instance = outer
+	ok = true
+	for predicate in unchecked {
+		p.instance = predicate.instance
+		predicate.failed ||= !check_each(p, predicate.body)
 	}
 
 	// A predicate which always needs itself would describe endless memory.
@@ -673,17 +881,19 @@ bind_predicates :: proc(p: ^Program, proofs: ^Proofs) -> (ok: bool) {
 	finite: [dynamic]^Predicate
 	for count := -1; count < len(finite); {
 		count = len(finite)
-		for predicate in predicates {
+		for predicate in proofs.bound {
 			if !slice.contains(finite[:], predicate) && can_end(p, finite[:], predicate.body) {
 				append(&finite, predicate)
 			}
 		}
 	}
-	for predicate in predicates {
+	for predicate in unchecked {
 		if !slice.contains(finite[:], predicate) {
+			p.instance = predicate.instance
 			report(p, .Error, predicate.pos, "predicate `%s` can never hold, it would need endless memory", predicate.name)
-			ok = false
+			predicate.failed = true
 		}
+		ok &&= !predicate.failed
 	}
 	return
 }
@@ -1246,7 +1456,7 @@ literal_part :: proc(
 			continue
 		}
 		entity := find_entity(p, file, ident.pos.offset)
-		if field.type == "" && entity >= 0 && p.semantics.entities[entity].type >= 0 {
+		if field.type == "" && !strings.contains(type, "(") && entity >= 0 && p.semantics.entities[entity].type >= 0 {
 			return i, p.semantics.types[p.semantics.entities[entity].type], value, true
 		}
 		return i, field.type, value, true
@@ -1668,7 +1878,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			if value_type == "" {
 				return ""
 			}
-			if _, has_field := field_type(p, value_type, e.field.name); !has_field || entity.kind != .Field {
+			defined_type, has_field := field_type(p, value_type, e.field.name)
+			if strings.contains(value_type, "(") || type == "" { // fields are exported once for all versions of generic structures
+				type = defined_type
+			}
+			if !has_field || entity.kind != .Field || type == "" {
 				reject(b, e, fmt.aprintf("field of type `%s` isn't supported yet", value_type))
 				return ""
 			}
@@ -2399,9 +2613,12 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				}
 				name := type[start:end]
 				is_field := end < len(type) && type[end] == ':'
-				if name == "" || is_field || '0' <= name[0] && name[0] <= '9' || slice.contains(KEYWORDS, name) {
+				if name == "true" || name == "false" || name == "" || is_field || '0' <= name[0] && name[0] <= '9' || slice.contains(KEYWORDS, name) {
 					start = max(end, start + 1)
 					continue
+				}
+				if end < len(type) && type[end] == '(' { // a generic structure, its arguments are checked separately
+					name = type[start:closing_bracket(type, end) + 1]
 				}
 				definition, is_known := p.types[name]
 				if is_known && definition == "" || !is_known && !slice.contains(BASIC_TYPES, name) {

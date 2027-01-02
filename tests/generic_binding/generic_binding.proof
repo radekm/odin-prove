@@ -6,10 +6,6 @@ proc owned_structure:
 
 proc use_owned:
 
-proc takes_box:
-
-proc use_box:
-
 proc passed:
 
 proc use_passed:

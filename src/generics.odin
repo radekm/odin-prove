@@ -144,6 +144,7 @@ instantiate :: proc(p: ^Program) {
 		instances:    [dynamic]^Instance,
 		merged:       map[int]int, // instances which aren't needed, because others have the same types
 		uses:         map[Source_Place]int, // instances by replaced names
+		constants:    map[Source_Place]struct{}, // names of `$N` in headers, `instance` is always -1
 	}
 	Parameter :: struct {
 		name:        string, // without `$`
@@ -191,9 +192,11 @@ instantiate :: proc(p: ^Program) {
 		return strings.to_string(replacer.text)
 	}
 
-	// Finds `$T` and `$N` in the declaration. Arguments of generic structures can be both, so they are taken for constants.
-	find_parameters :: proc(lit: ^ast.Proc_Lit) -> []Parameter {
+	// Finds `$T` and `$N` in the declaration.
+	find_parameters :: proc(g: ^Generator, declaration: Generic_Declaration) -> []Parameter {
 		Finder :: struct {
+			using g:     ^Generator,
+			path:        string,
 			parameters:  [dynamic]Parameter,
 			is_constant: bool,
 		}
@@ -210,7 +213,9 @@ instantiate :: proc(p: ^Program) {
 						return v
 					}
 				}
-				append(&f.parameters, Parameter{n.type.name, f.is_constant})
+				// Arguments of generic structures can be both.
+				is_constant := f.is_constant || Source_Place{f.path, n.type.pos.offset, -1} in f.constants
+				append(&f.parameters, Parameter{n.type.name, is_constant})
 				return v
 			case ^ast.Field:
 				is_type := false
@@ -226,14 +231,6 @@ instantiate :: proc(p: ^Program) {
 				if n.type != nil {
 					ast.walk(v, n.type)
 				}
-				return nil
-			case ^ast.Call_Expr:
-				was_constant := f.is_constant
-				f.is_constant = true
-				for arg in n.args {
-					ast.walk(v, arg)
-				}
-				f.is_constant = was_constant
 				return nil
 			case ^ast.Array_Type:
 				constants[0] = n.len
@@ -252,9 +249,9 @@ instantiate :: proc(p: ^Program) {
 			}
 			return v
 		}
-		finder: Finder
+		finder := Finder{g = g, path = declaration.path}
 		visitor := ast.Visitor{visit, &finder}
-		ast.walk(&visitor, lit.type.params)
+		ast.walk(&visitor, declaration.lit.type.params)
 		return finder.parameters[:]
 	}
 
@@ -346,7 +343,7 @@ instantiate :: proc(p: ^Program) {
 				separator = "\n\t"
 			}
 			strings.write_string(&b, separator if separator != "; " else " ")
-			for parameter in find_parameters(lit) {
+			for parameter in find_parameters(w, change.added.declaration) {
 				probe := fmt.aprintf("%s%d_value_%s", GENERATED_PREFIX, id, parameter.name)
 				if parameter.is_constant {
 					fmt.sbprintf(&b, "%s :: %s%s", probe, parameter.name, separator)
@@ -437,6 +434,13 @@ instantiate :: proc(p: ^Program) {
 	}
 
 	for _ in 0 ..< MAX_INSTANTIATION_ROUNDS {
+		for entity in p.semantics.entities {
+			if entity.kind == .Constant && 0 <= entity.file && entity.file < len(p.semantics.exported) {
+				place := origin_of(p, p.semantics.files[entity.file], entity.offset)
+				g.constants[{place.path, place.offset, -1}] = {}
+			}
+		}
+
 		// Types of instances which were added in the previous round.
 		for &entity in p.semantics.entities {
 			if !strings.has_prefix(entity.name, GENERATED_PREFIX) || entity.type < 0 {
@@ -482,7 +486,7 @@ instantiate :: proc(p: ^Program) {
 			}
 			b := strings.builder_make()
 			can_merge := true
-			parameters := find_parameters(instance.declaration.lit)
+			parameters := find_parameters(&g, instance.declaration)
 			for parameter, i in parameters {
 				name := parameter.name
 				value := instance.values[name]
@@ -499,6 +503,8 @@ instantiate :: proc(p: ^Program) {
 			instance.text = strings.to_string(b)
 			for other in g.instances[:instance.id] if can_merge else nil {
 				is_same := other.id not_in g.merged && other.declaration == instance.declaration && other.outer == instance.outer
+				// A distinct version of `List(int)` has the same `T`.
+				is_same &&= slice.equal(other.params, instance.params) && slice.equal(other.results, instance.results)
 				for parameter in parameters {
 					is_same &&= other.values[parameter.name] == instance.values[parameter.name]
 				}
@@ -627,7 +633,7 @@ instantiate :: proc(p: ^Program) {
 		if value, found := instance.values[entity.name]; found && (entity.kind == .Type || entity.kind == .Constant) {
 			if value.constant == "" {
 				p.type_params[index] = value.type
-			} else {
+			} else if entity.kind == .Constant {
 				entity.type = len(types)
 				append(&types, value.type)
 				entity.value = value.constant

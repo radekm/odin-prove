@@ -144,7 +144,7 @@ calls :: proc(f: proc(), a: Allocator, s: string) {
 }
 
 library_generic :: proc(xs: []int) {
-	slice.reverse(xs) // ERROR: `slice.reverse` has no contract
+	slice.zero(xs) // ERROR: `slice.zero` has no contract
 }
 
 without_bounds_checks :: proc(xs: []int, i: int) -> int #no_bounds_check { // ERROR: `#no_bounds_check` isn't supported yet

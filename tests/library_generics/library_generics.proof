@@ -1,0 +1,38 @@
+proc numbers:
+
+proc points:
+
+proc smallest:
+    ensures return via names
+
+proc first_or_nothing:
+    ensures return via names
+
+proc rest:
+    ensures return via names
+
+proc use_freed:
+
+proc fill_freed:
+    requires owns name from a
+
+proc has:
+
+proc use_has:
+
+proc small:
+    ensures return via name
+
+proc small_freed:
+    requires owns name from a
+
+proc permutations:
+
+proc other_iterator:
+
+proc ordering:
+    ensures return via o
+
+proc without_contract:
+
+proc wrong_contract:

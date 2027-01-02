@@ -1,0 +1,13 @@
+trusted proc push_back:
+    borrows owns a and each x in a.data: live x
+
+trusted proc push_back_elems:
+    borrows owns a and each x in a.data: live x
+
+trusted proc get:
+    ensures return via a
+
+trusted proc len:
+
+trusted proc cap:
+    requires owns a.data // ERROR: with A = Small_Array(4, int): 

@@ -122,6 +122,22 @@ clone_assertion :: proc(assertion: ^Assertion) -> ^Assertion {
 	return clone
 }
 
+clone_proof :: proc(proof: ^Proc_Proof) -> ^Proc_Proof {
+	clone := new_clone(proof^)
+	clone.contracts = slice.clone(proof.contracts)
+	for &contract in clone.contracts {
+		contract.assertion = clone_assertion(contract.assertion)
+	}
+	clone.loops = slice.clone(proof.loops)
+	for &loop in clone.loops {
+		loop.invariants = slice.clone(loop.invariants)
+		for &invariant in loop.invariants {
+			invariant = clone_assertion(invariant)
+		}
+	}
+	return clone
+}
+
 Path_Root :: enum {
 	Unbound,
 	Nil,

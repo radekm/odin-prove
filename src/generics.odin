@@ -136,7 +136,8 @@ source_text :: proc(p: ^Program, file: ^ast.File, start, end: int) -> string {
 }
 
 // Replaces `p.semantics` by the one of the source code with an instance for each use of generic procedures of the checked
-// package with different types. What the compiler refuses stays without an instance and calls of it are reported later.
+// package and of libraries with different types. What the compiler refuses stays without an instance and calls of it are
+// reported later.
 instantiate :: proc(p: ^Program) {
 	Generator :: struct {
 		p:            ^Program,
@@ -152,9 +153,10 @@ instantiate :: proc(p: ^Program) {
 		is_constant: bool,
 	}
 	Collector :: struct {
-		using g: ^Generator,
-		path:    string,
-		outer:   ^ast.Proc_Lit, // the innermost generic one
+		using g:    ^Generator,
+		path:       string,
+		outer:      ^ast.Proc_Lit, // the innermost generic one
+		is_library: bool, // calls there aren't replaced, because bodies of its procedures aren't verified
 	}
 	Writer :: struct {
 		using g:  ^Generator,
@@ -294,6 +296,52 @@ instantiate :: proc(p: ^Program) {
 		return finder.parameters[:]
 	}
 
+	collect :: proc(g: ^Generator, path: string, file: ^ast.File, is_library: bool) {
+		collector := Collector{g, path, nil, is_library}
+		visitor := ast.Visitor {
+			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+				if node == nil {
+					return nil
+				}
+				c := (^Collector)(v.data)
+				#partial switch n in node.derived {
+				case ^ast.Proc_Group:
+					return nil // it must still contain the original procedures
+				case ^ast.Ident:
+					if !c.is_library {
+						c.bodies[{c.path, n.pos.offset, -1}] = c.outer
+					}
+				case ^ast.Proc_Lit:
+					if is_generic(n) && n.body != nil {
+						outer := c.outer
+						c.outer = n
+						ast.walk(v, n.body)
+						c.outer = outer
+						return nil // names in the header are resolved for each use
+					}
+				case ^ast.Value_Decl:
+					if n.is_mutable || len(n.names) != 1 || len(n.values) != 1 {
+						break
+					}
+					#partial switch value in n.values[0].derived_expr {
+					case ^ast.Ident, ^ast.Selector_Expr:
+						return nil // another name of a procedure, its calls lead directly to the procedure
+					}
+					name, _ := n.names[0].derived_expr.(^ast.Ident)
+					lit, _ := n.values[0].derived_expr.(^ast.Proc_Lit)
+					if name != nil && lit != nil && is_generic(lit) && lit.body != nil {
+						c.declarations[{c.path, name.pos.offset, -1}] = {c.path, n, name, lit}
+					}
+				}
+				return v
+			},
+			data = &collector,
+		}
+		for decl in file.decls {
+			ast.walk(&visitor, decl)
+		}
+	}
+
 	// Writes the part of the original source code between the offsets with everything that is replaced or added there.
 	write_source :: proc(w: ^Writer, start, end, instance: int) {
 		add :: proc(w: ^Writer, text: string, origin, end: int, is_copy: bool, instance: int) {
@@ -422,59 +470,19 @@ instantiate :: proc(p: ^Program) {
 
 	g := Generator{p = p}
 	files := make(map[string]string) // original ones by paths
-	for exported in p.semantics.exported {
+	exported_count := len(p.semantics.exported)
+	package_paths := make([]string, exported_count)
+	for exported, i in p.semantics.exported {
 		path := p.semantics.files[exported.file]
 		file := load_file(p, path)
 		if file == nil {
 			return // reported later
 		}
-		files[path] = file.src
-		collector := Collector{&g, path, nil}
-		visitor := ast.Visitor {
-			visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
-				if node == nil {
-					return nil
-				}
-				c := (^Collector)(v.data)
-				#partial switch n in node.derived {
-				case ^ast.Proc_Group:
-					return nil // it must still contain the original procedures
-				case ^ast.Ident:
-					c.bodies[{c.path, n.pos.offset, -1}] = c.outer
-				case ^ast.Proc_Lit:
-					if is_generic(n) && n.body != nil {
-						outer := c.outer
-						c.outer = n
-						ast.walk(v, n.body)
-						c.outer = outer
-						return nil // names in the header are resolved for each use
-					}
-				case ^ast.Value_Decl:
-					if n.is_mutable || len(n.names) != 1 || len(n.values) != 1 {
-						break
-					}
-					#partial switch value in n.values[0].derived_expr {
-					case ^ast.Ident, ^ast.Selector_Expr:
-						return nil // another name of a procedure, its calls lead directly to the procedure
-					}
-					name, _ := n.names[0].derived_expr.(^ast.Ident)
-					lit, _ := n.values[0].derived_expr.(^ast.Proc_Lit)
-					if name != nil && lit != nil && is_generic(lit) && lit.body != nil {
-						c.declarations[{c.path, name.pos.offset, -1}] = {c.path, n, name, lit}
-					}
-				}
-				return v
-			},
-			data = &collector,
-		}
-		for decl in file.decls {
-			ast.walk(&visitor, decl)
-		}
+		files[path], package_paths[i] = file.src, path
+		collect(&g, path, file, is_library = false)
 	}
-	p.generics = g.declarations
-	if len(g.declarations) == 0 {
-		return
-	}
+	libraries: [dynamic]string // paths of files with generic procedures which the package uses
+	defer p.generics = g.declarations
 
 	for _ in 0 ..< MAX_INSTANTIATION_ROUNDS {
 		for entity in p.semantics.entities {
@@ -559,10 +567,23 @@ instantiate :: proc(p: ^Program) {
 			path := p.semantics.files[exported.file]
 			for i := 0; i < len(exported.uses); i += 2 {
 				entity := &p.semantics.entities[exported.uses[i + 1]]
-				if entity.kind != .Procedure || entity.file < 0 || entity.file >= len(p.semantics.exported) {
+				use := origin_of(p, path, int(exported.uses[i]))
+				if entity.kind != .Procedure || entity.file < 0 || {use.path, use.offset, -1} not_in g.bodies {
 					continue
 				}
-				use := origin_of(p, path, int(exported.uses[i]))
+				if library := p.semantics.files[entity.file]; library not_in files {
+					// Generic procedures of `base:runtime` are builtin.
+					directory := library_directory(p, library)
+					is_used := directory != "" && directory != "base/runtime" && entity.type >= 0
+					is_used &&= strings.contains(p.semantics.types[entity.type], "$")
+					file := load_file(p, library) if is_used else nil
+					if file == nil {
+						continue
+					}
+					files[library] = file.src
+					append(&libraries, library)
+					collect(&g, library, file, is_library = true)
+				}
 				target := origin_of(p, p.semantics.files[entity.file], entity.offset)
 				declaration, is_generic := g.declarations[{target.path, target.offset, -1}]
 				body, can_replace := g.bodies[{use.path, use.offset, -1}]
@@ -618,7 +639,7 @@ instantiate :: proc(p: ^Program) {
 				os.close(file)
 				append(&temporary, name)
 				if write_err == nil {
-					semantics, ok = export_semantics(p, name)
+					semantics, ok = export_semantics(p, name, slice.concatenate([][]string{package_paths, libraries[:]}))
 				}
 			}
 		}
@@ -681,4 +702,22 @@ instantiate :: proc(p: ^Program) {
 		}
 	}
 	p.semantics.types = types[:]
+
+	// Without library files the export has only entities which the package uses. Names of other types would be ambiguous.
+	if len(libraries) > 0 {
+		is_used := make([]bool, len(p.semantics.entities))
+		for exported in p.semantics.exported[:exported_count] {
+			for idents in ([][]i32{exported.definitions, exported.uses}) {
+				for i := 1; i < len(idents); i += 2 {
+					is_used[idents[i]] = true
+				}
+			}
+		}
+		for &entity, i in p.semantics.entities {
+			if !is_used[i] && (entity.file < 0 || entity.file >= exported_count) {
+				entity.type = -1
+			}
+		}
+		p.semantics.exported = p.semantics.exported[:exported_count]
+	}
 }

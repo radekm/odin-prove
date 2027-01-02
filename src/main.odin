@@ -34,6 +34,7 @@ LIBRARY_PROOFS := []struct {
 	text:      string,
 } {
 	{"base/runtime", #load("../contracts/base/runtime.proof", string)},
+	{"core/slice", #load("../contracts/core/slice.proof", string)},
 	{"core/strings", #load("../contracts/core/strings.proof", string)},
 	{"core/unicode", #load("../contracts/core/unicode.proof", string)},
 	{"core/unicode/utf8", #load("../contracts/core/unicode/utf8.proof", string)},
@@ -171,7 +172,8 @@ summarize :: proc(p: ^Program) -> string {
 	total_count := len(is_proved)
 	proved_count := total_count - len(not_proved)
 	for _, callee in p.callees {
-		if callee != nil && callee.builtin == .None && callee.proof != nil && !slice.contains(p.procs[:], callee) {
+		if callee != nil && callee.builtin == .None && callee.proof != nil && !slice.contains(p.procs[:], callee) &&
+		   !slice.contains(trusted[:], callee.name) {
 			append(&trusted, callee.name)
 		}
 	}
@@ -224,8 +226,9 @@ run_odin :: proc(command: []string, is_quiet := false) -> (stdout: string, ok: b
 	return string(out), true
 }
 
-// With `overlay` it prints no errors of the compiler, because they would be about the generated source code.
-export_semantics :: proc(p: ^Program, overlay := "") -> (semantics: tool_format.Semantics, ok: bool) {
+// With `overlay` it prints no errors of the compiler, because they would be about the generated source code. Without `files`
+// it exports all files of the checked package, otherwise the exported files are in the same order as `files`.
+export_semantics :: proc(p: ^Program, overlay := "", files: []string = nil) -> (semantics: tool_format.Semantics, ok: bool) {
 	semantics_file, temp_err := os.create_temp_file("", "odin-prove-*.cbor")
 	if temp_err != nil {
 		fmt.eprintfln("Cannot create a temporary file: %v", temp_err)
@@ -247,6 +250,9 @@ export_semantics :: proc(p: ^Program, overlay := "") -> (semantics: tool_format.
 	if overlay != "" {
 		append(&command, strings.concatenate({"-overlay:", overlay}))
 	}
+	for file in files {
+		append(&command, strings.concatenate({"-export-semantics-for:", file}))
+	}
 	run_odin(command[:], is_quiet = overlay != "") or_return
 
 	data, read_err := os.read_entire_file(semantics_path, context.allocator)
@@ -257,6 +263,25 @@ export_semantics :: proc(p: ^Program, overlay := "") -> (semantics: tool_format.
 	if err := tool_format.unmarshal_semantics(data, &semantics); err != nil {
 		fmt.eprintfln("Cannot decode the output of `odin check -export-semantics`: %v", err)
 		return
+	}
+	if len(files) > 0 { // the compiler sorts them by paths
+		order := make([]int, len(semantics.files)) // new indices by old ones
+		for &index, i in order {
+			index = i
+		}
+		paths, exported := slice.clone(semantics.files), slice.clone(semantics.exported)
+		for file in semantics.exported {
+			index := slice.linear_search(files, semantics.files[file.file]) or_return
+			order[file.file] = index
+			paths[index], exported[index] = semantics.files[file.file], file
+			exported[index].file = index
+		}
+		semantics.files, semantics.exported = paths, exported
+		for &entity in semantics.entities {
+			if entity.file >= 0 {
+				entity.file = order[entity.file]
+			}
+		}
 	}
 	for &type in semantics.types {
 		type = shorten_type(type)
@@ -543,18 +568,7 @@ check :: proc(
 		}
 		bound_proofs[procedure.name] = procedure.origin
 		if procedure.instance != nil { // types are different in each of them
-			proof = new_clone(proof^)
-			proof.contracts = slice.clone(proof.contracts)
-			for &contract in proof.contracts {
-				contract.assertion = clone_assertion(contract.assertion)
-			}
-			proof.loops = slice.clone(proof.loops)
-			for &loop in proof.loops {
-				loop.invariants = slice.clone(loop.invariants)
-				for &invariant in loop.invariants {
-					invariant = clone_assertion(invariant)
-				}
-			}
+			proof = clone_proof(proof)
 		}
 		procedure.proof = proof
 		procedure.failed = !bind_contracts(p, procedure, proofs)
@@ -654,6 +668,16 @@ is_entry_point :: proc(p: ^Program, procedure: ^Procedure) -> bool {
 		}
 	}
 	return procedure.name == "main"
+}
+
+// Returns the directory of the file relative to `odin_root`, empty when it isn't distributed with Odin.
+library_directory :: proc(p: ^Program, path: string) -> string {
+	directory := filepath.dir(path)
+	if !strings.has_prefix(directory, p.odin_root) {
+		return ""
+	}
+	library, _ := strings.replace_all(directory[len(p.odin_root):], "\\", "/")
+	return library[1:] if strings.has_prefix(library, "/") else ""
 }
 
 // Returns nil when the file can't be parsed.

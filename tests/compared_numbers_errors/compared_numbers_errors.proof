@@ -1,0 +1,71 @@
+predicate valid(s: ^Stack):
+    owns s and s.len <= 8
+
+proc less:
+    requires x <= 5
+    ensures return < 5
+
+proc less_equal:
+    requires x <= 5
+    ensures return <= 4
+
+proc greater:
+    requires x >= 5
+    ensures return > 5
+
+proc greater_equal:
+    requires x >= 5
+    ensures return >= 6
+
+proc equal:
+    requires x >= 5
+    ensures return == 5
+
+proc not_equal:
+    requires x >= 5
+    ensures return != 5
+
+proc negative:
+    requires x <= 5
+    ensures return <= -5
+
+proc implication:
+    requires x != -1
+    ensures x >= 0 ==> return > 0
+
+proc push:
+    borrows owns s and s.len <= 8
+
+proc look:
+
+proc use_look:
+    borrows owns s and s.len <= 8
+
+proc look_at_valid:
+    borrows valid(s)
+
+proc missing_requirement:
+    requires x >= 0
+
+proc needs_positive:
+    requires x > 0
+
+proc lengths:
+
+proc needs_same_length:
+    requires len(xs) == len(text)
+
+proc lost_in_loop:
+    loop 1:
+        invariant i <= 10
+
+proc elements:
+    borrows owns nodes and each n in nodes: (owns n and n.value <= 5)
+
+proc other_field:
+    requires owns nodes and each x in nodes: x.value <= 5
+    ensures owns nodes and each x in nodes: len(x.name) <= 5
+
+proc signed:
+    requires x <= 5
+    ensures return >= 0

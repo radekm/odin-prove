@@ -58,6 +58,10 @@ Assertion_Kind :: enum {
 	Live, // memory which the caller keeps live during the call, or `p via x`, then `x` is `values[1]`
 	Equal,
 	Not_Equal,
+	Less, // this one and the next three compare only integers
+	Less_Equal,
+	Greater,
+	Greater_Equal,
 	True, // `values[0]` is a boolean
 	False, // likewise
 	Arena,
@@ -91,13 +95,23 @@ Returned_Memory :: struct {
 	places:     []int, // live parameters in `x`, indices to the result of `live_places`
 }
 
-// Fails for assertions other than comparisons and booleans.
+CONDITIONS :: bit_set[Assertion_Kind]{.Equal, .Not_Equal, .Less, .Less_Equal, .Greater, .Greater_Equal, .True, .False}
+
+// Fails for assertions other than `CONDITIONS`.
 opposite_kind :: proc(kind: Assertion_Kind) -> (opposite: Assertion_Kind, ok: bool) {
 	#partial switch kind {
 	case .Equal:
 		return .Not_Equal, true
 	case .Not_Equal:
 		return .Equal, true
+	case .Less:
+		return .Greater_Equal, true
+	case .Less_Equal:
+		return .Greater, true
+	case .Greater:
+		return .Less_Equal, true
+	case .Greater_Equal:
+		return .Less, true
 	case .True:
 		return .False, true
 	case .False:
@@ -146,7 +160,7 @@ Path_Root :: enum {
 	Result, // likewise
 	Local, // `index` is the entity
 	Element, // of `array`, `index` is `depth` of its `each`
-	Number, // `index` is the value
+	Number, // `index` is the value, constants are bound to it too
 	Position, // the index of the element with which the loop continues, or the number in `for i in low ..< high`
 }
 
@@ -163,7 +177,7 @@ Path :: struct {
 	qualifier: Path_Qualifier,
 	steps:     []string, // names of fields or `^`
 	is_old:    bool, // `old(...)`, the value from the beginning of the procedure
-	is_length: bool, // `len(...)`, only for `low` and `high`
+	is_length: bool, // `len(...)`, only in comparisons, `low` and `high`
 
 	// set by `bind_assertion`
 	root:  Path_Root,
@@ -335,30 +349,51 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 		path.steps = steps[:]
 		return path, true
 	}
-	parse_bound :: proc(q: ^Parser) -> (bound: ^Path, ok: bool) {
-		bound = new(Path)
+	// Parses a path, a number or `len(...)`.
+	parse_value :: proc(q: ^Parser) -> (value: Path, ok: bool) {
 		text := peek(q)
-		switch {
-		case text == "]" || text == ":":
-			return nil, true
-		case text == "len" && peek(q, 1) == "(":
-			pos := next(q).pos
+		pos := q.tokens[q.index].pos
+		if text == "len" && peek(q, 1) == "(" {
 			next(q)
-			bound^ = parse_path(q) or_return
-			expect(q, ")") or_return
-			bound.pos, bound.is_length = pos, true
-		case text != "" && '0' <= text[0] && text[0] <= '9':
-			number, is_number := strconv.parse_int(text, 10)
-			if !is_number {
-				fail(q, "a decimal number")
+			next(q)
+			value = parse_path(q) or_return
+			if value.name == `""` {
+				report(q.program, .Error, value.pos, "`len` of a literal can't be used, write the number")
 				return
 			}
-			bound^ = {pos = next(q).pos, name = text, root = .Number, index = number}
-			bound.types = slice.clone([]string{"int"})
-		case:
-			bound^ = parse_path(q) or_return
+			expect(q, ")") or_return
+			value.pos, value.is_length = pos, true
+			return value, true
 		}
-		return bound, true
+		if text == "-" {
+			next(q)
+			text = peek(q)
+		}
+		if text == "" || text[0] < '0' || text[0] > '9' {
+			if pos != q.tokens[q.index].pos {
+				fail(q, "a number")
+				return
+			}
+			return parse_path(q)
+		}
+		if pos != q.tokens[q.index].pos {
+			text = strings.concatenate({"-", text})
+		}
+		number, is_number := strconv.parse_int(text, 10)
+		if !is_number {
+			fail(q, "a decimal number")
+			return
+		}
+		next(q)
+		value = {pos = pos, name = text, root = .Number, index = number}
+		value.types = slice.clone([]string{"untyped integer"})
+		return value, true
+	}
+	parse_bound :: proc(q: ^Parser) -> (bound: ^Path, ok: bool) {
+		if peek(q) == "]" || peek(q) == ":" {
+			return nil, true
+		}
+		return new_clone(parse_value(q) or_return), true
 	}
 	parse_assertion :: proc(q: ^Parser) -> (assertion: ^Assertion, ok: bool) {
 		alternatives: [dynamic]^Assertion
@@ -400,9 +435,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			return alternatives[0], true
 		}
 		for alternative in alternatives[:len(alternatives) - 1] {
-			#partial switch alternative.kind {
-			case .Equal, .Not_Equal, .True, .False:
-			case:
+			if alternative.kind not_in CONDITIONS {
 				report(q.program, .Error, alternative.pos, "only a comparison or a boolean can be on the left side of `or`")
 				return
 			}
@@ -459,7 +492,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			assertion.kind = .False
 			append(&values, parse_path(q) or_return)
 
-		case is_name(peek(q)) && peek(q, 1) == "(" && !is_qualifier(peek(q)):
+		case is_name(peek(q)) && peek(q, 1) == "(" && !is_qualifier(peek(q)) && peek(q) != "len":
 			assertion.predicate_name = next(q).text
 			assertion.kind = .Arena if assertion.predicate_name == "arena" else .Predicate
 			next(q)
@@ -472,21 +505,47 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			next(q)
 
 		case:
-			append(&values, parse_path(q) or_return)
+			append(&values, parse_value(q) or_return)
+			is_comparison := true
+			switch peek(q) {
+			case "==":
+				assertion.kind = .Equal
+			case "!=":
+				assertion.kind = .Not_Equal
+			case "<":
+				assertion.kind = .Less
+			case "<=":
+				assertion.kind = .Less_Equal
+			case ">":
+				assertion.kind = .Greater
+			case ">=":
+				assertion.kind = .Greater_Equal
+			case:
+				is_comparison = false
+			}
+			if is_comparison {
+				next(q)
+				append(&values, parse_value(q) or_return)
+				if text := peek(q); text == "<" || text == "<=" || text == ">" || text == ">=" {
+					report(q.program, .Error, q.tokens[q.index].pos, "comparisons can't be chained, use `and`")
+					return
+				}
+				break
+			}
+			if values[0].root == .Number || values[0].is_length {
+				fail(q, "a comparison")
+				return
+			}
 			switch peek(q) {
 			case "in":
 				assertion.kind = .In
 			case "via":
 				assertion.kind = .Live
-			case "==":
-				assertion.kind = .Equal
-			case "!=":
-				assertion.kind = .Not_Equal
 			case "", ")", "and", "or", "==>", "requires", "ensures", "borrows", "loop", "invariant", "proc", "predicate", "trusted":
 				assertion.kind, assertion.values = .True, values[:]
 				return assertion, true
 			case:
-				fail(q, "`in`, `via`, `==` or `!=`")
+				fail(q, "`in`, `via` or a comparison")
 				return
 			}
 			next(q)
@@ -519,7 +578,8 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			}
 		case strings.has_prefix(src[i:], "==>"):
 			i += 3
-		case strings.has_prefix(src[i:], "==") || strings.has_prefix(src[i:], "!=") || strings.has_prefix(src[i:], `""`):
+		case strings.has_prefix(src[i:], "==") || strings.has_prefix(src[i:], "!=") || strings.has_prefix(src[i:], "<=") ||
+		     strings.has_prefix(src[i:], ">=") || strings.has_prefix(src[i:], `""`):
 			i += 2
 		case:
 			i += 1
@@ -553,7 +613,7 @@ parse_proofs :: proc(p: ^Program, proofs: ^Proofs, file_name, src: string) -> (o
 			expect(q, ":") or_return
 			predicate.params = params[:]
 			predicate.body = parse_assertion(q) or_return
-			if is_qualifier(predicate.name) {
+			if is_qualifier(predicate.name) || predicate.name == "len" {
 				report(p, .Error, predicate.pos, "`%s` can't be a name of a predicate", predicate.name)
 				return false
 			}

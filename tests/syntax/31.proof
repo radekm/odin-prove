@@ -1,0 +1,1 @@
+proc g: requires len(x) in a // ERROR: expected a comparison, found `in`

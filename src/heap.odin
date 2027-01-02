@@ -312,6 +312,7 @@ clone_state :: proc(state: State) -> State {
 	clone.origins = slice.clone_to_dynamic(state.origins[:])
 	clone.addresses = slice.clone_to_dynamic(state.addresses[:])
 	clone.missing = slice.clone_to_dynamic(state.missing[:])
+	clone.integers = slice.clone_to_dynamic(state.integers[:])
 	return clone
 }
 
@@ -854,7 +855,7 @@ depends_on_numbers :: proc(p: ^Program, predicate: ^Predicate, in_array := false
 			}
 		}
 		for path in assertion.values {
-			is_number := is_plain(p, path.types[len(path.steps)])
+			is_number := is_plain(p, path.types[len(path.steps)]) && !path.is_length
 			is_element := in_array && path.root == .Param && path.index == 0
 			if is_number && (is_element || slice.contains(full_steps(p, path), "^")) {
 				return true
@@ -1931,7 +1932,7 @@ keeps_live :: proc(p: ^Program, predicate: ^Predicate, param: int, allocators: M
 		}
 		for assertion, i in known {
 			switch assertion.kind {
-			case .And, .Not_Equal, .True, .False, .Arena, .Live, .Each:
+			case .And, .Not_Equal, .Less, .Less_Equal, .Greater, .Greater_Equal, .True, .False, .Arena, .Live, .Each:
 			case .Equal:
 				if says_empty(assertion, param, steps) {
 					return true
@@ -2438,12 +2439,7 @@ eval_range :: proc(
 		if bound == nil {
 			continue
 		}
-		value := eval_path(v, scope, bound^) or_return
-		term := value.term
-		if bound.is_length {
-			definition, kind := resolve_type(v.p, bound.types[len(bound.steps)])
-			term = make_integer(s, array_length(definition)) if kind == .Array else value.fields[1].term
-		}
+		term := length_of(v, scope, bound^) or_return if bound.is_length else (eval_path(v, scope, bound^) or_return).term
 		if i == 0 {
 			range.low = term
 		} else {
@@ -2604,7 +2600,8 @@ consume_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> 
 	// Whether `want` is the same assertion, or the same one without some allocators. It doesn't compare the first arguments.
 	is_weaker :: proc(v: ^Verifier, have, want: Chunk, have_part, want_part: ^Assertion) -> bool {
 		is_same :: proc(v: ^Verifier, have, want: Chunk, have_path, want_path: Path) -> bool {
-			if have_path.root != want_path.root || !slice.equal(have_path.steps, want_path.steps) {
+			if have_path.root != want_path.root || have_path.is_length != want_path.is_length ||
+			   !slice.equal(have_path.steps, want_path.steps) {
 				return false
 			}
 			if want_path.root == .Param && have_path.index > 0 && want_path.index > 0 {
@@ -2631,7 +2628,7 @@ consume_elements :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> 
 				}
 				continue
 			}
-			if have_bound.is_length != want_bound.is_length || !is_same(v, have, want, have_bound^, want_bound^) {
+			if !is_same(v, have, want, have_bound^, want_bound^) {
 				return false
 			}
 		}
@@ -2857,7 +2854,53 @@ field_value :: proc(v: ^Verifier, value: Value, struct_type, name: string) -> Va
 	return {term = OPAQUE}
 }
 
+// `path` is the one in `len(...)`.
+length_of :: proc(v: ^Verifier, scope: ^Scope, path: Path) -> (length: Term, ok: bool) {
+	if definition, kind := resolve_type(v.p, path.types[len(path.steps)]); kind == .Array {
+		return make_integer(v.solver, array_length(definition)), true
+	}
+	value := eval_path(v, scope, path) or_return
+	return value.fields[1].term if len(value.fields) > 1 else OPAQUE, true
+}
+
 eval_comparison :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (condition: Term, ok: bool) {
+	values := assertion.values
+	if len(values) == 2 && (values[0].is_length || is_integer(v.p, values[0].types[len(values[0].steps)])) {
+		s := v.solver
+		numbers: [2]Term
+		for path, i in values {
+			type := path.types[len(path.steps)]
+			if path.is_length {
+				numbers[i] = length_of(v, scope, path) or_return
+				type = "int"
+			} else {
+				numbers[i] = (eval_path(v, scope, path) or_return).term
+			}
+			if numbers[i] == OPAQUE {
+				numbers[i] = make_symbol(s, .Int)
+			}
+			if low, _, is_known := integer_range(v.p, type, word_bits = 64); is_known && (low == 0 || path.is_length) {
+				assume(v, make_not(s, make_less(s, numbers[i], make_integer(s, 0))))
+			}
+			append(&v.integers, Integer{numbers[i], type})
+		}
+		a, b := numbers[0], numbers[1]
+		#partial switch assertion.kind {
+		case .Equal:
+			return make_equal(s, a, b), true
+		case .Not_Equal:
+			return make_not(s, make_equal(s, a, b)), true
+		case .Less:
+			return make_less(s, a, b), true
+		case .Less_Equal:
+			return make_not(s, make_less(s, b, a)), true
+		case .Greater:
+			return make_less(s, b, a), true
+		case .Greater_Equal:
+			return make_not(s, make_less(s, a, b)), true
+		}
+		unreachable()
+	}
 	a := eval_path(v, scope, assertion.values[0]) or_return
 	if assertion.kind == .True || assertion.kind == .False {
 		return make_not(v.solver, a.term) if assertion.kind == .False else a.term, true
@@ -3203,7 +3246,7 @@ produce :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			}
 		}
 		return produce(v, scope, assertion.parts[last])
-	case .Equal, .Not_Equal, .True, .False:
+	case .Equal, .Not_Equal, .Less, .Less_Equal, .Greater, .Greater_Equal, .True, .False:
 		assume(v, eval_comparison(v, scope, assertion) or_return)
 	case .Owns:
 		block, value := eval_memory(v, scope, assertion) or_return
@@ -3320,7 +3363,7 @@ consume :: proc(v: ^Verifier, scope: ^Scope, assertion: ^Assertion) -> (ok: bool
 			}
 		}
 		return consume(v, scope, assertion.parts[last])
-	case .Equal, .Not_Equal, .True, .False:
+	case .Equal, .Not_Equal, .Less, .Less_Equal, .Greater, .Greater_Equal, .True, .False:
 		if !proves(v, eval_comparison(v, scope, assertion) or_return) {
 			fail(v, v.pos, "%s, but `%s` isn't proved", scope.purpose, assertion_text(assertion))
 			return
@@ -4224,6 +4267,10 @@ describe_chunk :: proc(v: ^Verifier, chunk: Chunk) -> string {
 					continue
 				}
 				arg := args[path.index]
+				if path.index > 0 && len(path.steps) == 0 && is_integer(v.p, path.types[0]) {
+					path.name = describe_number(v, arg.term)
+					continue
+				}
 				path.name = describe_term(v, data_pointer(arg)) if path.index > 0 || arg.term != OPAQUE || len(arg.fields) == 2 else "x"
 				for block in v.chunks[:] if path.name == "x" && len(arg.fields) > 0 else nil { // a structure
 					for element in block.elements {
@@ -4564,6 +4611,14 @@ assertion_text :: proc(assertion: ^Assertion) -> string {
 		return fmt.aprintf("%s == %s", path_text(values[0]), path_text(values[1]))
 	case .Not_Equal:
 		return fmt.aprintf("%s != %s", path_text(values[0]), path_text(values[1]))
+	case .Less:
+		return fmt.aprintf("%s < %s", path_text(values[0]), path_text(values[1]))
+	case .Less_Equal:
+		return fmt.aprintf("%s <= %s", path_text(values[0]), path_text(values[1]))
+	case .Greater:
+		return fmt.aprintf("%s > %s", path_text(values[0]), path_text(values[1]))
+	case .Greater_Equal:
+		return fmt.aprintf("%s >= %s", path_text(values[0]), path_text(values[1]))
 	case .True:
 		return path_text(values[0])
 	case .False:

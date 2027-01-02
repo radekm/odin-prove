@@ -1,0 +1,65 @@
+predicate valid(s: ^Stack):
+    owns s and 0 <= s.len and s.len <= CAPACITY
+
+predicate valid_ring(r: ^Ring($N, $T)):
+    owns r and r.len >= 0 and r.len <= N and len(r.data) == N
+
+proc push:
+    borrows valid(s)
+
+proc use_push:
+    ensures 0 <= return and return <= CAPACITY
+    loop 1:
+        invariant 0 <= s.len and s.len <= CAPACITY
+        invariant 0 <= i and i <= 20
+
+proc find:
+    ensures return == -1 or (0 <= return and return < len(xs))
+    ensures return != -1 ==> len(xs) > 0
+    loop 1:
+        invariant index(y) <= len(xs) and i >= 0
+
+proc find_or_free:
+    requires owns n from a
+
+proc count_down:
+    requires n >= SMALLEST
+    ensures n >= 0 ==> return == 0
+    ensures n < 0 ==> return == n
+    ensures -4 < return
+    loop 1:
+        invariant i <= n and (n >= 0 ==> i >= 0) and (n < 0 ==> i == n)
+
+proc ring_push:
+    borrows owns r and 0 <= r.len and r.len <= N and (r.len > 0 or r.len == 0) and each x in r.data: live x
+    ensures r.len <= N and r.len >= old(r.len)
+
+proc use_ring:
+
+proc ring_clear:
+    borrows valid_ring(r)
+
+proc local_constant:
+    requires CAPACITY == 8 and n <= 100
+    ensures return <= 8
+    loop 1:
+        invariant CAPACITY == 2 and i <= 8
+
+proc positive:
+    requires owns n from a and n.value > 0
+    ensures return > 0 and return == old(n.value)
+
+proc unsigned:
+    requires x <= 9 and small != 255
+    ensures 0 <= return and return <= x
+
+proc lengths:
+    requires len(text) >= len(xs) and len(ys) == 4
+    ensures return >= 0 and len(xs) <= return
+
+proc sum:
+    requires owns nodes and each n in nodes: (owns n and n.value <= limit)
+    requires 0 <= limit
+    ensures 0 <= return and return <= limit
+    loop 1:
+        invariant 0 <= total and total <= limit and owns nodes and each n in nodes: (owns n and n.value <= limit)

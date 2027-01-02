@@ -1,0 +1,35 @@
+proc many:
+    requires i < LIMIT and small < SMALL and j < 8 and LIMIT < LARGE
+    requires i < j // ERROR: only integers of the same type can be compared, found types `int` and `Index`
+    requires i < small // ERROR: found types `int` and `u8`
+    requires i < SMALL // ERROR: found types `int` and `u8`
+    requires small < 256 // ERROR: `256` isn't a value of type `u8`
+    requires small > -1 // ERROR: `-1` isn't a value of type `u8`
+    requires LARGE > small // ERROR: `LARGE` isn't a value of type `u8`
+    requires f < 1 // ERROR: only integers with at most 64 bits can be compared here, found types `f32` and `untyped integer`
+    requires f == 1 // ERROR: can be compared, found types `f32` and `untyped integer`
+    requires large == 1 // ERROR: can be compared, found types `i128` and `untyped integer`
+    requires color == 1 // ERROR: can be compared, found types `Color` and `untyped integer`
+    requires color < color // ERROR: found types `Color` and `Color`
+    requires p < p // ERROR: found types `^int` and `^int`
+    requires i == nil // ERROR: can be compared, found types `int` and `untyped nil`
+    requires len(i) < 1 // ERROR: `len(i)` has no length, its type is `int`
+    requires len(name) == nil // ERROR: found types `int` and `untyped nil`
+    requires len(xs) < small // ERROR: found types `int` and `u8`
+    requires i < NAME // ERROR: `NAME` isn't a variable or an integer constant with at most 64 bits
+    requires i < HUGE // ERROR: `HUGE` isn't a variable or an integer constant with at most 64 bits
+    requires color == RED // ERROR: `RED` isn't a variable or an integer constant
+    requires i < LIMIT.x // ERROR: `LIMIT.x` isn't a variable or an integer constant
+    requires i < TWICE // ERROR: several constants are called `TWICE`
+    requires i < UNKNOWN // ERROR: `UNKNOWN` isn't a parameter, a result or a visible local variable
+    requires old(i) < 1 // ERROR: `old` can be used only in `ensures` and invariants
+    requires LIMIT // ERROR: expected a boolean, found type `untyped integer`
+    ensures old(LIMIT) < 10 // ERROR: `LIMIT` didn't exist at the beginning of the procedure
+
+proc local:
+    loop 1:
+        invariant NAME == 3
+        invariant i < LIMIT // ERROR: `LIMIT` isn't a variable or an integer constant
+    loop 2:
+        invariant LIMIT == 8
+        invariant i < NAME // ERROR: `NAME` isn't a variable or an integer constant

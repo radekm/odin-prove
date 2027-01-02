@@ -1,0 +1,1 @@
+predicate len(x: int): x < 1 // ERROR: `len` can't be a name of a predicate

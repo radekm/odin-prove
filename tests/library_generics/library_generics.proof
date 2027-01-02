@@ -36,3 +36,8 @@ proc ordering:
 proc without_contract:
 
 proc wrong_contract:
+
+proc wrong_constant:
+
+proc outside:
+    requires i >= 0

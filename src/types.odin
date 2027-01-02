@@ -1062,6 +1062,14 @@ integer_range :: proc(p: ^Program, type: string, word_bits: uint) -> (low, high:
 	return -(1 << (bits - 1)), 1 << (bits - 1) - 1, true
 }
 
+// Whether assertions can use values of the type as numbers.
+is_integer :: proc(p: ^Program, type: string) -> bool {
+	definition, kind := resolve_type(p, type)
+	_, _, has_range := integer_range(p, type, word_bits = 64)
+	is_untyped := definition == "untyped integer" || definition == "untyped rune"
+	return kind == .Number && (is_untyped || has_range && definition != "i128")
+}
+
 is_same_type :: proc(p: ^Program, a, b: string, depth := 16) -> bool {
 	if a == b || depth == 0 { // `A :: ^B` and `B :: ^A` never differ
 		return a == b

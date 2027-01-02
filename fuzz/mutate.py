@@ -10,10 +10,10 @@ import subprocess,shutil,os,sys
 B=os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # name: (file, original, broken), names starting with `loan`, `walk`, `vars`, `field`, `slice`, `array`, `struct`, `exit`,
 # `indirect`, `behind`, `context`, `next`, `copy`, `bool`, `each`, `dyna`, `enum`, `buil`, `impl`, `kept`, `name`, `back`, `past`,
-# `nil`, `owned`, `tree`, `fixed`, `lent`, `alias`, `generic`, `inst` and `lib`
+# `nil`, `owned`, `tree`, `fixed`, `lent`, `alias`, `generic`, `inst`, `lib` and `comp`
 # use the modes `borrowed`, `walking`, `variables`, `fields`, `slices`, `arrays`, `literals`, `exits`, `indirect`, `live`,
 # `context`, `iterators`, `copies`, `booleans`, `elements`, `dynamic`, `builders` (also `enum` and `kept`), `booleans`, `live`,
-# `returned`, `previous`, `slices`, `owned`, `nested`, `lent`, `aliases`, `generics`, `structures` and `library`
+# `returned`, `previous`, `slices`, `owned`, `nested`, `lent`, `aliases`, `generics`, `structures`, `library` and `numbers`
 M={
 'numbers':('heap','		contents = forget_numbers(v, contents, contents_type)\n','		_ = forget_numbers\n'),
 'iterslice':('verify','		if is_in_memory && changes_memory || slice.contains(assigned, entity) {','		if false && is_in_memory && changes_memory && slice.contains(assigned, entity) {'),
@@ -233,7 +233,7 @@ M={
 'copyguardignore':('verify','		if !decide(v, args[0].term) { //','		if !decide(v, args[0].term) && call.args[0] == nil { //'),
 'copyguardnested':('bind','callee.builtin == .Temp_Guard && b.guard != expr {','false {'),
 'boolvalue':('heap','		return make_not(v.solver, a.term) if assertion.kind == .False else a.term, true\n','		return a.term, true\n'),
-'boolproved':('heap','	case .Equal, .Not_Equal, .True, .False:\n		if !proves(','	case .True, .False:\n	case .Equal, .Not_Equal:\n		if !proves('),
+'boolproved':('heap','	case .Equal, .Not_Equal, .Less, .Less_Equal, .Greater, .Greater_Equal, .True, .False:\n		if !proves(','	case .True, .False:\n	case .Equal, .Not_Equal, .Less, .Less_Equal, .Greater, .Greater_Equal:\n		if !proves('),
 'boolskipped':('heap','				return true\n			}\n		}\n		return consume(v, scope, assertion.parts[last])\n','				return true\n			}\n			if part.kind == .True || part.kind == .False {\n				return true\n			}\n		}\n		return consume(v, scope, assertion.parts[last])\n'),
 'boolkeeps':('heap','		if assertion.kind != .Equal {\n','		if assertion.kind == .True || assertion.kind == .False {\n			return true\n		}\n		if assertion.kind != .Equal {\n'),
 'eachfirst':('heap','\t\tfor element in eval_elements(v, scope, assertion) or_return {\n\t\t\tenter_element(scope, assertion, element)\n\t\t\tconsume(','\t\telements := eval_elements(v, scope, assertion) or_return\n\t\tfor element in elements[:min(1, len(elements))] {\n\t\t\tenter_element(scope, assertion, element)\n\t\t\tconsume('),
@@ -350,7 +350,6 @@ M={
 'ownedcovered':('heap','\t\t\t\tcontinue walk\n\t\t\t}\n\t\t}\n\t\treturn false\n\t}\n\treturn true\n','\t\t\t\tcontinue walk\n\t\t\t}\n\t\t}\n\t\tbreak\n\t}\n\treturn true\n'),
 'ownedloan':('heap','\t\t\tloan.reach = join_reach(loan.reach, predicate_reach(holds))\n','\t\t\t_ = holds\n'),
 'ownedposition':('verify','\t\tassume(v, make_not(v.solver, make_less(v.solver, position, first_position)))\n','\t\tassume(v, make_equal(v.solver, position, first_position))\n'),
-'ownedoverflow':('verify','\t\thas_result := false\n','\t\thas_result := true\n'),
 'ownedappended':('verify','make_equal(s, new_length, make_add(s, length, results[0].term))','make_equal(s, new_length, make_add(s, length, make_integer(s, i128(max(len(call.args) - 1, 1)))))'),
 'ownedinjected':('verify','\t\t\tis_done = decide(v, results[0].term)\n','\t\t\tis_done = true\n'),
 'ownedmoved':('verify','\t\t\t\t\t\tv.chunks[array_index].elements[i].value = value\n','\t\t\t\t\t\t_, _ = value, i\n'),
@@ -362,7 +361,7 @@ M={
 'ownedreturned':('verify','\t\tchunk.ranges = ranges[:]\n','\t\t_ = ranges\n'),
 'ownedmany':('heap','holds.predicate.body) && v.unfoldings < MAX_UNFOLDINGS {\n','holds.predicate.body) {\n'),
 'ownedresetloan':('heap','\t\t\t\t\t\tend_loans(v, chunk, range_reason)\n',''),
-'treebound':('heap','want_bound.is_length || !is_same(v, have, want, have_bound^, want_bound^) {','want_bound.is_length {'),
+'treebound':('heap','			if !is_same(v, have, want, have_bound^, want_bound^) {','			if have_bound.is_length != want_bound.is_length {'),
 'treedepth':('heap','\t\t\t\tif path.index == depth {\n','\t\t\t\tif true {\n'),
 'treeinner':('bind','\t\t\tif values[0].root != .Element || values[0].index != each.depth {\n','\t\t\tif values[0].root != .Element {\n'),
 'treekeep':('heap','assertion.kind == .Each && assertion.low == nil && assertion.high == nil\n','assertion.kind == .Each\n'),
@@ -462,6 +461,22 @@ M={
 'libalias':('generics','					case ^ast.Ident, ^ast.Selector_Expr:\n						return nil','					case ^ast.Ident, ^ast.Selector_Expr:\n						break'),
 'libgroup':('generics','							f.is_constant = !param.is_type\n','							_ = param\n'),
 'libvariadic':('verify','				elements[index][i] = convert(v, eval(v, elem) or_return, v.procedure.types[elem], definition[2:])\n','				elements[index][i] = convert(v, eval(v, literal.elems[0]) or_return, v.procedure.types[elem], definition[2:])\n'),
+'compexact':('verify', '\t\tis_exact = proves(v, make_and(s, is_above, is_below),', '\t\tis_exact = true || proves(v, make_and(s, is_above, is_below),'),
+'compbelow':('verify','proves(v, make_and(s, is_above, is_below),','proves(v, is_above if is_below != TRUE else is_above,'),
+'complimit':('verify', ' && is_same_type(v.p, integer.type, type) {\n\t\t\t\tappend(&limits', ' {\n\t\t\t\tappend(&limits'),
+'compwide':('verify', '\tlow, high, is_known := integer_range(v.p, type, word_bits = 32)\n\tis_untyped', '\tlow, high, is_known := integer_range(v.p, type, word_bits = 64)\n\tis_untyped'),
+'compoperator':('verify', '\t\tif operation.operator == operator && operation.left', '\t\tif operation.left'),
+'compoperand':('verify', ' && operation.right == b && operation.type', ' && operation.type'),
+'complater':('verify', '\t\tassume(v, make_equal(s, known.result, exact))\n', '\t\t_ = exact\n'),
+'compless':('heap', '\t\t\treturn make_less(s, a, b), true\n', '\t\t\treturn make_not(s, make_less(s, b, a)), true\n'),
+'compgreater':('heap', '\t\t\treturn make_less(s, b, a), true\n', '\t\t\treturn make_not(s, make_less(s, a, b)), true\n'),
+'compopposite':('proof', '\t\treturn .Greater_Equal, true\n', '\t\treturn .Greater, true\n'),
+'compunsigned':('heap', 'is_known && (low == 0 || path.is_length) {', 'is_known {'),
+'compforget':('heap', '\t\tif is_number && (is_element', '\t\tif is_number && false && (is_element'),
+'complocal':('bind', '\t\t\t\t\tappend(&b.locals, Variable{name = ident.name, type = b', '\t\t\t\t\tappend(&b.locals, Variable{name = "", type = b'),
+'complibrary':('bind', 'path.root == .Unbound && !names.is_library {', 'path.root == .Unbound {'),
+'compdistinct':('bind', ' && types[i] != other {', ' && !is_same_type(p, types[i], other) {'),
+'compfits':('bind','if is_known && !(low','if false && is_known && !(low'),
 }
 only_tests='-tests' in sys.argv
 for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
@@ -476,7 +491,7 @@ for name in [a for a in sys.argv[1:] if a!='-tests'] or M:
     if c.returncode: print(name,c.stderr[:500]); continue
     t=sh('odin test src -out:build/test -define:ODIN_TEST_THREADS=1')
     if only_tests: print(f'{name}: tests {"failed" if t.returncode else "passed"}',flush=True); shutil.rmtree(D); continue
-    o=sh('fuzz/run.sh 400 403 --mode '+('library' if name[:3]=='lib' else {'loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases','gene':'generics','inst':'structures'}.get(name[:4],'tiny'))).stdout
+    o=sh('fuzz/run.sh 400 403 --mode '+('library' if name[:3]=='lib' else {'comp':'numbers','loan':'borrowed','walk':'walking','vars':'variables','fiel':'fields','slic':'slices','arra':'arrays','stru':'literals','exit':'exits','indi':'indirect','behi':'live','cont':'context','next':'iterators','copy':'copies','bool':'booleans','each':'elements','dyna':'dynamic','buil':'builders','enum':'builders','impl':'booleans','kept':'builders','name':'live','back':'returned','past':'previous','nilp':'slices','nile':'elements','owne':'owned','tree':'nested','fixe':'nested','lent':'lent','alia':'aliases','gene':'generics','inst':'structures'}.get(name[:4],'tiny'))).stdout
     found=sum('BUG' in l for l in o.splitlines())
     print(f'{name}: tests {"failed" if t.returncode else "passed"}, bugs with {found} of 4 seeds',flush=True)
     shutil.rmtree(D)

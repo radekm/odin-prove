@@ -23,7 +23,8 @@ proc list_destroy:
 - `p in a`: `p` jde používat, dokud se `a` neresetuje. Je to `nil`, prázdný řetězec, neměnná statická data, například
   řetězcový literál, nebo ukazuje do paměti získané z `a` od jejího posledního resetu. Nikdy nedovoluje `free`. Ukazatele
   přečtené z takové paměti jsou také `in a` a uložit do ní jde jen ukazatele, které jsou `in a`. Adresa globální
-  proměnné `in a` není.
+  proměnné `in a` není. `p` smí být i struktura nebo pole, pak to platí pro všechny ukazatele v nich, viz
+  [níže](#struktury-v-aréně).
 - `p via x`: `p` ukazuje do paměti dosažitelné z `x`, tedy tam, kam se od `x` dá dojít přes libovolný počet ukazatelů. Může to
   být samotné `x`, `x.next.next`, adresa pole `&x.next.value` nebo část řetězce `x.name[1:]`. `p` jde používat, dokud tato
   paměť platí, a také to může být `nil`, prázdný řetězec nebo neměnná statická data. `x` není alokátor. V `ensures` to musí být
@@ -211,6 +212,42 @@ nebo z `each` plyne, že vše dosažitelné je z `a`, viz [níže](#převod-prvk
 Obsah paměti, která je `in a`, si ověřovač nepamatuje, protože ho mohou změnit jiné ukazatele. Dvě čtení `n.child` mohou
 dát různé hodnoty, takže kontrola na `nil` musí použít lokální proměnnou, když je zapnuté `-check-nil` nebo když
 výsledek potřebuje kontrakt. Alokátor do takové paměti uložit jde, ale po přečtení ho použít nejde.
+
+### Struktury v aréně
+
+```
+Item :: struct {
+	name:  string,
+	tags:  [2]string,
+	count: int,
+}
+
+make_item :: proc(name: string, a: Allocator) -> Item {
+	return {name = strings.clone(name, a), count = 1}
+}
+
+rename :: proc(item: ^Item, name: string) {
+	item.name = name
+}
+```
+
+```
+proc make_item:
+    ensures return in a
+
+proc rename:
+    requires name in context.allocator
+    borrows owns item and item^ in context.allocator
+```
+
+`return in a` u struktury znamená totéž co `return.name in a` a to samé pro `return.tags`. Platí pro všechny ukazatele, řezy a
+řetězce v ní, i ve vnořených strukturách a polích pevné délky. Čísla v ní být smí, o těch to nic neříká.
+
+- Struktura sama je hodnota a v aréně být nemusí. `item^ in context.allocator` v `rename` mluví jen o tom, co je ve struktuře, paměť
+  pro `item` popisuje `owns item`.
+- O struktuře, ve které žádné ukazatele nejsou, je takové tvrzení chyba, kromě
+  [generických procedur a predikátů](#generické-struktury).
+- Když je v ní typ, který ověřovač nezná, například mapa, dokázat to nejde.
 
 ### Alokátory z `context`
 
@@ -881,12 +918,8 @@ používají generické predikáty stejně.
 - Argumenty v důkazu smí být jen typy a celá čísla, bez jmen: `^Ring(4, int)`, ne `^Ring(N = 4, T = int)`. Specializace
   `$L/List($T)` tam také není, stačí `List($T)`.
 
-Zatím platí dvě omezení:
-
-- Kontrakt je jeden, takže s hodnotami se pro všechny typy zachází stejně. S `n.value in a` nejde řetězce ze seznamu
-  uvolnit jednotlivě, s `owns n.value from a` nejde použít `List(int)`.
-- `n.value in a` se odmítne, když je `T` struktura nebo pole pevné délky s ukazateli. `List(^Item)` tedy projde, ale `List(Item)`
-  s polem `name: string` ne.
+Kontrakt je zatím jeden, takže s hodnotami se pro všechny typy zachází stejně. S `n.value in a` nejde řetězce ze seznamu
+uvolnit jednotlivě, s `owns n.value from a` nejde použít `List(int)`.
 
 ### Rozporné předpoklady
 

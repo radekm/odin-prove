@@ -24,7 +24,7 @@ proc list_destroy:
 - `p in a`: `p` can be used until `a` is reset. It's `nil`, an empty string, immutable static data such as a string
   literal, or it points to memory allocated from `a` since its last reset. It never allows `free`. Pointers read from such
   memory are `in a` too, and only pointers which are `in a` can be stored there. The address of a global variable isn't
-  `in a`.
+  `in a`. `p` can also be a structure or an array, then it holds for all pointers in them, see [below](#structures-in-an-arena).
 - `p via x`: `p` points to memory reachable from `x`, that is where it's possible to get from `x` through any number of pointers.
   It can be `x` itself, `x.next.next`, the address of a field `&x.next.value` or a part of a string `x.name[1:]`. `p` can be used
   as long as this memory is valid, and it can also be `nil`, an empty string or immutable static data. `x` isn't an allocator. In
@@ -218,6 +218,42 @@ the definition of the predicate or from `each` that everything reachable is from
 The verifier doesn't remember contents of memory which is `in a`, because other pointers can change it. Two reads of
 `n.child` can give different values, so a check for `nil` must use a local variable when `-check-nil` is on or when
 a contract needs the result. An allocator can be stored to such memory, but it can't be used after it's read back.
+
+### Structures in an arena
+
+```
+Item :: struct {
+	name:  string,
+	tags:  [2]string,
+	count: int,
+}
+
+make_item :: proc(name: string, a: Allocator) -> Item {
+	return {name = strings.clone(name, a), count = 1}
+}
+
+rename :: proc(item: ^Item, name: string) {
+	item.name = name
+}
+```
+
+```
+proc make_item:
+    ensures return in a
+
+proc rename:
+    requires name in context.allocator
+    borrows owns item and item^ in context.allocator
+```
+
+For a structure `return in a` means the same as `return.name in a`, and likewise for `return.tags`. It holds for all pointers,
+slices and strings in it, also in nested structures and fixed arrays. There can be numbers too, it says nothing about them.
+
+- The structure itself is a value and doesn't have to be in the arena. `item^ in context.allocator` in `rename` is only about what
+  the structure contains, memory for `item` is described by `owns item`.
+- For a structure without pointers such an assertion is an error, except for
+  [generic procedures and predicates](#generic-structures).
+- When it contains a type which the verifier doesn't know, for example a map, it can't be proved.
 
 ### Allocators from `context`
 
@@ -899,12 +935,8 @@ which aren't generic use generic predicates in the same way.
 - Arguments in a proof can be only types and integers without names: `^Ring(4, int)`, not `^Ring(N = 4, T = int)`. The
   specialization `$L/List($T)` can't be there either, `List($T)` is enough.
 
-There are two limitations for now:
-
-- There is only one contract, so values of all types are treated in the same way. With `n.value in a` strings from the list
-  can't be freed one by one, with `owns n.value from a` `List(int)` can't be used.
-- `n.value in a` is refused when `T` is a structure or a fixed array with pointers. So `List(^Item)` is fine, but `List(Item)`
-  with the field `name: string` isn't.
+There is only one contract for now, so values of all types are treated in the same way. With `n.value in a` strings from the list
+can't be freed one by one, with `owns n.value from a` `List(int)` can't be used.
 
 ### Contradictory assumptions
 

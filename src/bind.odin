@@ -461,7 +461,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		#partial switch path_kind(p, values[0]) {
 		case .Pointer, .Slice, .Dynamic, .String:
 		case .Struct, .Array:
-			if assertion.kind != .Live || is_plain(p, path_type(values[0])) {
+			if assertion.kind == .Owns || is_plain(p, path_type(values[0])) {
 				report(p, .Error, values[0].pos, "expected a pointer, a slice or a string, found type `%s`", path_type(values[0]))
 				return
 			}

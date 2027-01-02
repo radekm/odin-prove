@@ -52,7 +52,8 @@ Modes:
            numbers to memory of the parameter and everywhere else, so they notice when something else leads there
   generics `tiny` or `borrowed` depending on the seed, but procedures are generic, they are called with various types and
            `when` does something else for each of them
-  structures  `tiny` or `borrowed` depending on the seed, but `Node` and predicates are generic, nodes contain a number or a string
+  structures  `tiny` or `borrowed` depending on the seed, but `Node` and predicates are generic, nodes contain a number, a string or
+           a structure
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -84,7 +85,7 @@ make_one :: proc(a: Allocator) -> []string {
 }
 '''.replace('%s','import "core:sys/posix"\n' if mode=='aliases' else '')
 if mode in ('variables','fields'): HEAD+='g0, g1: Node\ngp: ^Node\n'
-if opt.mode=='structures': HEAD=re.sub(r'(next|other|n): \^Node',r'\1: ^Node(V)',HEAD).replace(':: struct {',':: struct($V: typeid) {').replace('value: int }\nPair','value: int, item: V }\nPair')
+if opt.mode=='structures': HEAD='Word :: struct { k: int, s: string, t: [2]string }\n'.join(re.split('(?<=Allocator\n)',re.sub(r'(next|other|n): \^Node',r'\1: ^Node(V)',HEAD).replace(':: struct {',':: struct($V: typeid) {').replace('value: int }\nPair','value: int, item: V }\nPair'),maxsplit=1))
 if mode=='fields': HEAD+='Big :: struct { n0: Node, value: int, n1: Node, link: ^Node }\ngb: Big\n'
 if mode=='arrays': HEAD+='Box :: struct { value: int, ints: [3]int, names: [2]string, links: [2]^Node, nodes: [2]Node }\ngo: Box\ntouched: u8\n'+'''make_node :: proc(a: Allocator) -> ^Node { return new(Node, a) }
 use_S :: proc(s: string) { if len(s) > 0 { touched = s[0] } }
@@ -247,7 +248,7 @@ if mode in ('variables','fields'):
     preds.append('predicate u1(n: ^Node, a: Allocator):\n    owns n and q0(n.next, a)\n')
     preds.append('predicate u2(n: ^Node, a: Allocator):\n    n == nil or (owns n and u2(n.next, a) and n.other in a)\n')
 TY={'b':'bool','R':'(n: ^Node, ok: bool)','O':'^Box','E':'[2]string','F':'[2]^Node','G':'[2]Node','H':'[3]int','L':'^[2]^Node','M':'^[2]string','I':'[]int','W':'[]Node','Z':'[]^Node','B':'^Big','Q':'^^Node','N':'^Node','S':'string','X':'[]string','P':'Pair','V':'Node','C':'^Pair','T':'^string'}
-TY|={'1':'[dynamic]int','2':'[dynamic]string','3':'[dynamic]^Node','4':'[dynamic]u8','5':'^[dynamic]int','6':'^[dynamic]string','7':'^[dynamic]^Node','8':'^[dynamic]u8','K':'^Store','i':'^int','A':'^strings.Builder','U':'^Box','u':'^Ends','j':'Box','J':'(first, last: ^Node)','D':'(res: strings.Builder, err: runtime.Allocator_Error)','Y':'(n: ^Node, err: runtime.Allocator_Error)'}
+TY|={'1':'[dynamic]int','2':'[dynamic]string','3':'[dynamic]^Node','4':'[dynamic]u8','5':'^[dynamic]int','6':'^[dynamic]string','7':'^[dynamic]^Node','8':'^[dynamic]u8','K':'^Store','i':'^int','w':'Word','A':'^strings.Builder','U':'^Box','u':'^Ends','j':'Box','J':'(first, last: ^Node)','D':'(res: strings.Builder, err: runtime.Allocator_Error)','Y':'(n: ^Node, err: runtime.Allocator_Error)'}
 TY|={'sL':'[]^Leaf','dL':'[dynamic]^Leaf','pL':'^[dynamic]^Leaf','sT':'[]string','dT':'[dynamic]string','pT':'^[dynamic]string','sI':'[]Item','dI':'[dynamic]Item','pI':'^[dynamic]Item','L':'^Leaf' if mode=='owned' else '^[2]^Node','n':'int'}
 if mode=='nested': TY|={'E':'^Leaf','C':'^Link','T':'^Tree','U':'^Twin','B':'^Table','R':'[][]^Leaf','F':'[3]^Leaf','M':'^Grid','O':'^Pool','sE':'[]^Leaf','sT':'[]^Tree','dE':'[dynamic]^Leaf'}
 if mode=='lent': TY|={'E':'^Leaf','P':'^Slot','sS':'[]Slot','pS':'^[dynamic]Slot','K':'^Rack','sE':'[]^Leaf'}
@@ -2822,17 +2823,47 @@ def make_generic(p):  # adds the parameter `e: $E`, which is a number or a strin
         if places: x,y=ch((f'free({v}, a)',f'{v}.value = 1'),('',f'free({v}, a)'),(f'{v}.name = ""',f'free({v}, a)')); p.lines.insert(ch(places[-1],R.choice(places)),f'\twhen size_of(E) == 16 {{ if {v} != nil {{ {x} }} }} else {{ if {v} != nil {{ {y} }} }}')
     if R.random()<.7: p.req.append('e in a')
 def use_items(p):  # every procedure with parameters or a result is generic, others choose `V`
-    is_generic=bool(p.params or p.ret); p.type='V' if is_generic else ch('int','string')
-    def choose(x,y): return f'when size_of(V) == 16 {{ {x} }} else {{ {y} }}' if is_generic else x if p.type=='string' else y
+    is_generic=bool(p.params or p.ret); p.type='V' if is_generic else ch('int','string','Word','Word')
+    def choose(x,y):
+        z=re.sub(r'item = (?!.*\.item$)(.*)',lambda m: ch(f'item.s = {m[1]}',f'item = {{s = {m[1]}}}',f'item.t[k % 2] = {m[1]}'),x); z=re.sub(r'item, b',lambda m: ch('item.s, b','item.t[k % 2], b'),z)
+        return f'when V == string {{ {x} }} else when V == Word {{ {z} }} else {{ {y} }}' if is_generic else {'string':x,'Word':z,'int':y}[p.type]
     v='p0' if p.params and p.params[0][1]=='N' else None if p.params else 'n0'
     for _ in range(ch(1,2,2,3) if v else 0):
         places=[i for i,l in enumerate(p.lines) if re.match(r'\t[^\t}]',l) and i>1]
         if not places: break
         c=R.random(); w=ch(v,v,f'{v}.next',f'{v}.other')
         x,y=('V_.item = '+ch('""','"i"','strings.clone("i", a)','strings.clone("i", a)','V_.name'),'V_.item = k') if c<.45 else ('_ = strings.clone(V_.item, b)','V_.item += 1') if c<.85 else ch((f'free(V_, a)','V_.value = 1'),('V_.value = 1','free(V_, a)'))
+        if c<.15: x=y=f'V_.item = {ch(*[n for n,t in p.params if t=="N"])}.item' if p.params else 'V_.item = n0.item'  # the same for all types
         p.lines.insert(R.choice(places),f'\tif {w} != nil {{ '+choose(x,y).replace('V_',w)+' }')
     if v and is_generic and R.random()<.25:  # wrong only for one of the types
         x,y=ch((f'free({v}, a); {v}.value = 1',''),('',f'free({v}, a); {v}.value = 1')); p.lines.insert(len(p.lines)-bool(re.match(r'\treturn\b',p.lines[-1])),f'\tif {v} != nil {{ {choose(x,y)} }}')
+def gen_words(i):  # strings in structures which are passed by value, `in` is often about the wrong allocator
+    p=P(); p.i=i; p.calls=set(); p.params=[]; p.req=[]; p.ens=[]; p.arena={}; p.loops=[]; p.lines=[]; p.ret=None
+    L=lambda x: p.lines.append(chr(9)+x)
+    def change(w,al):
+        x=ch(f'strings.clone("c", {al})',f'strings.clone("c", {al})',f'strings.clone("c", {al})','"l"',f'{w}.s',f'{w}.t[1]'); L(ch(f'{w}.s = {x}',f'{w}.t[0] = {x}',f'{w}.t[1] = {x}',f'{w} = {{s = {x}}}',f'{w}.t = {{{x}, {w}.s}}'))
+    def read(w): L(f'_ = strings.clone({w}.{ch("s","s","t[0]","t[1]","t[k % 2]")}, b)')
+    makers=[q for q in procs if q.kind=='W']; users=[q for q in procs if q.kind=='w']
+    p.kind=ch('W','w') if not makers or not users else ch('W','w','D','D','D')
+    al=ch('a','a','a','b')
+    if p.kind=='W':
+        p.ret='w'; L('w: Word')
+        for _ in range(R.randint(1,3)): change('w',al if R.random()<.85 else ch('a','b'))
+        L('return w'); p.ens.append(f'return in {al}')
+    elif p.kind=='w':
+        p.ret='w'; p.params=[('p0','w')]; w='p0'
+        if R.random()<.7: p.req.append(f'p0 in {al}')
+        if R.random()<.5: read('p0')
+        if R.random()<.5: w='w'; L('w := p0'); change('w',al)
+        L(f'return {w}'); p.ens.append(ch(f'return in {al}',f'return in {al}',f'return in {ch("a","b")}','live return from p0'))
+    else:
+        p.arena={ch('a','a','b'):'borrows'}; ws=[]
+        for j in range(R.randint(1,3)):
+            q=R.choice(users) if ws and R.random()<.7 else R.choice(makers); p.calls.add(q.i)
+            L(f'w{j} := f{q.i}({R.choice(ws)+", " if q.params else ""}k, a, b)'); ws.append(f'w{j}')
+        for _ in range(R.randint(1,3)): ch(lambda: L(f'free_all({R.choice(list(p.arena))})'),lambda: read(R.choice(ws)),lambda: change(R.choice(ws),'a'),lambda: L(f'delete({R.choice(ws)}.s, a)'))()
+        read(R.choice(ws)); read(R.choice(ws))
+    return p
 def generic_args(p,l):
     i=0
     while m:=re.search(r'\bf(\d+)\(',l[i:]):
@@ -2914,8 +2945,9 @@ for rnd in range(ROUNDS):
     old=list(procs); new=[] # in the modes `nested` and `lent` bodies of `old` aren't verified again, it would be slow
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
+        is_word=opt.mode=='structures' and R.random()<.4
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); opt.mode=='generics' and (p.params or p.ret) and R.random()<.7 and make_generic(p); opt.mode=='structures' and use_items(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_words(nxt) if is_word else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); opt.mode=='generics' and (p.params or p.ret) and R.random()<.7 and make_generic(p); opt.mode=='structures' and (use_items(p) if not is_word else setattr(p,'type','V' if p.ret else 'Word')); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:

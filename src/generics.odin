@@ -519,10 +519,6 @@ instantiate :: proc(p: ^Program) {
 					if poly, is_constant := name.derived_expr.(^ast.Poly_Type); is_constant {
 						value := instance.values[poly.type.name]
 						instance.params[index] = value.type if value.constant != "" else "typeid"
-					} else if field.type != nil {
-						if _, is_variadic := field.type.derived_expr.(^ast.Ellipsis); is_variadic {
-							instance.params[index] = strings.concatenate({"..", instance.params[index]}) // it's refused later
-						}
 					}
 					index += 1
 				}

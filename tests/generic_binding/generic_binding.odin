@@ -63,11 +63,3 @@ use_other_same :: proc() {
 	x: Same
 	take_same(x)
 }
-
-variadic :: proc(xs: ..$T) { // the contract is trusted
-}
-
-use_variadic :: proc() {
-	variadic(1) // ERROR: call with a generic or variadic parameter isn't supported yet
-	variadic(1, 2) // ERROR: call with a generic or variadic parameter
-}

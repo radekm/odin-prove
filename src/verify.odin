@@ -1670,11 +1670,7 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 		}
 	}
 	elements := make([][]Value, len(callee.params)) // of slice literals
-	for arg in expr.args { // evaluated in this order, even when they are named
-		value := arg
-		if named, is_named := arg.derived_expr.(^ast.Field_Value); is_named {
-			value = named.value
-		}
+	for value in call.values {
 		index, _ := slice.linear_search(call.args, value)
 		param_type := callee.params[index].type
 		if callee.params[index].is_constant {

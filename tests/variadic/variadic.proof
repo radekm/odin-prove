@@ -1,0 +1,41 @@
+proc sum:
+    loop 1:
+        invariant xs via xs
+
+proc use_sum:
+
+proc longest:
+    ensures live return
+    loop 1:
+        invariant live res
+
+proc total_length:
+
+proc use_names:
+    ensures live return
+
+proc borrow:
+    ensures return via name
+
+proc keep:
+    ensures return via names
+
+proc use_keep:
+
+proc freed:
+    requires owns name from a
+
+proc free_all_names:
+
+proc replace:
+
+proc push:
+    borrows owns to and owns to^
+    loop 1:
+        invariant owns to and owns to^
+
+proc use_generic:
+
+proc anything:
+
+proc use_anything:

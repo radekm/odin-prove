@@ -235,6 +235,15 @@ The types must be the same as in Odin, `int` can't be compared with `u8`. There 
   the call only what `ensures` or `borrows` promise is known about them. When the caller needs the original value, the contract must
   say `s.len == old(s.len)`.
 
+What the verifier knows about arithmetic in the program:
+
+- It knows the exact result of `x + y` and `x - y` when it's proved that the result fits in its type. It's enough that it isn't greater
+  than another value of the same type, for example the length of a slice: after `i < len(xs)` the result of `i + 1` always fits.
+  Otherwise the result could overflow and nothing is known about it. `int` has 32 or 64 bits depending on the target, so 32 are
+  assumed.
+- It knows nothing about results of `*`, `/`, `%` and other operations.
+- The same operation with the same operands always has the same result, even when it isn't known which one.
+
 ## Arenas
 
 ```
@@ -1456,8 +1465,7 @@ proc make_nodes:
         invariant owns nodes from a and each m in nodes[index(other):i]: owns m from a
 ```
 
-To know which elements are left, the verifier needs exact indices. It knows them for `i + 1` and `i - 1`, including `i += 1`, when it's
-sure that the result doesn't overflow, for example after the comparison `i < len(nodes)`. Results of other arithmetic aren't known.
+To know which elements are left, the verifier needs exact indices. Section [Numbers](#numbers) says when it knows the result of `i + 1`.
 
 ### Lending an element or a part
 

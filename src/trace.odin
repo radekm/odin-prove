@@ -331,7 +331,7 @@ term_text :: proc(v: ^Verifier, term: Term, is_pointer := true) -> string {
 }
 
 // Asks the solver whether the goal follows from the facts and writes down the query.
-ask :: proc(v: ^Verifier, goal: Term) -> Answer {
+ask :: proc(v: ^Verifier, goal: Term, description := "") -> Answer {
 	answer := prove(v.solver, v.facts[:], goal)
 	sent := string(v.solver.sent.buf[:])
 	if !v.are_queries_traced && !is_tracing(v) {
@@ -340,7 +340,7 @@ ask :: proc(v: ^Verifier, goal: Term) -> Answer {
 	answer_texts := [Answer]string{.Unknown = "unknown", .Proved = "yes", .Refuted = "no"}
 	v.names = name_terms(v)
 	defer v.names = nil
-	goal_text := "contradiction" if goal == FALSE else term_text(v, goal)
+	goal_text := "contradiction" if goal == FALSE else description if description != "" else term_text(v, goal)
 	trace(v, "prove %s: %s", goal_text, answer_texts[answer])
 	if !v.are_queries_traced || sent == "" {
 		return answer

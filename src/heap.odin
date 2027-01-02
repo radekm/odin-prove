@@ -122,6 +122,14 @@ Integer :: struct {
 	type: string,
 }
 
+// Arithmetic which the program has already done. It would have the same result again.
+Operation :: struct {
+	operator:    tokenizer.Token_Kind,
+	left, right: Term,
+	type:        string, // of the result
+	result:      Term,
+}
+
 // Where a loop is, `name` is how invariants write it.
 Position :: struct {
 	term: Term,
@@ -190,6 +198,7 @@ State :: struct {
 	origins:    [dynamic]Origin,
 	addresses:  [dynamic]Field_Address,
 	integers:   [dynamic]Integer,
+	operations: [dynamic]Operation,
 	arrays:     [dynamic]string, // types of arrays from `Value.array`, its absolute value is from 1
 	shortened:  [dynamic]Term, // pointers of dynamic arrays from which something was removed, longer copies can exist
 	positions:  [dynamic]Position, // for messages
@@ -313,6 +322,7 @@ clone_state :: proc(state: State) -> State {
 	clone.addresses = slice.clone_to_dynamic(state.addresses[:])
 	clone.missing = slice.clone_to_dynamic(state.missing[:])
 	clone.integers = slice.clone_to_dynamic(state.integers[:])
+	clone.operations = slice.clone_to_dynamic(state.operations[:])
 	return clone
 }
 
@@ -412,12 +422,13 @@ add_diagnostic :: proc(v: ^Verifier, kind: Diagnostic_Kind, pos: tokenizer.Pos, 
 	report(v.p, kind, pos, format, ..args)
 }
 
-proves :: proc(v: ^Verifier, goal: Term) -> bool {
+// `description` is for the trace, when the goal is long.
+proves :: proc(v: ^Verifier, goal: Term, description := "") -> bool {
 	if goal == TRUE {
 		return true
 	}
 	if v.step == len(v.steps) {
-		append(&v.steps, Step{answer = ask(v, goal) == .Proved})
+		append(&v.steps, Step{answer = ask(v, goal, description) == .Proved})
 	}
 	v.step += 1
 	return v.steps[v.step - 1].answer

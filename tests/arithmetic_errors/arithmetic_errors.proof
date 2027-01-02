@@ -1,0 +1,35 @@
+proc add:
+    requires y > 0
+    ensures return > x
+
+proc increment:
+    ensures return > x
+
+proc large:
+    requires x <= 2147483647
+    ensures return > x
+
+proc small:
+    ensures return >= x
+
+proc unsigned:
+    ensures return <= x
+
+proc other_type:
+    requires 0 <= y and 0 <= x
+    ensures return >= x
+
+proc different:
+    ensures a == b
+
+proc different_order:
+    ensures a == b
+
+proc different_operator:
+    ensures a == b
+
+proc different_type:
+    ensures is_same
+
+proc different_operand:
+    ensures a == b

@@ -46,6 +46,7 @@ proc list_destroy:
   [níže](#implikace).
 - `==`, `!=`: ukazatel, řez, dynamické pole, řetězec nebo výčet s `nil`, dva ukazatele stejného typu, nebo řetězec s
   `""`. Prázdný řez nebo řetězec nemusí být `nil`, viz [níže](#řezy-a-řetězce).
+- `==`, `!=`, `<`, `<=`, `>`, `>=`: dvě celá čísla, například `s.len <= 8` nebo `return < len(xs)`, viz [níže](#čísla).
 - `x`, `!x`: `x` typu `bool` je `true`, nebo `false`.
 - `name(...)`: predikát deklarovaný ve stejném balíčku. Když používá sám sebe nebo později deklarovaný predikát, musí
   tomu použití předcházet `owns` ukazatele, nebo musí být v [`each`](#each-v-predikátech) o řezu nebo dynamickém poli.
@@ -174,6 +175,59 @@ Ostatní hodnoty výčtu tvrzení rozlišit neumí. Program je porovnávat smí:
 - `ok and err == nil ==> owns n from a` platí, jen když platí obě podmínky. `or` vlevo být nesmí.
 - `A ==> B` je totéž co `!A or B`. Pro `nil` se lépe čte `n == nil or owns n from a`, pro `bool` a chyby `==>`.
 - `else` není potřeba, druhá možnost je další řádek s opačnou podmínkou jako u `base`.
+
+### Čísla
+
+```
+Stack :: struct {
+	data: [CAPACITY]int,
+	len:  int,
+}
+
+CAPACITY :: 8
+
+push :: proc(s: ^Stack, x: int) -> bool {
+	if s.len >= CAPACITY {
+		return false
+	}
+	s.data[s.len] = x
+	s.len += 1
+	return true
+}
+
+find :: proc(xs: []int, x: int) -> int {
+	for y, i in xs {
+		if x == y {
+			return i
+		}
+	}
+	return -1
+}
+```
+
+```
+proc push:
+    borrows owns s and 0 <= s.len and s.len <= CAPACITY
+    ensures old(s.len) <= s.len
+
+proc find:
+    ensures return == -1 or (0 <= return and return < len(xs))
+```
+
+Porovnávat jde celá čísla s nejvýše 64 bity. Na obou stranách smí být:
+
+- parametr, výsledek, proměnná nebo pole struktury, i v `old(...)` a `index(x)`,
+- číslo v desítkové soustavě, i záporné,
+- `len(xs)` řezu, řetězce nebo pole. `len` je vždy vestavěná, i když má balíček vlastní proceduru toho jména,
+- celočíselná konstanta balíčku nebo procedury a `N` z generického parametru, jako je `$N` v `^Ring($N, $T)`. V kontraktech knihovních
+  procedur konstanty použít nejde, jen `N`.
+
+Typy musí být stejné jako v Odinu, `int` s `u8` porovnat nejde. Aritmetika v tvrzeních být nesmí a místo `0 <= i < n` se píše
+`0 <= i and i < n`.
+
+- Pro čtení paměti platí totéž co jinde: `s.len` přes ukazatel jde přečíst, jen když tomu předchází `owns s`.
+- Čísla v paměti smí volaný změnit, i když ji má jen jako [živý parametr](#živé-parametry). Po volání se o nich proto ví jen to, co
+  slibuje `ensures` nebo `borrows`. Když volající potřebuje původní hodnotu, musí kontrakt říkat `s.len == old(s.len)`.
 
 ## Arény
 
@@ -1328,7 +1382,7 @@ proc use:
 `==>`, porovnání a predikáty: `each e in entries: (owns e.key from a and (e.is_used ==> owns e.node from a))`. Samotný řez
 nebo pole musí dál vlastnit předchozí `owns`.
 
-- **Část:** `each n in nodes[i:j]` mluví jen o části. Mez smí být jméno, pole struktury, `len(...)` nebo číslo, bez aritmetiky.
+- **Část:** `each n in nodes[i:j]` mluví jen o části. Mez smí být totéž co v [porovnání čísel](#čísla).
   Musí platit `0 <= i <= j <= len(nodes)`.
 - **Prvky v kódu:** když kód prvek použije, ověřovač ho vyjme sám. Když je pak potřeba celek, musí být každý prvek buď nedotčený,
   nebo jeho současnou hodnotu musí něco vlastnit. Po `free(nodes[i], a)` tedy něco chybí, dokud se tam neuloží nový uzel nebo se
@@ -1999,7 +2053,7 @@ poslední výsledek chyba a `f` má `#optional_allocator_error`, zavolá se `f` 
 ## Gramatika
 
 Odsazení a konce řádků nemají význam, `//` začíná komentář. Klíčová slova se poznají podle pozice, takže proměnná se smí
-jmenovat `from`, `arena` nebo `old`. Predikát se nesmí jmenovat `arena`, `param`, `return`, `old` ani `index`.
+jmenovat `from`, `arena` nebo `old`. Predikát se nesmí jmenovat `arena`, `param`, `return`, `old`, `index` ani `len`.
 
 ```
 file      = { predicate | proc } .
@@ -2014,16 +2068,17 @@ atom      = "owns" operand [ "from" path ]
           | "live" path
           | path "in" path
           | path "via" operand
-          | value ( "==" | "!=" ) value
+          | value ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) value
           | [ "!" ] operand
           | "each" NAME "in" path [ "[" [ bound ] ":" [ bound ] "]" ] ":" atom
-          | NAME "(" [ value { "," value } ] ")"
+          | NAME "(" [ argument { "," argument } ] ")"
           | "(" assertion ")" .
-value     = operand | '""' .
-bound     = operand | NUMBER | "len" "(" operand ")" .
+argument  = operand | '""' .
+value     = argument | bound .
+bound     = operand | [ "-" ] NUMBER | "len" "(" operand ")" .
 operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
 root      = NAME | "nil" | ( "param" | "index" ) "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
-type      = { "^" | "[" [ NUMBER | "dynamic" | [ "$" ] NAME ] "]" } ( "$" NAME | NAME [ "." NAME ] [ "(" argument { "," argument } ")" ] ) .
-argument  = type | NUMBER .
+type      = { "^" | "[" [ NUMBER | "dynamic" | [ "$" ] NAME ] "]" } ( "$" NAME | NAME [ "." NAME ] [ "(" type_arg { "," type_arg } ")" ] ) .
+type_arg  = type | NUMBER .
 ```

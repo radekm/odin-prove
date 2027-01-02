@@ -47,6 +47,7 @@ proc list_destroy:
   [below](#implication).
 - `==`, `!=`: a pointer, a slice, a dynamic array, a string or an enumeration with `nil`, two pointers of the same type,
   or a string with `""`. An empty slice doesn't have to be `nil`.
+- `==`, `!=`, `<`, `<=`, `>`, `>=`: two integers, for example `s.len <= 8` or `return < len(xs)`, see [below](#numbers).
 - `x`, `!x`: the boolean `x` is `true` or `false`.
 - `name(...)`: a predicate declared in the same package. When it uses itself or a predicate declared later, `owns` of
   a pointer must precede that use, or it must be in [`each`](#each-in-predicates) about a slice or a dynamic array.
@@ -178,6 +179,61 @@ as `err == nil`.
 - `ok and err == nil ==> owns n from a` says something only when both conditions hold. `or` can't be on the left side.
 - `A ==> B` is the same as `!A or B`. For `nil` it's better to write `n == nil or owns n from a`, for booleans and errors `==>`.
 - There is no `else`, the other case is another line with the opposite condition as in `base`.
+
+### Numbers
+
+```
+Stack :: struct {
+	data: [CAPACITY]int,
+	len:  int,
+}
+
+CAPACITY :: 8
+
+push :: proc(s: ^Stack, x: int) -> bool {
+	if s.len >= CAPACITY {
+		return false
+	}
+	s.data[s.len] = x
+	s.len += 1
+	return true
+}
+
+find :: proc(xs: []int, x: int) -> int {
+	for y, i in xs {
+		if x == y {
+			return i
+		}
+	}
+	return -1
+}
+```
+
+```
+proc push:
+    borrows owns s and 0 <= s.len and s.len <= CAPACITY
+    ensures old(s.len) <= s.len
+
+proc find:
+    ensures return == -1 or (0 <= return and return < len(xs))
+```
+
+Integers with at most 64 bits can be compared. Both sides can be:
+
+- a parameter, a result, a variable or a field, also in `old(...)`, and `index(x)`,
+- a decimal number, also a negative one,
+- `len(xs)` of a slice, a string or an array. `len` is always the builtin one, even when the package has its own procedure with
+  this name,
+- an integer constant of the package or of the procedure and `N` from a generic parameter, such as `$N` in `^Ring($N, $T)`. Contracts
+  of library procedures can't use constants, only `N`.
+
+The types must be the same as in Odin, `int` can't be compared with `u8`. There can't be any arithmetic in assertions, and
+`0 <= i < n` is written as `0 <= i and i < n`.
+
+- Memory is read in the same way as elsewhere: `s.len` can be read through a pointer only when `owns s` precedes.
+- A called procedure can change numbers in memory, even when it has the memory only as a [live parameter](#live-parameters). So after
+  the call only what `ensures` or `borrows` promise is known about them. When the caller needs the original value, the contract must
+  say `s.len == old(s.len)`.
 
 ## Arenas
 
@@ -1353,8 +1409,8 @@ proc use:
 `or`, `==>`, comparisons and predicates: `each e in entries: (owns e.key from a and (e.is_used ==> owns e.node from a))`.
 The slice or the array itself must still be owned by a preceding `owns`.
 
-- **A part:** `each n in nodes[i:j]` is only about a part. A bound can be a name, a field, `len(...)` or a number, without
-  arithmetic. `0 <= i <= j <= len(nodes)` must hold.
+- **A part:** `each n in nodes[i:j]` is only about a part. A bound can be the same as in
+  [comparisons of numbers](#numbers). `0 <= i <= j <= len(nodes)` must hold.
 - **Elements in the code:** the verifier takes an element out by itself when the code uses it. When the whole is needed again, each
   element must be either untouched, or something must own its current value. So after `free(nodes[i], a)` something is missing
   until a new node is stored there or the element is removed.
@@ -2037,7 +2093,8 @@ once and the loop goes through the elements.
 ## Grammar
 
 Indentation and line breaks have no meaning and `//` starts a comment. Keywords are recognized by their position, so
-variables can be called `from`, `arena` or `old`. Predicates can't be called `arena`, `param`, `return`, `old` or `index`.
+variables can be called `from`, `arena` or `old`. Predicates can't be called `arena`, `param`, `return`, `old`, `index` or
+`len`.
 
 ```
 file      = { predicate | proc } .
@@ -2052,16 +2109,17 @@ atom      = "owns" operand [ "from" path ]
           | "live" path
           | path "in" path
           | path "via" operand
-          | value ( "==" | "!=" ) value
+          | value ( "==" | "!=" | "<" | "<=" | ">" | ">=" ) value
           | [ "!" ] operand
           | "each" NAME "in" path [ "[" [ bound ] ":" [ bound ] "]" ] ":" atom
-          | NAME "(" [ value { "," value } ] ")"
+          | NAME "(" [ argument { "," argument } ] ")"
           | "(" assertion ")" .
-value     = operand | '""' .
-bound     = operand | NUMBER | "len" "(" operand ")" .
+argument  = operand | '""' .
+value     = argument | bound .
+bound     = operand | [ "-" ] NUMBER | "len" "(" operand ")" .
 operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
 root      = NAME | "nil" | ( "param" | "index" ) "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
-type      = { "^" | "[" [ NUMBER | "dynamic" | [ "$" ] NAME ] "]" } ( "$" NAME | NAME [ "." NAME ] [ "(" argument { "," argument } ")" ] ) .
-argument  = type | NUMBER .
+type      = { "^" | "[" [ NUMBER | "dynamic" | [ "$" ] NAME ] "]" } ( "$" NAME | NAME [ "." NAME ] [ "(" type_arg { "," type_arg } ")" ] ) .
+type_arg  = type | NUMBER .
 ```

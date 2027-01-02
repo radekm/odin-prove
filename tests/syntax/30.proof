@@ -1,0 +1,1 @@
+proc g: requires 1 <= x <= 2 // ERROR: comparisons can't be chained, use `and`

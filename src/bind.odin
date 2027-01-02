@@ -127,6 +127,8 @@ Names :: struct {
 	has_results: bool, // otherwise they aren't known yet
 	is_generic:  bool, // types depend on the use of the procedure
 	in_loop:     bool, // it's an invariant, so unnamed results aren't known yet
+	is_library:  bool, // constants of the checked package aren't visible
+	constants:   map[string]Instance_Value, // `$N` of a generic procedure or predicate, types can be there too
 	locals:      []Variable, // later ones hide earlier ones, `entity` is -1 when it has no value outside of the loop's body
 	predicate:   ^Predicate, // the one whose body it is, or nil
 	is_guarded:  bool, // memory owned by `predicate` precedes
@@ -148,6 +150,15 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			}
 		}
 		return false
+	}
+	bind_constant :: proc(p: ^Program, path: ^Path, type, value: string) -> (ok: bool) {
+		number, is_number := strconv.parse_int(value, 10)
+		if !is_number || !is_integer(p, type) || len(path.steps) > 0 {
+			report(p, .Error, path.pos, "`%s` isn't a variable or an integer constant with at most 64 bits", path_text(path^))
+			return
+		}
+		path.root, path.index, path.types = .Number, number, slice.clone([]string{type})
+		return true
 	}
 	bind_path :: proc(p: ^Program, names: ^Names, path: ^Path) -> (ok: bool) {
 		if path.root != .Unbound {
@@ -226,6 +237,10 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 						report(p, .Error, path.pos, "`%s` has a value only in the body of the loop", path.name)
 						return
 					}
+					if p.semantics.entities[local.entity].kind != .Variable {
+						bind_constant(p, path, local.type, p.semantics.entities[local.entity].value) or_return
+						return true
+					}
 					path.root, path.index, type = .Local, local.entity, local.type
 					break
 				}
@@ -246,6 +261,20 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 						}
 						path.root, path.index, type = .Result, i, result.type
 					}
+				}
+			}
+			if constant, is_found := names.constants[path.name]; is_found && path.root == .Unbound {
+				return bind_constant(p, path, constant.type, constant.constant)
+			}
+			if path.root == .Unbound && !names.is_library {
+				entity, is_ambiguous := find_constant(p, path.name)
+				if is_ambiguous {
+					report(p, .Error, path.pos, "several constants are called `%s`", path.name)
+					return
+				}
+				if entity >= 0 {
+					constant := p.semantics.entities[entity]
+					return bind_constant(p, path, p.semantics.types[constant.type], constant.value)
 				}
 			}
 			if path.root == .Unbound {
@@ -291,6 +320,14 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 	path_type :: proc(path: Path) -> string {
 		return path.types[len(path.types) - 1]
 	}
+	check_length :: proc(p: ^Program, path: Path) -> (ok: bool) {
+		#partial switch _, kind := resolve_type(p, path_type(path)); kind {
+		case .Slice, .Dynamic, .Array, .String:
+			return true
+		}
+		report(p, .Error, path.pos, "`%s` has no length, its type is `%s`", path_text(path), path_type(path))
+		return
+	}
 	path_kind :: proc(p: ^Program, path: Path) -> Type_Kind {
 		_, kind := resolve_type(p, path_type(path))
 		return kind
@@ -308,7 +345,7 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 			}
 			can_be_old := false
 			switch assertion.kind {
-			case .Equal, .Not_Equal, .True, .False, .Predicate:
+			case .Equal, .Not_Equal, .Less, .Less_Equal, .Greater, .Greater_Equal, .True, .False, .Predicate:
 				can_be_old = true
 			case .Owns:
 				can_be_old = i == 0
@@ -394,16 +431,11 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 				report(p, .Error, bound.pos, "`%s` didn't exist at the beginning of the procedure", bound.name)
 				return
 			}
-			definition, kind := resolve_type(p, path_type(bound^))
 			if bound.is_length {
-				if kind != .Slice && kind != .Dynamic && kind != .Array && kind != .String {
-					report(p, .Error, bound.pos, "`%s` has no length, its type is `%s`", path_text(bound^), path_type(bound^))
-					return
-				}
+				check_length(p, bound^) or_return
 				continue
 			}
-			_, _, is_integer := integer_range(p, path_type(bound^), word_bits = 64)
-			if kind != .Number || !is_integer || definition == "i128" || definition == "u128" {
+			if !is_integer(p, path_type(bound^)) {
 				report(p, .Error, bound.pos, "expected an integer with at most 64 bits, found type `%s`", path_type(bound^))
 				return
 			}
@@ -480,7 +512,40 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		}
 		names.is_guarded ||= assertion.kind == .Owns && path_kind(p, values[0]) == .Pointer // others can be `nil`
 
-	case .Equal, .Not_Equal:
+	case .Equal, .Not_Equal, .Less, .Less_Equal, .Greater, .Greater_Equal:
+		types: [2]string
+		for value, i in values {
+			types[i] = path_type(value)
+			if value.is_length {
+				check_length(p, value) or_return
+				types[i] = "int"
+			}
+		}
+		if is_integer(p, types[0]) && is_integer(p, types[1]) {
+			for &type in types { // other aliases aren't exported, different names mean that one of the types is `distinct`
+				type = "u8" if type == "byte" else type
+			}
+			for value, i in values {
+				other := types[1 - i]
+				if strings.has_prefix(types[i], "untyped ") {
+					low, high, is_known := integer_range(p, other, word_bits = 64)
+					if is_known && !(low <= i128(value.index) && i128(value.index) <= high) {
+						report(p, .Error, value.pos, "`%s` isn't a value of type `%s`", path_text(value), other)
+						return
+					}
+				} else if !strings.has_prefix(other, "untyped ") && types[i] != other {
+					report(p, .Error, assertion.pos, "only integers of the same type can be compared, found types `%s` and `%s`",
+					       types[0], types[1])
+					return
+				}
+			}
+			break
+		}
+		if assertion.kind != .Equal && assertion.kind != .Not_Equal || values[0].is_length || values[1].is_length {
+			report(p, .Error, assertion.pos, "only integers with at most 64 bits can be compared here, found types `%s` and `%s`",
+			       types[0], types[1])
+			return
+		}
 		a, b := path_kind(p, values[0]), path_kind(p, values[1])
 		CAN_BE_NIL :: bit_set[Type_Kind]{.Pointer, .Slice, .Dynamic, .String, .Enum}
 		is_nil_comparison := a == .Nil && b in CAN_BE_NIL || b == .Nil && a in CAN_BE_NIL
@@ -490,8 +555,8 @@ bind_assertion :: proc(p: ^Program, names: ^Names, assertion: ^Assertion) -> (ok
 		                       (values[0].root == .Empty_String || values[1].root == .Empty_String)
 		if !is_nil_comparison && !is_pointer_comparison && !is_empty_comparison {
 			report(p, .Error, assertion.pos,
-			       "only pointers, slices, strings and enumerations with `nil`, pointers of the same type and strings with " +
-			       "`\"\"` can be compared, found types `%s` and `%s`", path_type(values[0]), path_type(values[1]))
+			       "only integers and pointers of the same type, pointers, slices, strings and enumerations with `nil` and " +
+			       "strings with `\"\"` can be compared, found types `%s` and `%s`", path_type(values[0]), path_type(values[1]))
 			return
 		}
 
@@ -698,6 +763,11 @@ bind_instance :: proc(p: ^Program, names: ^Names, predicate: ^Predicate, values:
 	outer := p.instance
 	p.instance = instance.instance
 	inner := Names{proofs = names.proofs, params = params, predicate = instance, is_generic = true}
+	for name, arg in args {
+		if _, is_number := strconv.parse_int(arg, 10); is_number {
+			inner.constants[name] = {"untyped integer", arg}
+		}
+	}
 	instance.failed = !bind_assertion(p, &inner, instance.body)
 	p.instance = outer
 	if !instance.failed {
@@ -1039,6 +1109,8 @@ bind_contracts :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) -> (
 			results     = procedure.results,
 			has_results = contract.kind == .Ensures,
 			is_generic  = procedure.instance != nil,
+			is_library  = p.exported[procedure.file.fullpath] == nil,
+			constants   = procedure.instance.values if procedure.instance != nil else nil,
 		}
 		if !bind_assertion(p, &names, contract.assertion) {
 			ok = false
@@ -1170,6 +1242,38 @@ make_procedure :: proc(
 		procedure.params = params[:]
 	}
 	return procedure, true
+}
+
+// Finds a constant in the scope of the checked package, `entity` is -1 when there is none.
+find_constant :: proc(p: ^Program, name: string) -> (entity: int, is_ambiguous: bool) {
+	find :: proc(p: ^Program, file: ^ast.File, stmts: []^ast.Stmt, name: string, found: ^[dynamic]int) {
+		for stmt in stmts {
+			#partial switch s in stmt.derived_stmt {
+			case ^ast.When_Stmt: // names in the other branch aren't exported
+				find(p, file, {s.body}, name, found)
+				if s.else_stmt != nil {
+					find(p, file, {s.else_stmt}, name, found)
+				}
+			case ^ast.Block_Stmt:
+				find(p, file, s.stmts, name, found)
+			case ^ast.Value_Decl:
+				for expr in s.names {
+					ident := expr.derived_expr.(^ast.Ident) or_continue
+					index := find_entity(p, file, ident.pos.offset, is_definition = true) if ident.name == name else -1
+					if index >= 0 && p.semantics.entities[index].kind == .Constant && p.semantics.entities[index].type >= 0 {
+						append(found, index)
+					}
+				}
+			}
+		}
+	}
+	found: [dynamic]int // constants private to files can have the same name
+	for path in p.exported {
+		if file := load_file(p, path); file != nil {
+			find(p, file, file.decls[:], name, &found)
+		}
+	}
+	return found[0] if len(found) == 1 else -1, len(found) > 1
 }
 
 // Returns -1 when the identifier isn't exported or refers to several entities.
@@ -2299,6 +2403,7 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			names.proofs, names.params, names.results = b.proofs, b.procedure.params, b.procedure.results
 			names.has_results, names.in_loop, names.locals = true, true, visible[:]
 			names.is_generic = b.procedure.instance != nil
+			names.constants = b.procedure.instance.values if b.procedure.instance != nil else nil
 			for invariant in loop.proof.invariants {
 				if !bind_assertion(b.p, &names, invariant) || !check_live_sources(b.p, b.procedure, invariant, in_loop = true) {
 					b.procedure.failed = true
@@ -2325,6 +2430,17 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 
 	// Binds statements of a block or of a `case`.
 	bind_block :: proc(b: ^Binder, stmts: []^ast.Stmt) {
+		// Constants, types and procedures are visible in the whole block and hide those with the same name outside of it.
+		for stmt in stmts {
+			if decl, is_decl := stmt.derived_stmt.(^ast.Value_Decl); is_decl && !decl.is_mutable {
+				for name in decl.names {
+					ident := name.derived_expr.(^ast.Ident) or_continue
+					index := find_entity(b.p, b.procedure.file, ident.pos.offset, is_definition = true)
+					type := b.p.semantics.entities[index].type if index >= 0 else -1
+					append(&b.locals, Variable{name = ident.name, type = b.p.semantics.types[type] if type >= 0 else "", entity = index})
+				}
+			}
+		}
 		is_changed, is_deferred := false, false
 		for stmt in stmts {
 			b.in_block = true

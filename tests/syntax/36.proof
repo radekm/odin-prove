@@ -1,0 +1,1 @@
+proc g: requires x < 99999999999999999999 // ERROR: expected a decimal number, found

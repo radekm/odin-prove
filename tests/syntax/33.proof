@@ -1,0 +1,1 @@
+proc g: requires x < - y // ERROR: expected a number, found `y`

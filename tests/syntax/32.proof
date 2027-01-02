@@ -1,0 +1,1 @@
+proc g: requires 1 and x // ERROR: expected a comparison, found `and`

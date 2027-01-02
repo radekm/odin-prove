@@ -1,0 +1,1 @@
+proc g: requires len("") == 0 // ERROR: `len` of a literal can't be used, write the number

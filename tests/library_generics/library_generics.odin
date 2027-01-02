@@ -3,6 +3,8 @@ package library_generics
 import sa "core:container/small_array"
 import "core:slice"
 
+LIMIT :: 4
+
 Point :: struct {
 	x, y: int,
 }
@@ -135,4 +137,15 @@ without_contract :: proc(xs: []int) -> bool {
 wrong_contract :: proc() {
 	xs: sa.Small_Array(4, int)
 	_ = sa.cap(xs)
+}
+
+// Constants of this package aren't visible in contracts of the library.
+wrong_constant :: proc() {
+	xs: sa.Small_Array(4, int)
+	_ = sa.space(xs)
+}
+
+outside :: proc(name: string, i: int) -> string {
+	names: sa.Small_Array(4, string)
+	return sa.get(names, i) // ERROR: requires `0 <= index and index < N`, but `index < N` isn't proved
 }

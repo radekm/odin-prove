@@ -418,6 +418,65 @@ something, and for every call:
 only a part of the allocated slice. Procedures which write to `^strings.Builder` need `borrows owns b and owns b.buf`, because
 a builder contains a [dynamic array](#dynamic-arrays).
 
+The contract of a [generic procedure](#generic-procedures) is also written only once and it's used for all types:
+
+```
+trusted proc clone:
+    ensures owns return from allocator and each x in return: x via a
+
+trusted proc sort:
+    borrows owns data and each x in data: live x
+```
+
+```
+sorted :: proc(names: []string, a: Allocator) -> []string {
+	res := slice.clone(names, a)
+	slice.sort(res)
+	return res
+}
+```
+
+```
+proc sorted:
+    ensures owns return from a and each x in return: x via names
+```
+
+`slice.sort` moves the elements, so the caller must own the slice, even if it contains only numbers.
+
+### Variadic parameters
+
+```
+longest :: proc(first: string, others: ..string) -> string {
+	res := first
+	for other in others {
+		if len(other) > len(res) {
+			res = other
+		}
+	}
+	return res
+}
+
+use_longest :: proc(name: string, names: []string) -> string {
+	return longest(name, ..names)
+}
+```
+
+```
+proc longest:
+    ensures live return
+    loop 1:
+        invariant live res
+
+proc use_longest:
+    ensures live return
+```
+
+`others` is an ordinary slice `[]string` in the contract and in the body. `f(1, 2)` means the same as `f({1, 2})`, `f()` passes an
+empty slice and `f(..xs)` passes `xs`.
+
+The slice with separate arguments is on the stack of the caller and it's gone after the call. So the result can't be borrowed
+from it: `longest(name, name)` can't be verified yet, `longest(name, ..names)` can.
+
 ### Live parameters
 
 ```

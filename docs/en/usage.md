@@ -222,6 +222,7 @@ the list with nodes in local variables too.
 - Expressions: variables, constants, values of enumerations, literals, fields, `p^`, `&x`, `&p.field`, `xs[i]`,
   `&xs[i]`, `xs[i:j]`, `len(xs)`, arithmetic, comparisons and calls. `xs` can also be a pointer to an array, a slice or a string.
   A slice literal can be only an argument of a call, `f({1, 2})` or `f([]int{1, 2})`.
+- [Variadic parameters](proofs.md#variadic-parameters) `xs: ..int`, except for `#c_vararg`.
 - Literals of structures and fixed arrays: `Node{value = 1}`, `Node{first, 1}`, `[2]int{1, 2}`. The type can be left out
   where the compiler knows it: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Fields which aren't mentioned are zero.
   The whole literal is evaluated before it's stored, so `t = {x = t.y, y = t.x}` swaps the fields. `{}` is a zero value of
@@ -254,8 +255,8 @@ the list with nodes in local variables too.
   `#caller_expression`, constants and both allocators from `context`. An argument with another default value, for example a
   global variable with a pointer, must be passed explicitly. In library procedures only values written directly in the
   declaration are known, not constants.
-- [Generic procedures](proofs.md#generic-procedures) of the checked package, including `$S/[]$E`, `$N: int`, `$T: typeid`, `where`
-  and groups of procedures.
+- [Generic procedures](proofs.md#generic-procedures) of the checked package and of libraries, including `$S/[]$E`, `$N: int`,
+  `$T: typeid`, `where` and groups of procedures.
 - [Generic structures](proofs.md#generic-structures) with concrete types, such as `List(int)`, also from other packages, and in
   generic procedures with their parameters, such as `^List($T)` and `^$L/List($T)`. The same applies to them as to other types
   with the same name in several packages, see below: names are compared with arguments, like `Node(int)`.
@@ -264,8 +265,8 @@ the list with nodes in local variables too.
   statement in a block, and [procedures for dynamic arrays](proofs.md#dynamic-arrays): `append`, `append_nothing`, `inject_at`,
   `assign_at`, `pop`, `pop_safe`, `pop_front`, `pop_front_safe`, `ordered_remove`, `unordered_remove`, `remove_range`, `clear`,
   `reserve`, `resize` and `shrink`. Variants `non_zero_*` too, but `non_zero_make` and `non_zero_resize` only for elements
-  without pointers and booleans. Some procedures from `core:strings`, `core:unicode` and `core:unicode/utf8` have a contract in
-  the directory [`contracts`](../../contracts), others can be [added](proofs.md#library-procedures). Contracts of packages
+  without pointers and booleans. Some procedures from `core:slice`, `core:strings`, `core:unicode` and `core:unicode/utf8` have a
+  contract in the directory [`contracts`](../../contracts), others can be [added](proofs.md#library-procedures). Contracts of packages
   which aren't a part of Odin can't be written yet.
 - Types from other packages, even if the program never names them: after `m := match.matcher_init(s, "%a+")` fields of `m`
   can be read and used in contracts. The verifier looks for their declarations in the source code, in files for all targets.
@@ -285,7 +286,8 @@ the list with nodes in local variables too.
   a declaration without a value or in a literal which doesn't mention them.
 - Growing a dynamic array in a global variable.
 - Maps, `[dynamic; N]T`, enumerated arrays `[Enum]T`, loops through strings and `#reverse for`.
-- Generic procedures from other packages, a generic procedure as a value, and `size_of` elsewhere than in the condition of `when`.
+- Generic procedures from packages which aren't a part of Odin, a generic procedure as a value, and `size_of` elsewhere than in
+  the condition of `when`.
 - Other conversions of pointers, strings and slices, `transmute` to a boolean, `x when c else y` and `or_else`.
 - Slice literals outside of calls and literals with fields found through `using`.
 - Fields of constants whose type is a structure: the constant can be used, but nothing is known about its pointers and

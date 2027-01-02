@@ -140,6 +140,8 @@ Co to znamená pro důkazy, je v části [Parametry s `#no_alias`](proofs.md#par
 - V přiřazení se nejdřív vyhodnotí adresy vlevo, potom hodnoty vpravo a nakonec se ukládá. `xs[0] = append(&xs, 1)` proto může
   zapsat do starého, už uvolněného bloku.
 - Pojmenované argumenty se vyhodnocují v pořadí, v jakém jsou zapsané, ne v pořadí parametrů.
+- U `xs: ..int` leží argumenty volání `f(1, 2)` na zásobníku volajícího. Další takové volání ve stejné proceduře je může přepsat.
+  `f()` předá `nil`.
 - `p = {p.b, p.a}` hodnoty prohodí, literál se celý vyhodnotí před uložením.
 - `len(f())` u pole pevné délky `f` nezavolá, délka je známá z typu.
 - `case` se vyhodnocují postupně do první shody. `case:` se použije až nakonec, i když je zapsané jako první.

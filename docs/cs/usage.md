@@ -219,6 +219,7 @@ proměnných.
 - Výrazy: proměnné, konstanty, hodnoty výčtů, literály, pole struktur, `p^`, `&x`, `&p.pole`, `xs[i]`, `&xs[i]`,
   `xs[i:j]`, `len(xs)`, aritmetika, porovnání a volání. `xs` může být i ukazatel na pole, řez nebo řetězec. Literál řezu
   smí být jen argumentem volání, `f({1, 2})` nebo `f([]int{1, 2})`.
+- [Variadické parametry](proofs.md#variadické-parametry) `xs: ..int`, kromě `#c_vararg`.
 - Literály struktur a polí pevné délky: `Node{value = 1}`, `Node{first, 1}`, `[2]int{1, 2}`. Typ jde vynechat tam, kde
   ho zná překladač: `n^ = {value = 1}`, `return {}`, `f({value = 1})`. Neuvedená pole struktury jsou nulová. Literál se
   nejdřív celý vyhodnotí a až potom uloží, takže `t = {x = t.y, y = t.x}` pole prohodí. `{}` je nulová hodnota všech
@@ -250,7 +251,7 @@ proměnných.
   `#caller_expression`, konstanty a oba alokátory z `context`. Argument s jinou výchozí hodnotou, například s globální
   proměnnou, ve které je ukazatel, se musí předat výslovně. U knihovních procedur se znají jen hodnoty zapsané přímo
   v deklaraci, ne konstanty.
-- [Generické procedury](proofs.md#generické-procedury) kontrolovaného balíčku, včetně `$S/[]$E`, `$N: int`, `$T: typeid`, `where` a
+- [Generické procedury](proofs.md#generické-procedury) kontrolovaného balíčku a knihoven, včetně `$S/[]$E`, `$N: int`, `$T: typeid`, `where` a
   skupin procedur.
 - [Generické struktury](proofs.md#generické-struktury) s konkrétními typy, například `List(int)`, i z jiných balíčků, a v generických
   procedurách s jejich parametry, například `^List($T)` a `^$L/List($T)`. Pro stejná jména v různých balíčcích platí totéž co
@@ -259,7 +260,7 @@ proměnných.
   řetězce a dynamická pole, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku,
   a [procedury pro dynamická pole](proofs.md#dynamická-pole): `append`, `append_nothing`, `inject_at`, `assign_at`, `pop`,
   `pop_safe`, `pop_front`, `pop_front_safe`, `ordered_remove`, `unordered_remove`, `remove_range`, `clear`, `reserve`, `resize`
-  a `shrink`. Varianty `non_zero_*` také, ale `non_zero_make` a `non_zero_resize` jen pro prvky bez ukazatelů a `bool`. Několik procedur z `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
+  a `shrink`. Varianty `non_zero_*` také, ale `non_zero_make` a `non_zero_resize` jen pro prvky bez ukazatelů a `bool`. Několik procedur z `core:slice`, `core:strings`, `core:unicode` a `core:unicode/utf8` má kontrakt v adresáři
   [`contracts`](../../contracts), další jde [doplnit](proofs.md#knihovní-procedury). Kontrakty balíčků, které nejsou
   součástí Odinu, zatím psát nejde.
 - Typy z jiných balíčků, i když je program nejmenuje: po `m := match.matcher_init(s, "%a+")` jdou číst pole `m` a psát
@@ -278,7 +279,7 @@ proměnných.
   v literálu, který je neuvádí, se neví, že jsou nulová.
 - Zvětšení dynamického pole v globální proměnné.
 - Mapy, `[dynamic; N]T`, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
-- Generické procedury z jiných balíčků, generická procedura jako hodnota a `size_of` jinde než v podmínce `when`.
+- Generické procedury z balíčků, které nejsou součástí Odinu, generická procedura jako hodnota a `size_of` jinde než v podmínce `when`.
 - Ostatní převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
 - Literály řezů mimo volání a literály s poli dostupnými přes `using`.
 - Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.

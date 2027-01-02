@@ -147,6 +147,8 @@ What it means for proofs is described in [Parameters with `#no_alias`](proofs.md
 - An assignment first evaluates addresses on the left, then values on the right, and stores them at the end. So
   `xs[0] = append(&xs, 1)` can write to the old block, which is already freed.
 - Named arguments are evaluated in the order in which they are written, not in the order of parameters.
+- With `xs: ..int` arguments of the call `f(1, 2)` are on the stack of the caller. Another such call in the same procedure can
+  overwrite them. `f()` passes `nil`.
 - `p = {p.b, p.a}` swaps the values, the whole literal is evaluated before it's stored.
 - `len(f())` doesn't call `f` when it returns a fixed array, the length is known from the type.
 - `case` values are evaluated one by one until one matches. `case:` is used last, even when it's written first.

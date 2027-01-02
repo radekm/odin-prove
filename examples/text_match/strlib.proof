@@ -60,8 +60,8 @@ proc pattern_case_insensitive_allocator:
 proc matcher_init:
     ensures res.haystack via haystack and res.iter via haystack and res.pattern via pattern
 
-// Has `#no_bounds_check`.
-trusted proc matcher_find:
+proc matcher_find:
+    borrows owns matcher and live matcher^
 
 // Has `#no_bounds_check` and `word` can be out of bounds of the haystack: its length is -2 for the pattern `()%1`. So nothing
 // is promised about it.
@@ -71,8 +71,8 @@ trusted proc matcher_match:
 // `hello`. So nothing is promised about it.
 trusted proc matcher_capture:
 
-// Has `#no_bounds_check`.
-trusted proc matcher_capture_raw:
+proc matcher_capture_raw:
+    borrows owns matcher and live matcher^
 
 proc matcher_match_iter:
     borrows owns matcher and live matcher^

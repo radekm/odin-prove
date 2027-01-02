@@ -252,6 +252,9 @@ proměnných.
   v deklaraci, ne konstanty.
 - [Generické procedury](proofs.md#generické-procedury) kontrolovaného balíčku, včetně `$S/[]$E`, `$N: int`, `$T: typeid`, `where` a
   skupin procedur.
+- [Generické struktury](proofs.md#generické-struktury) s konkrétními typy, například `List(int)`, i z jiných balíčků, a v generických
+  procedurách s jejich parametry, například `^List($T)` a `^$L/List($T)`. Pro stejná jména v různých balíčcích platí totéž co
+  pro ostatní typy, viz níže, jen se jména porovnávají i s argumenty, například `Node(int)`.
 - Volaná procedura musí mít kontrakt, třeba prázdný. Vestavěné jsou `new`, `free`, `free_all`, `make` a `delete` pro řezy,
   řetězce a dynamická pole, `copy`, `runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD`, která musí být samostatný příkaz v bloku,
   a [procedury pro dynamická pole](proofs.md#dynamická-pole): `append`, `append_nothing`, `inject_at`, `assign_at`, `pop`,
@@ -275,8 +278,7 @@ proměnných.
   v literálu, který je neuvádí, se neví, že jsou nulová.
 - Zvětšení dynamického pole v globální proměnné.
 - Mapy, `[dynamic; N]T`, pole indexovaná výčtem `[Enum]T`, cykly přes řetězce a `#reverse for`.
-- Generické struktury v parametrech a výsledcích, například `^List($T)` i `^List(int)`, generické procedury z jiných balíčků,
-  generická procedura jako hodnota a `size_of` jinde než v podmínce `when`.
+- Generické procedury z jiných balíčků, generická procedura jako hodnota a `size_of` jinde než v podmínce `when`.
 - Ostatní převody ukazatelů, řetězců a řezů, `transmute` na `bool`, `x when c else y` a `or_else`.
 - Literály řezů mimo volání a literály s poli dostupnými přes `using`.
 - Pole konstant, jejichž typem je struktura: konstantu jde použít, ale o jejích ukazatelích a řetězcích se nic neví.

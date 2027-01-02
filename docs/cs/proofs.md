@@ -806,11 +806,87 @@ napsané, pro které typy důkaz selhal, například `with T = ^int: ...`. Když
 
 - `owns x` znamená totéž, jako kdyby byl typ napsaný přímo. `release` tedy může dostat `nil` řez, ale ne `nil` ukazatel.
 - `x in a`, `x via y` a `live x` platí vždy, když typ `x` neobsahuje ukazatele. Jinak by `store(1, a)` nešlo zavolat. Mimo
-  generické procedury je takové tvrzení chyba, protože nic neříká.
+  generické procedury a [predikáty](#generické-struktury) je takové tvrzení chyba, protože nic neříká.
 - `owns x` pro číslo nebo strukturu se odmítne.
 - `$N` jde v kontraktu použít jako každý jiný parametr, `$T: typeid` ne.
 - Procedura, kterou v balíčku nikdo nevolá, se neověří. Souhrn ji vypíše jako `generic and never called`.
 - Smyčky se číslují podle zdrojového kódu, i když jsou ve větvi `when`, která se nepoužije.
+
+### Generické struktury
+
+```
+Node :: struct($T: typeid) {
+	value: T,
+	next:  ^Node(T),
+}
+
+List :: struct($T: typeid) {
+	first: ^Node(T),
+}
+
+push :: proc(list: ^List($T), value: T, a: Allocator) {
+	n := new(Node(T), a)
+	if n != nil {
+		n^ = {value, list.first}
+		list.first = n
+	}
+}
+
+destroy :: proc(list: ^List($T), a: Allocator) {
+	for list.first != nil {
+		n := list.first
+		list.first = n.next
+		free(n, a)
+	}
+}
+
+two_lists :: proc(name: string, a: Allocator) {
+	numbers: List(int)
+	push(&numbers, 1, a)
+	destroy(&numbers, a)
+	names: List(string)
+	push(&names, name, a)
+	destroy(&names, a)
+}
+```
+
+```
+predicate nodes(n: ^Node($T), a: Allocator):
+    n == nil or (owns n from a and n.value in a and nodes(n.next, a))
+
+proc push:
+    requires value in a
+    borrows owns list and nodes(list.first, a)
+
+proc destroy:
+    requires owns list and nodes(list.first, a)
+    ensures owns list
+    loop 1:
+        invariant owns list and nodes(list.first, a)
+
+proc two_lists:
+    requires name in a
+```
+
+Typy parametrů predikátu se píšou stejně jako v Odinu: `^Node($T)`, `^Ring($N, $T)`, `[]$T`, `$T` nebo konkrétní `^Node(int)`. `$T` stojí
+u prvního výskytu, další jsou jen `T`, například `predicate found(n: ^Node($T), value: T)`. Procedury, které generické nejsou,
+používají generické predikáty stejně.
+
+- Typ se odvodí z argumentů. `nodes(nil, a)` je proto chyba, stejně jako volání generické procedury s `nil`.
+- Predikát se kontroluje zvlášť pro každé použití s jinými typy a v chybách je napsané, pro které, například
+  `with T = int: ...`. Tělo generického predikátu, který nikdo nepoužívá, se nekontroluje.
+- `n.value in a` platí vždy, když `T` neobsahuje ukazatele, stejně jako v generických procedurách. Jeden predikát tak stačí pro
+  `List(int)` i `List(string)`.
+- `owns n.value from a` se pro číslo odmítne. Predikát s ním může mít parametr `^Node([]$E)` a používat se jen pro řezy.
+- Argumenty v důkazu smí být jen typy a celá čísla, bez jmen: `^Ring(4, int)`, ne `^Ring(N = 4, T = int)`. Specializace
+  `$L/List($T)` tam také není, stačí `List($T)`.
+
+Zatím platí dvě omezení:
+
+- Kontrakt je jeden, takže s hodnotami se pro všechny typy zachází stejně. S `n.value in a` nejde řetězce ze seznamu
+  uvolnit jednotlivě, s `owns n.value from a` nejde použít `List(int)`.
+- `n.value in a` se odmítne, když je `T` struktura nebo pole pevné délky s ukazateli. `List(^Item)` tedy projde, ale `List(Item)`
+  s polem `name: string` ne.
 
 ### Rozporné předpoklady
 
@@ -1856,5 +1932,6 @@ bound     = operand | NUMBER | "len" "(" operand ")" .
 operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
 root      = NAME | "nil" | ( "param" | "index" ) "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
-type      = { "^" | "[" [ NUMBER | "dynamic" ] "]" } NAME [ "." NAME ] .
+type      = { "^" | "[" [ NUMBER | "dynamic" | [ "$" ] NAME ] "]" } ( "$" NAME | NAME [ "." NAME ] [ "(" argument { "," argument } ")" ] ) .
+argument  = type | NUMBER .
 ```

@@ -129,6 +129,12 @@ set :: proc(#no_alias a: ^int, b: ^int) -> int {
 
 Co to znamená pro důkazy, je v části [Parametry s `#no_alias`](proofs.md#parametry-s-no_alias).
 
+## Generické struktury
+
+- `^D`, kde `D :: distinct List(int)`, jde předat parametru `^List($T)` i `^$L/List($T)`. Uvnitř procedury má parametr typ `^D`, ne
+  `^List(int)`, takže `when type_of(list) == ^D` může zvolit jinou větev, i když je `T` v obou případech `int`.
+- Proceduře s parametrem `^List($T)` nejde předat `nil`, typ není z čeho odvodit.
+
 ## Pořadí vyhodnocení
 
 - V přiřazení se nejdřív vyhodnotí adresy vlevo, potom hodnoty vpravo a nakonec se ukládá. `xs[0] = append(&xs, 1)` proto může

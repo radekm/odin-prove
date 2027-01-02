@@ -822,11 +822,89 @@ several types, it's reported once.
 - `owns x` means the same as if the type was written directly. So `release` can get a slice which is `nil`, but not a pointer
   which is `nil`.
 - `x in a`, `x via y` and `live x` always hold when the type of `x` contains no pointers. Otherwise `store(1, a)` couldn't be
-  called. Outside of generic procedures such an assertion is an error, because it says nothing.
+  called. Outside of generic procedures and [predicates](#generic-structures) such an assertion is an error, because it says
+  nothing.
 - `owns x` is refused for a number or a structure.
 - `$N` can be used in the contract like any other parameter, `$T: typeid` can't.
 - A procedure which nobody calls in the package isn't verified. The summary lists it as `generic and never called`.
 - Loops are numbered by the source code, even those in a branch of `when` which isn't used.
+
+### Generic structures
+
+```
+Node :: struct($T: typeid) {
+	value: T,
+	next:  ^Node(T),
+}
+
+List :: struct($T: typeid) {
+	first: ^Node(T),
+}
+
+push :: proc(list: ^List($T), value: T, a: Allocator) {
+	n := new(Node(T), a)
+	if n != nil {
+		n^ = {value, list.first}
+		list.first = n
+	}
+}
+
+destroy :: proc(list: ^List($T), a: Allocator) {
+	for list.first != nil {
+		n := list.first
+		list.first = n.next
+		free(n, a)
+	}
+}
+
+two_lists :: proc(name: string, a: Allocator) {
+	numbers: List(int)
+	push(&numbers, 1, a)
+	destroy(&numbers, a)
+	names: List(string)
+	push(&names, name, a)
+	destroy(&names, a)
+}
+```
+
+```
+predicate nodes(n: ^Node($T), a: Allocator):
+    n == nil or (owns n from a and n.value in a and nodes(n.next, a))
+
+proc push:
+    requires value in a
+    borrows owns list and nodes(list.first, a)
+
+proc destroy:
+    requires owns list and nodes(list.first, a)
+    ensures owns list
+    loop 1:
+        invariant owns list and nodes(list.first, a)
+
+proc two_lists:
+    requires name in a
+```
+
+Types of parameters of a predicate are written the same way as in Odin: `^Node($T)`, `^Ring($N, $T)`, `[]$T`, `$T`, or a concrete
+`^Node(int)`. `$T` is at the first use, others are only `T`, for example `predicate found(n: ^Node($T), value: T)`. Procedures
+which aren't generic use generic predicates in the same way.
+
+- The type is found from arguments. So `nodes(nil, a)` is an error, the same as calling a generic procedure with `nil`.
+- The predicate is checked separately for each use with different types and errors say for which ones, for example
+  `with T = int: ...`. The body of a generic predicate which nobody uses isn't checked.
+- `n.value in a` always holds when `T` contains no pointers, the same as in generic procedures. So one predicate is enough for
+  both `List(int)` and `List(string)`.
+- `owns n.value from a` is refused for a number. A predicate with it can have the parameter `^Node([]$E)` and be used only for
+  slices.
+- Arguments in a proof can be only types and integers without names: `^Ring(4, int)`, not `^Ring(N = 4, T = int)`. The
+  specialization `$L/List($T)` can't be there either, `List($T)` is enough.
+
+There are two limitations for now:
+
+- There is only one contract, so values of all types are treated in the same way. With `n.value in a` strings from the list
+  can't be freed one by one, with `owns n.value from a` `List(int)` can't be used.
+- `n.value in a` is refused when `T` is a structure or a fixed array with pointers. So `List(^Item)` is fine, but `List(Item)`
+  with the field `name: string` isn't.
 
 ### Contradictory assumptions
 
@@ -1893,5 +1971,6 @@ bound     = operand | NUMBER | "len" "(" operand ")" .
 operand   = path | "old" "(" path ")" .
 path      = root { "." NAME | "^" } .
 root      = NAME | "nil" | ( "param" | "index" ) "(" NAME ")" | "return" [ "(" ( NAME | NUMBER ) ")" ] .
-type      = { "^" | "[" [ NUMBER | "dynamic" ] "]" } NAME [ "." NAME ] .
+type      = { "^" | "[" [ NUMBER | "dynamic" | [ "$" ] NAME ] "]" } ( "$" NAME | NAME [ "." NAME ] [ "(" argument { "," argument } ")" ] ) .
+argument  = type | NUMBER .
 ```

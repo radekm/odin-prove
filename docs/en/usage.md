@@ -214,6 +214,16 @@ The contracts are long, 153 lines for 280 lines of code. They list the nodes whi
 [`old`](proofs.md#values-from-before-the-call) also what has changed and what has stayed the same. Thanks to that callers can use
 the list with nodes in local variables too.
 
+[`examples/small_array`](../../examples/small_array) is an unchanged copy of `core:container/small_array`. All procedures are generic,
+so `use.odin`, which calls them, was added. 19 of its 23 procedures are proved, including all 5 with `#no_bounds_check`:
+
+- `resize` is `trusted`, because it calls `intrinsics.mem_zero`,
+- `push_front`, `pop_front` and `pop_front_safe` are `trusted`, because they write through the result of `slice`. According to its
+  contract it could lead to the length of the array too.
+
+Procedures with `#no_bounds_check` rely on `a.len <= N`, so the contracts require it and promise it back. `consume` therefore
+needs also `count >= 0`, for a negative number it would make the length larger than the array.
+
 ## Supported code
 
 - Statements: declarations of variables, assignments, `if`, `switch` (except for `switch x in y`), `for` with a condition

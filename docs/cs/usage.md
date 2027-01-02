@@ -210,6 +210,17 @@ Kontrakty jsou dlouhé, 153 řádků na 280 řádků kódu. Vyjmenovávají uzly
 [`old`](proofs.md#hodnoty-před-voláním) i to, co se změnilo a co zůstalo. Volající díky tomu může mít uzly i v lokálních
 proměnných.
 
+V [`examples/small_array`](../../examples/small_array) je nezměněný balíček `core:container/small_array`. Všechny procedury jsou
+generické, proto přibyl `use.odin`, který je volá. Dokázaných je 19 z jeho 23 procedur včetně všech 5
+s `#no_bounds_check`:
+
+- `resize` je `trusted`, protože volá `intrinsics.mem_zero`,
+- `push_front`, `pop_front` a `pop_front_safe` jsou `trusted`, protože zapisují přes výsledek `slice`. Ten by podle jejího
+  kontraktu mohl vést i na délku pole.
+
+Procedury s `#no_bounds_check` spoléhají na `a.len <= N`, takže to kontrakty vyžadují a zase slibují. `consume` proto
+potřebuje i `count >= 0`, pro záporné číslo by zvětšila délku za konec pole.
+
 ## Podporovaný kód
 
 - Příkazy: deklarace proměnných, přiřazení, `if`, `switch` (kromě `switch x in y`), `for` s podmínkou nebo

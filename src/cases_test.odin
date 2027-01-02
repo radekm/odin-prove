@@ -107,6 +107,9 @@ test_examples :: proc(t: ^testing.T) {
 trusted: remove_by_proc, remove_by_proc_contextless
 generic and never called, so not verified: iterate_next, iterate_prev, iterator_from_node, iterator_head, iterator_tail
 `)
+	expect_example(t, "small_array", `20 of 20 procedures proved
+trusted: pop_front, pop_front_safe, push_front, resize, runtime.bounds_check_error_loc
+`)
 	expect_example(t, "slashpath", `17 of 17 procedures proved
 trusted: strings.clone, strings.contains, strings.join, strings.last_index, strings.split, utf8.decode_rune_in_string
 `)

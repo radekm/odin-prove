@@ -1,0 +1,86 @@
+// The package is an unchanged copy of `core:container/small_array` from dev-2026-12a, only `use.odin` is added.
+//
+// Some procedures don't check bounds, so `a.len <= N` must hold before each call and it holds after it too.
+
+proc len:
+    ensures return == a.len
+
+proc cap:
+    ensures return == len(a.data)
+
+proc space:
+
+proc slice:
+    borrows owns a and a.len <= N and each x in a.data: live x
+    ensures return via a and a.len == old(a.len)
+
+proc get:
+    ensures return via a
+
+proc get_ptr:
+    borrows owns a and a.len <= N and each x in a.data: live x
+    ensures return via a
+
+proc get_safe:
+    requires a.len <= N
+    ensures return via a
+
+proc get_ptr_safe:
+    borrows owns a and a.len <= N and each x in a.data: live x
+    ensures return via a
+
+proc set:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+// Calls `intrinsics.mem_zero`.
+trusted proc resize:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+proc non_zero_resize:
+    borrows owns a and a.len <= len(a.data) and each x in a.data: live x
+
+proc push_back:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+// Writes through the result of `slice(a)`, which could also lead to `a.len` according to its contract.
+trusted proc push_front:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+proc pop_back:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+// Writes through the result of `slice(a)`, which could also lead to `a.len` according to its contract.
+trusted proc pop_front:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+proc pop_back_safe:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+// Writes through the result of `slice(a)`, which could also lead to `a.len` according to its contract.
+trusted proc pop_front_safe:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+// Without the requirement `consume(&a, -1)` could make `a.len` larger than `N`.
+proc consume:
+    borrows owns a and a.len <= N and each x in a.data: live x
+    requires count >= 0
+
+proc ordered_remove:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+proc unordered_remove:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+proc clear:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+proc push_back_elems:
+    borrows owns a and a.len <= N and each x in a.data: live x
+
+proc inject_at:
+    borrows owns a and a.len <= N and each x in a.data: live x
+    loop 1:
+        invariant owns a and a.len <= N and each x in a.data: live x
+        invariant i < N
+
+proc use:

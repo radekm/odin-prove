@@ -52,16 +52,17 @@ Modes:
            numbers to memory of the parameter and everywhere else, so they notice when something else leads there
   generics `tiny` or `borrowed` depending on the seed, but procedures are generic, they are called with various types and
            `when` does something else for each of them
+  structures  `tiny` or `borrowed` depending on the seed, but `Node` and predicates are generic, nodes contain a number or a string
 """
 import argparse,random,sys,os,subprocess,re,shutil
 ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('seed',type=int)
-ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent','aliases','generics'],default='tiny')
+ap.add_argument('--mode',choices=['general','focused','tiny','borrowed','walking','variables','fields','slices','indirect','arrays','live','literals','exits','context','iterators','copies','booleans','elements','dynamic','builders','returned','previous','owned','nested','lent','aliases','generics','structures'],default='tiny')
 ap.add_argument('--prover',default=os.path.dirname(os.path.abspath(__file__))+'/../build/odin-prove')
 ap.add_argument('--stats',action='store_true',help='print the most frequent reasons of refusal')
 ap.add_argument('--build-flags',default='',help='for `odin build` of accepted procedures')
 opt=ap.parse_args()
-seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else ['tiny','borrowed'][opt.seed%2] if opt.mode=='generics' else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
+seed=opt.seed; mode=['tiny','variables','slices','arrays'][opt.seed%4] if opt.mode in ('literals','exits') else ['tiny','borrowed','variables','slices'][opt.seed%4] if opt.mode=='context' else ['tiny','borrowed'][opt.seed%2] if opt.mode in ('generics','structures') else 'slices' if opt.mode=='indirect' else opt.mode; prover=os.path.abspath(opt.prover)
 NP,ROUNDS,TIMEOUT={'general':(25,8,8),'focused':(12,20,12),'tiny':(25,16,12),'borrowed':(25,16,12),'walking':(25,16,12),'variables':(25,16,12),'fields':(25,16,12),'slices':(25,16,12),'arrays':(25,16,12),'live':(25,16,12),'iterators':(25,16,12),'copies':(25,16,12),'booleans':(25,16,12),'elements':(25,16,12),'dynamic':(25,16,12),'builders':(25,16,12),'returned':(25,16,12),'previous':(25,16,12),'owned':(25,16,15),'nested':(25,16,15),'lent':(25,16,15),'aliases':(25,16,12)}[mode] # procedures in a round
 R=random.Random(seed); W=f'{os.path.dirname(prover)}/fuzz/{opt.mode}_{seed}'
 shutil.rmtree(W,ignore_errors=True); os.makedirs(W+'/v'); os.makedirs(W+'/r')
@@ -83,6 +84,7 @@ make_one :: proc(a: Allocator) -> []string {
 }
 '''.replace('%s','import "core:sys/posix"\n' if mode=='aliases' else '')
 if mode in ('variables','fields'): HEAD+='g0, g1: Node\ngp: ^Node\n'
+if opt.mode=='structures': HEAD=re.sub(r'(next|other|n): \^Node',r'\1: ^Node(V)',HEAD).replace(':: struct {',':: struct($V: typeid) {').replace('value: int }\nPair','value: int, item: V }\nPair')
 if mode=='fields': HEAD+='Big :: struct { n0: Node, value: int, n1: Node, link: ^Node }\ngb: Big\n'
 if mode=='arrays': HEAD+='Box :: struct { value: int, ints: [3]int, names: [2]string, links: [2]^Node, nodes: [2]Node }\ngo: Box\ntouched: u8\n'+'''make_node :: proc(a: Allocator) -> ^Node { return new(Node, a) }
 use_S :: proc(s: string) { if len(s) > 0 { touched = s[0] } }
@@ -235,6 +237,10 @@ for i in range(4):
     nm=f'q{i}'
     cs=[clause(f,t,nm) for f,t in (('next','N'),('other','N'),('name','S'),('names','X'))]
     preds.append(f'predicate {nm}(n: ^Node, a: Allocator):\n    n == nil or ({" and ".join(["owns n from a"]+[c for c in cs if c])})\n')
+if opt.mode=='structures':  # `in` says nothing about numbers, without it strings can't be used
+    for i in range(4):
+        if R.random()<.7: preds[i]=preds[i].replace('owns n from a',ch('owns n from a and n.item in a','owns n from a and n.item in a and n.item in a'),1)
+        preds[i]=preds[i].replace('^Node','^Node($V)')
 if mode=='dynamic': preds.append('predicate st(s: Store, a: Allocator):\n    owns s.names from a and owns s.nodes from a\n')
 if mode in ('variables','fields'):
     preds.append('predicate u0(n: ^Node, a: Allocator):\n    owns n and n.next in a\n')
@@ -2815,6 +2821,18 @@ def make_generic(p):  # adds the parameter `e: $E`, which is a number or a strin
         places=[i for i,l in enumerate(p.lines) if re.match(r'\t[^\t}]',l) and i>1]
         if places: x,y=ch((f'free({v}, a)',f'{v}.value = 1'),('',f'free({v}, a)'),(f'{v}.name = ""',f'free({v}, a)')); p.lines.insert(ch(places[-1],R.choice(places)),f'\twhen size_of(E) == 16 {{ if {v} != nil {{ {x} }} }} else {{ if {v} != nil {{ {y} }} }}')
     if R.random()<.7: p.req.append('e in a')
+def use_items(p):  # every procedure with parameters or a result is generic, others choose `V`
+    is_generic=bool(p.params or p.ret); p.type='V' if is_generic else ch('int','string')
+    def choose(x,y): return f'when size_of(V) == 16 {{ {x} }} else {{ {y} }}' if is_generic else x if p.type=='string' else y
+    v='p0' if p.params and p.params[0][1]=='N' else None if p.params else 'n0'
+    for _ in range(ch(1,2,2,3) if v else 0):
+        places=[i for i,l in enumerate(p.lines) if re.match(r'\t[^\t}]',l) and i>1]
+        if not places: break
+        c=R.random(); w=ch(v,v,f'{v}.next',f'{v}.other')
+        x,y=('V_.item = '+ch('""','"i"','strings.clone("i", a)','strings.clone("i", a)','V_.name'),'V_.item = k') if c<.45 else ('_ = strings.clone(V_.item, b)','V_.item += 1') if c<.85 else ch((f'free(V_, a)','V_.value = 1'),('V_.value = 1','free(V_, a)'))
+        p.lines.insert(R.choice(places),f'\tif {w} != nil {{ '+choose(x,y).replace('V_',w)+' }')
+    if v and is_generic and R.random()<.25:  # wrong only for one of the types
+        x,y=ch((f'free({v}, a); {v}.value = 1',''),('',f'free({v}, a); {v}.value = 1')); p.lines.insert(len(p.lines)-bool(re.match(r'\treturn\b',p.lines[-1])),f'\tif {v} != nil {{ {choose(x,y)} }}')
 def generic_args(p,l):
     i=0
     while m:=re.search(r'\bf(\d+)\(',l[i:]):
@@ -2832,6 +2850,14 @@ def src(p,run=False):
             if p.i in generics and t=='N': type='^$T' if is_first else random.Random(f'{p.i} {n}').choice(['^T','^Node']); is_first=False
             ps+=f'{n}: {type}, '
         return f'f{p.i} :: proc({ps}k: int, a, b: Allocator{", e: $E" if p.i in generics else ""}){" -> "+TY[p.ret] if p.ret else ""} {{\n{lines}\n}}\n'
+    if opt.mode=='structures':
+        is_known=p.type!='V'; ps=''
+        for n,t in p.params:
+            type=re.sub(r'\bNode\b',f'Node({"" if is_known else "$"}V)',TY[t]); ps+=f'{n}: {type}, '; is_known|='$' in type
+        if not is_known: ps='$V: typeid, '+ps  # nothing else says which one it is
+        def typed(m): q=BYI(int(m[1])); return m[0]+(p.type+', ' if not any('Node' in TY[t] for _,t in q.params) else '')
+        lines=re.sub(r'\bf(\d+)\(',typed,re.sub(r'\bNode\b',f'Node({p.type})','\n'.join(p.lines)))
+        return f'f{p.i} :: proc({ps}k: int, a, b: Allocator){" -> "+re.sub(r"Node",f"Node({p.type})",TY[p.ret]) if p.ret else ""} {{\n{lines}\n}}\n'
     ps=''.join(f'{n}: {TY[t]}, ' for n,t in p.params); als=''.join(f', {x}: Allocator' if p.style[x]=='param' else f', {x} := {CTX[x]}' for x in 'ab' if p.style[x]!='context')
     return f'f{p.i} :: proc({ps}k: int{als}){" -> "+(TY[p.ret] if p.ret else p.fails) if p.ret or p.fails else ""} {{\n'+render('\n'.join(p.lines),run)+'\n}\n'
 def render(s,run):
@@ -2889,7 +2915,7 @@ for rnd in range(ROUNDS):
     for _ in range(NP):
         is_exit=opt.mode=='exits' and R.random()<.3
         is_context=opt.mode=='context' and R.random()<.5
-        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); opt.mode=='generics' and (p.params or p.ret) and R.random()<.7 and make_generic(p); new.append(p)
+        p=gen_exits(nxt) if is_exit else gen_context(nxt) if is_context else {'general':gen,'focused':gen_focused,'tiny':gen_tiny,'borrowed':gen_tiny,'walking':gen_tiny,'variables':gen_variables,'fields':gen_variables,'slices':gen_slices,'arrays':gen_arrays,'live':gen_live,'iterators':gen_iterators,'copies':gen_copies,'booleans':gen_booleans,'elements':gen_elements,'dynamic':gen_dynamic,'builders':gen_builders,'returned':gen_returned,'previous':gen_previous,'owned':gen_owned,'nested':gen_nested,'lent':gen_lent,'aliases':gen_aliases}[mode](nxt); nxt+=1; fix(p); opt.mode=='literals' and literalize(p); opt.mode=='indirect' and indirect(p); opt.mode=='context' and not is_context and use_context(p); opt.mode=='exits' and not is_exit and add_exits(p); opt.mode=='generics' and (p.params or p.ret) and R.random()<.7 and make_generic(p); opt.mode=='structures' and use_items(p); new.append(p)
     procs[:]=old+new; total+=len(new)
     text=HEAD; line=text.count('\n')+1; where=[]
     for p in procs:
@@ -2909,7 +2935,7 @@ for rnd in range(ROUNDS):
             i=int(re.findall(r'^proc f(\d+):',''.join(open(W+'/v/a.proof').readlines()[:int(m[2])]),re.M)[-1]); bad|={i}|{q.i for q in procs if i in q.calls}; continue
         for x,y,i in where:
             if x<=int(m[2])<y: bad.add(i); kk=re.sub('`[^`]*`','_',m[4])[:70]; msgs[kk]=msgs.get(kk,0)+1
-    while opt.mode=='generics' and (more:={p.i for p in procs if p.calls&bad}-bad): bad|=more # generic ones are verified when they get their first caller
+    while opt.mode in ('generics','structures') and (more:={p.i for p in procs if p.calls&bad}-bad): bad|=more # generic ones are verified when they get their first caller
     procs[:]=[p for p in procs if p.i not in bad]
 BY={p.i:p for p in procs}
 dr=[p.i for p in procs if not p.params and p.ret is None]

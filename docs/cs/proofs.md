@@ -410,6 +410,65 @@ volání:
 alokovaného řezu. Procedury, které zapisují do `^strings.Builder`, potřebují `borrows owns b and owns b.buf`, protože builder
 obsahuje [dynamické pole](#dynamická-pole).
 
+Kontrakt [generické procedury](#generické-procedury) se také píše jen jednou a použije se pro všechny typy:
+
+```
+trusted proc clone:
+    ensures owns return from allocator and each x in return: x via a
+
+trusted proc sort:
+    borrows owns data and each x in data: live x
+```
+
+```
+sorted :: proc(names: []string, a: Allocator) -> []string {
+	res := slice.clone(names, a)
+	slice.sort(res)
+	return res
+}
+```
+
+```
+proc sorted:
+    ensures owns return from a and each x in return: x via names
+```
+
+`slice.sort` prvky přesouvá, takže řez musí volající vlastnit, i když jsou v něm jen čísla.
+
+### Variadické parametry
+
+```
+longest :: proc(first: string, others: ..string) -> string {
+	res := first
+	for other in others {
+		if len(other) > len(res) {
+			res = other
+		}
+	}
+	return res
+}
+
+use_longest :: proc(name: string, names: []string) -> string {
+	return longest(name, ..names)
+}
+```
+
+```
+proc longest:
+    ensures live return
+    loop 1:
+        invariant live res
+
+proc use_longest:
+    ensures live return
+```
+
+`others` je v kontraktu i v těle obyčejný řez `[]string`. `f(1, 2)` znamená totéž co `f({1, 2})`, `f()` předá prázdný řez a `f(..xs)`
+předá `xs`.
+
+Řez s jednotlivými argumenty leží na zásobníku volajícího a po volání zaniká. Výsledek z něj proto vypůjčený být nemůže:
+`longest(name, name)` zatím ověřit nejde, `longest(name, ..names)` ano.
+
 ### Živé parametry
 
 ```

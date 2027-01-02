@@ -1184,7 +1184,7 @@ vrátí například `strings.clone`.
 - Prázdná část nemusí být `nil`: `delete(xs[:0], a)` by uvolnil celý blok. Kontrakt procedury, jejíž výsledek má jít předat
   `delete`, proto musí říkat `owns return from a`. Prázdná část ho nesplňuje, `nil` ano, protože není co uvolnit.
 - Za `xs[i]` ověřovač předpokládá, že `i` je v mezích, protože program by jinak skončil. Index, který je mimo meze vždy, je
-  chyba.
+  chyba. Pro `#no_bounds_check` platí [jiná pravidla](#meze-bez-kontroly).
 - `xs[i:j]` paměť nečte, takže `xs` tam živý být nemusí.
 - `p[i]`, `p[i:j]` a `len(p)` pro `p: ^[]T` nebo `p: ^string` znamenají `p^[i]`, `p^[i:j]` a `len(p^)`. Čtou řez přes `p`,
   takže živý musí být i `p` a nesmí být `nil`. Ani `p[:]` není adresa: když se `p^` potom změní, část zůstane, jaká byla.
@@ -1216,6 +1216,46 @@ without_slash :: proc(path: string, a: Allocator) -> string {
 proc without_slash:
     ensures return in a
 ```
+
+### Meze bez kontroly
+
+S `#no_bounds_check` program meze nekontroluje, takže u `xs[i]` a `xs[i:j]` musí být dokázané, že jsou v mezích:
+
+```
+sum_first :: proc(xs: []int, n: int) -> (total: int) #no_bounds_check {
+	assert(0 <= n && n <= len(xs))
+	for i in 0 ..< n {
+		total += xs[i]
+	}
+	return
+}
+
+last_positive :: proc(xs: []int) -> int #no_bounds_check {
+	i := len(xs) - 1
+	for i >= 0 && xs[i] <= 0 {
+		i -= 1
+	}
+	return i
+}
+```
+
+```
+proc sum_first:
+
+proc last_positive:
+    ensures return < len(xs)
+    loop 1:
+        invariant i < len(xs)
+```
+
+- Direktiva může být u procedury, bloku i jiného příkazu, `#bounds_check` uvnitř kontrolu zase zapne. Ověřovač se řídí
+  stejnými pravidly jako překladač, viz [co může překvapit](odin.md#no_bounds_check).
+- Vyloučit se musí i záporný index, kromě typů bez znaménka. Index typu `u8` je v mezích `[256]T` vždy.
+- `assert(c)` slibuje, že po něm platí `c`, protože program by jinak skončil. Totéž platí pro `ensure`, `assert_contextless`
+  a `ensure_contextless`. Po `runtime.bounds_check_error_loc(loc, i, n)` se ví, že `0 <= i and i < n`.
+- `assert`, který selže vždy, je chyba, kromě `assert(false)`, který říká, že se sem program nedostane. Ověřovač nekontroluje,
+  jestli je to pravda.
+- Operace s dynamickými poli, například `pop` a `ordered_remove`, meze kontrolují i s `#no_bounds_check`.
 
 ### Ukazatele v prvcích
 

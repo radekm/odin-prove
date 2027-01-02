@@ -82,6 +82,17 @@ test_summary :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_disabled_asserts :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	p, ok := check(#directory + "/../tests/asserts", {"-disable-assert"})
+	testing.expect(t, ok)
+	testing.expect_value(t, summarize(p), `3 of 10 procedures proved
+not proved: check_pointer, get, get_contextless, get_named, in_loop, index, unreachable_place
+trusted: runtime.bounds_check_error_loc
+`)
+}
+
+@(test)
 test_examples :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	expect_example :: proc(t: ^testing.T, name, expected: string) {

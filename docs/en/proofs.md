@@ -1207,7 +1207,7 @@ for strings, which are returned for example by `strings.clone`.
   `delete`, the contract must therefore say `owns return from a`. An empty part doesn't satisfy it, `nil` does, because there is
   nothing to free.
 - After `xs[i]` the verifier assumes that `i` is in bounds, because the program would end otherwise. An index which is always
-  out of bounds is an error.
+  out of bounds is an error. [Other rules](#unchecked-bounds) hold for `#no_bounds_check`.
 - `xs[i:j]` doesn't read memory, so `xs` doesn't have to be live there.
 - `p[i]`, `p[i:j]` and `len(p)` for `p: ^[]T` or `p: ^string` mean `p^[i]`, `p^[i:j]` and `len(p^)`. They read the slice
   through `p`, so `p` must be live too and it can't be `nil`. Not even `p[:]` is an address: when `p^` changes later, the
@@ -1241,6 +1241,47 @@ without_slash :: proc(path: string, a: Allocator) -> string {
 proc without_slash:
     ensures return in a
 ```
+
+### Unchecked bounds
+
+With `#no_bounds_check` the program doesn't check bounds, so for `xs[i]` and `xs[i:j]` it must be proved that they are in bounds:
+
+```
+sum_first :: proc(xs: []int, n: int) -> (total: int) #no_bounds_check {
+	assert(0 <= n && n <= len(xs))
+	for i in 0 ..< n {
+		total += xs[i]
+	}
+	return
+}
+
+last_positive :: proc(xs: []int) -> int #no_bounds_check {
+	i := len(xs) - 1
+	for i >= 0 && xs[i] <= 0 {
+		i -= 1
+	}
+	return i
+}
+```
+
+```
+proc sum_first:
+
+proc last_positive:
+    ensures return < len(xs)
+    loop 1:
+        invariant i < len(xs)
+```
+
+- The directive can be at a procedure, a block or another statement, `#bounds_check` inside of it turns the check on again. The
+  verifier follows the same rules as the compiler, see [what can be surprising](odin.md#no_bounds_check).
+- Negative indices must be ruled out too, except for unsigned types. An index of type `u8` is always in bounds of `[256]T`.
+- `assert(c)` promises that `c` holds after it, because the program ends otherwise. The same applies to `ensure`,
+  `assert_contextless` and `ensure_contextless`. After `runtime.bounds_check_error_loc(loc, i, n)` it's known that
+  `0 <= i and i < n`.
+- An `assert` which always fails is an error, except for `assert(false)`, which says that the program can't get there. The
+  verifier doesn't check that it's true.
+- Operations on dynamic arrays, such as `pop` and `ordered_remove`, check bounds even with `#no_bounds_check`.
 
 ### Pointers in elements
 

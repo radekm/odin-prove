@@ -110,6 +110,26 @@ for x, i in xs { // 2, 4 remain from 1, 2, 3, 4
 - When the index calls a procedure which changes the slice, `xs[f(&xs)]` uses the old pointer but the new length, so it can read
   behind the end. `xs[f(&xs):]` uses the new slice.
 
+## `#no_bounds_check`
+
+- It applies to everything in the procedure, in the block or in the statement, but not to called or nested procedures.
+- A deferred statement is checked according to the place where it's executed, not where it's written. In a
+  block with the directive it isn't checked at the end of the block. Neither is it checked here:
+
+```
+set :: proc(xs: []int, i: int) {
+	defer xs[i] = 1 // `return` executes it
+	#no_bounds_check return
+}
+```
+
+  The same holds for `break`, `continue` and `or_return`. `#no_bounds_check defer xs[i] = 1` is therefore always checked, unless the
+  directive is also around it.
+- `#no_bounds_check when` applies to statements of the chosen branch. A `defer` in the branch belongs to the block around `when`,
+  so the directive doesn't apply to it.
+- It also turns off the check of `#unroll(n, tail=.None)` that the number of iterations is a multiple of `n`. The program then
+  silently skips the last iterations.
+
 ## `#no_alias`
 
 `#no_alias` on a parameter promises that nothing else leads to its memory during the call. The compiler turns it into `noalias` for

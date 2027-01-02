@@ -302,6 +302,9 @@ verify :: proc(p: ^Program) -> (ok: bool) {
 					case .Pop:
 						add_diagnostic(v, .Error, e.pos, "`%s` always fails, because the array is empty", text)
 						continue
+					case .Assert:
+						add_diagnostic(v, .Error, e.pos, "`%s` always fails", text)
+						continue
 					case .Remove, .Remove_Range, .Inject:
 						add_diagnostic(v, .Error, e.pos, "`%s` is always out of bounds", text)
 						continue
@@ -1135,12 +1138,27 @@ add_part :: proc(v: ^Verifier, base: Term, memory, type, text: string, offset, l
 // The index as the program checks it. Larger types could be truncated before the check.
 index_term :: proc(v: ^Verifier, value: Value, type: string) -> Term {
 	definition, _ := resolve_type(v.p, type)
-	is_exact := value.term != OPAQUE && definition != "i128" && definition != "u128"
-	return value.term if is_exact else make_symbol(v.solver, .Int)
+	if value.term == OPAQUE || definition == "i128" || definition == "u128" {
+		return make_symbol(v.solver, .Int)
+	}
+	if low, high, is_known := integer_range(v.p, type, word_bits = 64); is_known && low == 0 {
+		assume(v, make_not(v.solver, make_less(v.solver, value.term, make_integer(v.solver, 0))))
+		assume(v, make_not(v.solver, make_less(v.solver, make_integer(v.solver, high), value.term)))
+	}
+	return value.term
 }
 
-// The path ends when the index is out of bounds, because the program does too.
+// The path ends when the index is out of bounds, because the program does too. Without this check in the program it must be
+// proved. Calls always check their conditions, `assert` too.
 check_bounds :: proc(v: ^Verifier, expr: ^ast.Expr, is_inside: Term) -> (ok: bool) {
+	if _, is_call := expr.derived_expr.(^ast.Call_Expr); v.unchecked && !is_call {
+		trace(v, "check: `%s` is in bounds", expr_text(v, expr))
+		if !proves(v, is_inside) {
+			fail(v, expr.pos, "`%s` isn't proved to be in bounds, and because of `#no_bounds_check` the program doesn't check it",
+			     expr_text(v, expr))
+			return
+		}
+	}
 	can_pass := !proves(v, make_not(v.solver, is_inside))
 	if !can_pass && proves(v, FALSE) {
 		return // the path can't happen
@@ -1889,6 +1907,12 @@ eval_call :: proc(v: ^Verifier, expr: ^ast.Call_Expr) -> (results: []Value, ok: 
 			find_owned_arena(v, allocator, expr.pos, fmt.aprintf("`%s`", expr_text(v, expr))) or_return
 			v.guard = allocator
 		}
+
+	case .Assert:
+		if expr_text(v, call.args[0]) == "false" {
+			return // the program should never get here, so it isn't an error that it always fails
+		}
+		check_bounds(v, expr, args[0].term) or_return
 
 	case .None:
 		is_possible :: proc(v: ^Verifier, state: State) -> bool {
@@ -2674,6 +2698,13 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	}
 	v.pos = stmt.pos
 	v.unfoldings = 0
+	was_unchecked := v.unchecked
+	if .No_Bounds_Check in stmt.state_flags {
+		v.unchecked = true
+	} else if .Bounds_Check in stmt.state_flags {
+		v.unchecked = false
+	}
+	is_unchecked := v.unchecked
 	#partial switch _ in stmt.derived_stmt {
 	case ^ast.Block_Stmt, ^ast.Empty_Stmt:
 	case:
@@ -2692,7 +2723,7 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 
 	case ^ast.Value_Decl:
 		if !s.is_mutable {
-			return {}, true
+			break
 		}
 		values, types := eval_list(v, s.values, len(s.names)) or_return
 		for name, i in s.names {
@@ -2787,7 +2818,7 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			if flow.kind != .Fallthrough {
 				break
 			}
-			flow = {}
+			flow, v.unchecked = {}, is_unchecked
 		}
 		if flow.kind == .Break {
 			label := s.label.derived_expr.(^ast.Ident).name if s.label != nil else ""
@@ -2839,6 +2870,9 @@ exec_stmt :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 			resize(&v.locals, visible)
 		}
 	}
+	if flow.kind == .Next { // otherwise deferred statements are executed in the same way as the jump
+		v.unchecked = was_unchecked
+	}
 	return flow, true
 }
 
@@ -2852,10 +2886,15 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 	includes_high, is_interval: bool
 	iterator: ^ast.Expr // `next(&it)` of `for x in next(&it)`
 	array: Iterated_Array // of other range loops
+	is_unchecked := v.unchecked
 	#partial switch s in stmt.derived_stmt {
 	case ^ast.For_Stmt:
 		cond, post, body = s.cond, s.post, s.body
 	case ^ast.Range_Stmt:
+		if is_unchecked && len(s.unroll_args) > 1 { // `tail=.None` would silently skip the last iterations
+			stop_unsupported(v, s.pos, "`tail` of `#unroll` with `#no_bounds_check`")
+			return
+		}
 		range, body = s, s.body
 		low, high, includes_high, is_interval = range_bounds(s.expr)
 		if is_interval {
@@ -2947,7 +2986,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 				return nil
 			case ^ast.Call_Expr:
 				call := finder.v.procedure.calls[n] or_break
-				finder.changes_memory = true
+				finder.changes_memory ||= call.callee.builtin != .Assert
 				array := changed_array(call) if call.callee.builtin in ARRAY_BUILTINS else nil
 				entity := root_entity(finder.v, array) if array != nil else -1
 				if entity >= 0 && entity not_in finder.v.p.globals {
@@ -3135,6 +3174,7 @@ exec_loop :: proc(v: ^Verifier, stmt: ^ast.Stmt) -> (flow: Flow, ok: bool) {
 		flow = exec_stmt(v, body) or_return
 		is_own := flow.label == "" || flow.label == loop.label
 		if flow.kind == .Next || flow.kind == .Continue && is_own {
+			v.unchecked = is_unchecked
 			exec_stmt(v, post) or_return
 			v.pos = stmt.pos
 			if keeps_slice {

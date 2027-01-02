@@ -147,17 +147,6 @@ library_generic :: proc(xs: []int) {
 	slice.zero(xs) // ERROR: `slice.zero` has no contract
 }
 
-without_bounds_checks :: proc(xs: []int, i: int) -> int #no_bounds_check { // ERROR: `#no_bounds_check` isn't supported yet
-	return xs[i]
-}
-
-without_some_bounds_checks :: proc(xs: []int, i: int) {
-	#no_bounds_check { // ERROR: `#no_bounds_check` isn't supported yet
-		xs[i] = 1
-	}
-	#no_bounds_check xs[i] = 1 // ERROR: `#no_bounds_check` isn't supported yet
-}
-
 anonymous :: proc() {
 	f := proc() {} // ERROR: procedure without a name isn't supported yet
 	_ = f

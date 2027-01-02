@@ -1,0 +1,21 @@
+proc get:
+
+proc get_named:
+
+proc get_contextless:
+
+proc get_checked_by_runtime:
+
+proc get_next:
+
+proc unreachable_place:
+    borrows owns p
+
+proc check_pointer:
+
+proc in_loop:
+
+proc index:
+    ensures 0 <= return and return == i
+
+proc use_index:

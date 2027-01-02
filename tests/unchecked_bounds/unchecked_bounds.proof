@@ -1,0 +1,42 @@
+proc sum:
+
+proc last:
+
+proc get_unsigned:
+
+proc part_unsigned:
+
+proc translate:
+
+proc statements:
+
+proc parts:
+
+proc repeated:
+
+proc deferred:
+
+proc deferred_checked:
+
+proc checked_return:
+
+proc post_statement:
+
+proc after_loop:
+
+proc after_switch:
+
+proc outer:
+
+proc outer.inner:
+
+proc chosen:
+
+proc calls:
+    borrows owns xs and owns xs^
+
+proc unrolled:
+
+proc set_all:
+
+proc use:

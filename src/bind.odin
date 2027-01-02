@@ -80,6 +80,7 @@ Builtin :: enum {
 	Inject,
 	Assign,
 	Shrink,
+	Assert,
 }
 
 // They change a dynamic array through a pointer in the first argument.
@@ -1229,6 +1230,8 @@ make_procedure :: proc(
 			procedure.builtin = .Shrink
 		case "DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD":
 			procedure.builtin = .Temp_Guard
+		case "assert", "assert_contextless", "ensure", "ensure_contextless":
+			procedure.builtin = .Assert
 		}
 		procedure.keeps_garbage = strings.has_prefix(e.name, "non_zero_") && procedure.builtin not_in bit_set[Builtin]{.Append, .Reserve}
 	}
@@ -1324,6 +1327,11 @@ find_callee :: proc(p: ^Program, entity_index: int, pos: tokenizer.Pos) -> ^Proc
 		}
 		if callee == nil {
 			report(p, .Error, pos, "the declaration of `%s` isn't supported yet", entity.name)
+			return nil
+		}
+		is_disabled := strings.has_prefix(entity.name, "assert") && callee.builtin == .Assert || callee.builtin == .Pop
+		if is_disabled && slice.contains(p.flags, "-disable-assert") {
+			report(p, .Error, pos, "`%s` can't be used with `-disable-assert`, because the program wouldn't check its condition", entity.name)
 			return nil
 		}
 
@@ -2468,9 +2476,6 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 		if stmt == nil {
 			return
 		}
-		if .No_Bounds_Check in stmt.state_flags {
-			reject(b, stmt, "`#no_bounds_check` isn't supported yet")
-		}
 		// A deferred change can damage `context` of the code after a `return`: https://github.com/odin-lang/Odin/issues/8218
 		is_in_block := b.in_block && !b.in_defer
 		b.in_block = false
@@ -2792,9 +2797,8 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 			}
 		}
 	}
-	if .No_Bounds_Check in lit.tags || .No_Bounds_Check in lit.type.tags {
-		b.procedure.failed = true
-		report(p, .Error, lit.pos, "`#no_bounds_check` isn't supported yet")
+	if .No_Bounds_Check in (lit.tags | lit.type.tags) {
+		lit.body.state_flags += {.No_Bounds_Check}
 	}
 	for fields in ([]^ast.Field_List{lit.type.params, lit.type.results}) {
 		if fields == nil {
@@ -2819,9 +2823,13 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 	// so the numbers are the same in all instances.
 	chosen := ast.Visitor {
 		visit = proc(v: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
-			add_chosen :: proc(b: ^Binder, chosen: ^[dynamic]^ast.Stmt, stmts: []^ast.Stmt) {
+			// Statements without their own `#bounds_check` or `#no_bounds_check` get `flags` of `when` around them.
+			add_chosen :: proc(b: ^Binder, chosen: ^[dynamic]^ast.Stmt, stmts: []^ast.Stmt, flags: ast.Node_State_Flags) {
 				generated := b.p.generated[b.procedure.file.fullpath]
 				for stmt in stmts {
+					if stmt.state_flags & {.Bounds_Check, .No_Bounds_Check} == {} {
+						stmt.state_flags += flags
+					}
 					if generated != nil {
 						if segment := find_segment(generated, stmt.pos.offset); segment.origin == segment.end {
 							continue // added by `instantiate`
@@ -2855,10 +2863,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 							reject(b, when_stmt, "it isn't known which branch is used")
 							continue
 						}
+						inner_flags := stmt.state_flags & {.Bounds_Check, .No_Bounds_Check}
 						if block, is_block := branch.derived_stmt.(^ast.Block_Stmt); is_block {
-							add_chosen(b, chosen, block.stmts)
+							add_chosen(b, chosen, block.stmts, inner_flags)
 						} else {
-							add_chosen(b, chosen, {branch})
+							add_chosen(b, chosen, {branch}, inner_flags)
 						}
 					}
 				}
@@ -2872,11 +2881,11 @@ bind_proc :: proc(p: ^Program, procedure: ^Procedure, proofs: ^Proofs) {
 				return nil
 			case ^ast.Block_Stmt:
 				stmts: [dynamic]^ast.Stmt
-				add_chosen(b, &stmts, n.stmts)
+				add_chosen(b, &stmts, n.stmts, {})
 				n.stmts = stmts[:]
 			case ^ast.Case_Clause:
 				stmts: [dynamic]^ast.Stmt
-				add_chosen(b, &stmts, n.body)
+				add_chosen(b, &stmts, n.body, {})
 				n.body = stmts[:]
 			}
 			return v

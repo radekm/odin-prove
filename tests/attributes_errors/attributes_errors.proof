@@ -5,3 +5,46 @@ proc guard:
 
 proc deferred:
     borrows owns p from context.allocator
+
+proc store:
+    borrows owns p
+    ensures p^ == q
+
+proc call_removed:
+    borrows owns q
+
+proc deferred_call:
+    borrows owns p
+
+proc shadowed:
+
+proc debug_only:
+
+proc combined:
+
+proc unknown:
+
+proc unknown_inside:
+
+proc constants:
+
+proc body:
+    requires owns p from context.allocator
+
+proc generic:
+
+proc names.nested:
+
+proc names:
+    borrows owns p
+
+proc set_any:
+
+proc generic_type:
+    borrows owns p
+
+proc generic_caller:
+    borrows owns p
+
+proc use_generic:
+    borrows owns p

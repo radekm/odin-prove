@@ -72,6 +72,7 @@ Declaration :: struct {
 	file:  ^ast.File,
 	name:  string,
 	value: ^ast.Expr,
+	decl:  ^ast.Value_Decl, // only from `find_declaration`
 
 	// Only for a generic structure with concrete arguments.
 	instance: string, // `List(int)`
@@ -140,7 +141,7 @@ find_declaration :: proc(file: ^ast.File, offset: int) -> (declaration: Declarat
 				for name, i in decl.names {
 					ident, is_ident := name.derived_expr.(^ast.Ident)
 					if is_ident && !decl.is_mutable && name.pos.offset == finder.offset {
-						finder.found.name, finder.found.value = ident.name, decl.values[i]
+						finder.found.name, finder.found.value, finder.found.decl = ident.name, decl.values[i], decl
 					}
 				}
 			}

@@ -497,7 +497,7 @@ check :: proc(
 					entity := find_entity(c.p, c.file, ident.pos.offset, is_definition = true)
 					origin := origin_of(c.p, c.file.fullpath, ident.pos.offset)
 					instance := c.p.instances[entity]
-					name := ident.name if instance == nil else instance.declaration.name.name
+					name := c.p.semantics.entities[entity].name if entity >= 0 else ident.name // without the number of the instance
 					if c.outer != "" {
 						name = strings.concatenate({c.outer, ".", name})
 					}

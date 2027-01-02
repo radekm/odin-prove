@@ -78,6 +78,10 @@ test_summary :: proc(t: ^testing.T) {
 	expect_summary(t, "generic",
 	               "22 of 22 procedures proved\ngeneric and never called, so not verified: never_called, never_called.nested\n")
 	expect_summary(t, "generic_structures", "21 of 21 procedures proved\n")
+	expect_summary(t, "attributes_errors", `12 of 19 procedures proved
+not proved: body, call_removed, constants, deferred, deferred_call, generic_caller, names
+generic and never called, so not verified: generic, generic_type, generic_type.inner
+`)
 	expect_summary(t, "endless_predicates", "0 of 1 procedures proved\nnot proved: look\n") // nothing is verified
 }
 
@@ -90,6 +94,20 @@ test_disabled_asserts :: proc(t: ^testing.T) {
 not proved: check_pointer, get, get_contextless, get_named, in_loop, index, unreachable_place
 trusted: runtime.bounds_check_error_loc
 `)
+}
+
+@(test)
+test_disabled_procedures :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	directory :: #directory + "/../tests/attributes"
+	for flag in ([]string{"-disable-assert", "--disable-assert"}) {
+		p, ok := check(directory, {flag}, contracts = directory + "/contracts")
+		testing.expect(t, ok)
+		testing.expect_value(t, summarize(p), "7 of 9 procedures proved\nnot proved: use_check, use_library\n")
+	}
+	p, ok := check(directory, {"-define:DEBUG=false"}, contracts = directory + "/contracts")
+	testing.expect(t, ok)
+	testing.expect_value(t, summarize(p), "8 of 9 procedures proved\nnot proved: use\ntrusted: log.assert\n")
 }
 
 @(test)

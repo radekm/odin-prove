@@ -125,6 +125,15 @@ set :: proc(xs: []int, i: int) {
   neplatí.
 - Vypne i kontrolu `#unroll(n, tail=.None)`, že počet iterací je násobek `n`. Program pak poslední iterace tiše vynechá.
 
+## `@(disabled=...)`
+
+- Volání procedury s `@(disabled=true)` překladač vynechá i s argumenty: v `log(f())` se `f` nezavolá. Platí to i v `defer`.
+- Volání přes proměnnou nevynechá. Po `p := log` zavolá `p(f())` proceduru `f` i tělo `log`.
+- Skupina procedur vypnutou proceduru přeskočí. Pro `show :: proc{show_int, show_any}` s vypnutou `show_int` tak `show(1)`
+  zavolá generickou `show_any`. Když žádná jiná nevyhovuje, program nejde přeložit.
+- Tělo vypnuté procedury překladač zkontroluje, u generické jen hlavičku.
+- `false` ani `ODIN_DISABLE_ASSERT` nejsou klíčová slova, balíček si může deklarovat vlastní konstantu `false :: true`.
+
 ## `#no_alias`
 
 `#no_alias` u parametru slibuje, že se k jeho paměti během volání nedá dostat jinudy. Překladač z něj dělá `noalias` pro LLVM a žádné

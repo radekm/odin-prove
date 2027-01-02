@@ -652,6 +652,9 @@ load_file :: proc(p: ^Program, path: string) -> ^ast.File {
 	file.fullpath = path
 	file.src = src
 	odin_parser := parser.default_parser()
+	if strings.has_prefix(path, p.odin_root) { // it can use syntax which the parser doesn't know yet
+		odin_parser.err, odin_parser.warn = nil, nil
+	}
 	if !parser.parse_file(&odin_parser, file) || file.syntax_error_count > 0 {
 		return nil
 	}

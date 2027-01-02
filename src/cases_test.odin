@@ -93,6 +93,18 @@ trusted: runtime.bounds_check_error_loc
 }
 
 @(test)
+test_refused_flags :: proc(t: ^testing.T) {
+	context.allocator = context.temp_allocator
+	for flag in ([]string{"-no-bounds-check", "--no-bounds-check", "-internal-by-reference", "--internal-by-reference"}) {
+		_, ok := check(#directory + "/../tests/asserts", {flag})
+		testing.expect(t, !ok, flag)
+	}
+	p, ok := check(#directory + "/../tests/asserts", {"--disable-assert"})
+	testing.expect(t, ok)
+	testing.expect(t, strings.contains(summarize(p), "\nnot proved: check_pointer, get,"))
+}
+
+@(test)
 test_examples :: proc(t: ^testing.T) {
 	context.allocator = context.temp_allocator
 	expect_example :: proc(t: ^testing.T, name, expected: string) {

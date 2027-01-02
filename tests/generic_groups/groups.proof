@@ -1,0 +1,10 @@
+proc set_one:
+    borrows owns box and each y in box.data: live y
+
+proc set_two:
+    borrows owns box and each y in box.data: live y
+
+proc first:
+    ensures return via box
+
+proc use:

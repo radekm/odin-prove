@@ -139,6 +139,7 @@ source_text :: proc(p: ^Program, file: ^ast.File, start, end: int) -> string {
 // package with different types. What the compiler refuses stays without an instance and calls of it are reported later.
 instantiate :: proc(p: ^Program) {
 	Generator :: struct {
+		p:            ^Program,
 		declarations: map[Source_Place]Generic_Declaration, // by names, `instance` is always -1
 		bodies:       map[Source_Place]^ast.Proc_Lit, // the innermost generic procedure or nil, by names which can be replaced
 		instances:    [dynamic]^Instance,
@@ -230,6 +231,44 @@ instantiate :: proc(p: ^Program) {
 				f.is_constant = was_constant
 				if n.type != nil {
 					ast.walk(v, n.type)
+				}
+				return nil
+			case ^ast.Call_Expr:
+				// The export doesn't tell it for procedures which are called only through a group.
+				found := find_named(f.p, load_file(f.p, f.path), n.expr)
+				struct_type := generic_struct(found.value) if found.value != nil else nil
+				if struct_type == nil {
+					return v
+				}
+				Struct_Param :: struct {
+					name:    string,
+					is_type: bool,
+				}
+				params: [dynamic]Struct_Param
+				for field in struct_type.poly_params.list {
+					is_type := false
+					if field.type != nil {
+						_, is_type = field.type.derived_expr.(^ast.Typeid_Type)
+					}
+					for name in field.names {
+						poly, is_poly := name.derived_expr.(^ast.Poly_Type)
+						ident, _ := name.derived_expr.(^ast.Ident)
+						append(&params, Struct_Param{poly.type.name if is_poly else ident.name, is_type})
+					}
+				}
+				was_constant := f.is_constant
+				for arg, i in n.args {
+					field_name: ^ast.Ident
+					if named, is_named := arg.derived_expr.(^ast.Field_Value); is_named {
+						field_name, _ = named.field.derived_expr.(^ast.Ident)
+					}
+					for param, j in params {
+						if field_name.name == param.name if field_name != nil else i == j {
+							f.is_constant = !param.is_type
+						}
+					}
+					ast.walk(v, arg)
+					f.is_constant = was_constant
 				}
 				return nil
 			case ^ast.Array_Type:
@@ -381,7 +420,7 @@ instantiate :: proc(p: ^Program) {
 		add(w, w.src[pos:end], pos, end, true, instance)
 	}
 
-	g: Generator
+	g := Generator{p = p}
 	files := make(map[string]string) // original ones by paths
 	for exported in p.semantics.exported {
 		path := p.semantics.files[exported.file]
@@ -413,6 +452,10 @@ instantiate :: proc(p: ^Program) {
 				case ^ast.Value_Decl:
 					if n.is_mutable || len(n.names) != 1 || len(n.values) != 1 {
 						break
+					}
+					#partial switch value in n.values[0].derived_expr {
+					case ^ast.Ident, ^ast.Selector_Expr:
+						return nil // another name of a procedure, its calls lead directly to the procedure
 					}
 					name, _ := n.names[0].derived_expr.(^ast.Ident)
 					lit, _ := n.values[0].derived_expr.(^ast.Proc_Lit)
@@ -597,6 +640,7 @@ instantiate :: proc(p: ^Program) {
 
 	// The rest works with the new source code.
 	clear(&p.files)
+	clear(&p.packages)
 	types := slice.clone_to_dynamic(p.semantics.types)
 	for &entity, index in p.semantics.entities {
 		if entity.file < 0 || entity.file >= len(p.semantics.exported) {
